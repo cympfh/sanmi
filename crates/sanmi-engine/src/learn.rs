@@ -12,7 +12,13 @@
 //!   service is loaded into many processes at once, so saving *merges*: under
 //!   a lock file it re-reads the file, adds this process's new events, trims
 //!   and replaces the file atomically. Other processes pick the result up
-//!   when the file's stamp changes ([`Learner::tick`]).
+//!   when the file's stamp changes ([`Learner::tick`]). Replacing the file
+//!   retries on sharing violations (Windows: another handle, the indexer,
+//!   antivirus).
+//!
+//! The process environment variable `SANMI_HISTORY` overrides the file, and
+//! only in that process: unset is the default path; `none`, `-`, or empty
+//! disables reading and writing; any other value is a path (tests, smoke).
 //!
 //! Only Japanese and Chinese conversions are learned. English stays raw.
 
@@ -44,6 +50,10 @@ const RELOAD_CHECK: Duration = Duration::from_secs(3);
 const LOCK_STALE: Duration = Duration::from_secs(10);
 /// How long to wait for the lock before giving up for now.
 const LOCK_WAIT: Duration = Duration::from_millis(1500);
+/// Retries for a sharing violation when replacing the history file.
+const IO_RETRY: u32 = 12;
+const IO_RETRY_START: Duration = Duration::from_millis(5);
+const IO_RETRY_MAX: Duration = Duration::from_millis(80);
 /// Recency half-life of the ranking score.
 const HALF_LIFE_SECS: f64 = 14.0 * 86_400.0;
 
@@ -358,6 +368,68 @@ pub fn history_path(config_dir: &Path) -> PathBuf {
     config_dir.join("history")
 }
 
+/// Where this process should keep the learning history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryLocation {
+    /// `%APPDATA%\sanmi\history` (or the settings directory next to the DLL).
+    Default,
+    /// Do not read or write a file (in-memory only, or no learner).
+    Disabled,
+    /// A specific file.
+    Path(PathBuf),
+}
+
+/// Interprets the `SANMI_HISTORY` environment variable (see the module docs).
+pub fn history_location_from_env() -> HistoryLocation {
+    history_location(std::env::var("SANMI_HISTORY").ok().as_deref())
+}
+
+/// Same rules as [`history_location_from_env`], for a value already read.
+pub fn history_location(var: Option<&str>) -> HistoryLocation {
+    match var {
+        None => HistoryLocation::Default,
+        Some(v) if v.is_empty() || v.eq_ignore_ascii_case("none") || v == "-" => {
+            HistoryLocation::Disabled
+        }
+        Some(p) => HistoryLocation::Path(PathBuf::from(p)),
+    }
+}
+
+fn is_transient_io(err: &std::io::Error) -> bool {
+    match err.raw_os_error() {
+        // Win32: ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION, USER_MAPPED_FILE.
+        Some(5 | 32 | 33 | 1224) => true,
+        // errno: EINTR, EAGAIN/EWOULDBLOCK, EBUSY, ETXTBSY.
+        Some(4 | 11 | 16 | 26) => true,
+        _ => matches!(
+            err.kind(),
+            std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::Interrupted
+                | std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+        ),
+    }
+}
+
+/// Runs `f` again after a short backoff when the error looks like a
+/// sharing violation or a similar brief lock (Windows especially).
+fn retry_io<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut delay = IO_RETRY_START;
+    let mut last = None;
+    for _ in 0..IO_RETRY {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if is_transient_io(&e) => {
+                last = Some(e);
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(IO_RETRY_MAX);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.expect("retry loop"))
+}
+
 /// A lock file next to the history file, removed on drop.
 struct FileLock {
     path: PathBuf,
@@ -412,7 +484,8 @@ enum Read {
 }
 
 fn read_file(path: &Path) -> Read {
-    match fs::read(path) {
+    match retry_io(|| fs::read(path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Missing,
         Err(_) => Read::Missing,
         Ok(bytes) => match String::from_utf8(bytes)
             .ok()
@@ -466,13 +539,21 @@ fn update_file(path: &Path, f: impl FnOnce(&mut History)) -> Option<History> {
     };
     f(&mut h);
     h.trim(MAX_ENTRIES);
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    // Include a unique suffix: several threads in one process would otherwise
+    // share the same tmp name (the lock usually prevents that; uniqueness is
+    // cheap insurance).
+    static TMP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), n));
     let written = (|| {
-        let mut file = fs::File::create(&tmp)?;
+        let mut file = retry_io(|| fs::File::create(&tmp))?;
         file.write_all(h.to_text().as_bytes())?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)
+        // Replacing an existing file fails on Windows if another process (or
+        // this process's `fs::read` in open/reload) still has it open, or if
+        // the indexer / AV has a brief lock. Retry those.
+        retry_io(|| fs::rename(&tmp, path))
     })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -980,6 +1061,30 @@ mod tests {
         assert!(!l.save());
         assert!(l.has_unsaved());
         assert_eq!(l.len(), 1);
+    }
+
+    #[test]
+    fn history_location_from_the_environment_value() {
+        use HistoryLocation::*;
+        assert_eq!(history_location(None), Default);
+        assert_eq!(history_location(Some("")), Disabled);
+        assert_eq!(history_location(Some("none")), Disabled);
+        assert_eq!(history_location(Some("NONE")), Disabled);
+        assert_eq!(history_location(Some("-")), Disabled);
+        assert_eq!(
+            history_location(Some("/tmp/sanmi-history")),
+            Path(PathBuf::from("/tmp/sanmi-history"))
+        );
+    }
+
+    #[test]
+    fn sharing_violations_are_transient() {
+        let share = std::io::Error::from_raw_os_error(32);
+        let access = std::io::Error::from_raw_os_error(5);
+        let missing = std::io::Error::from_raw_os_error(2);
+        assert!(is_transient_io(&share));
+        assert!(is_transient_io(&access));
+        assert!(!is_transient_io(&missing));
     }
 
     #[test]

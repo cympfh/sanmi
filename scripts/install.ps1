@@ -23,6 +23,10 @@
 .PARAMETER MachineOnly
     Internal: the elevated part.
 
+.PARAMETER CheckSource
+    Only resolve sanmi.dll from -Source (or the usual search path) and print
+    it. No copy, no registration, no elevation. Used to test rollback args.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1
 #>
@@ -30,7 +34,8 @@
 param(
     [Alias('s')][string]$Source = '',
     [Alias('f')][switch]$Force,
-    [Alias('m')][switch]$MachineOnly
+    [Alias('m')][switch]$MachineOnly,
+    [switch]$CheckSource
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +57,10 @@ $dataDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'crates\sanmi-engine\data
 $confDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'config'))
 
 $dll     = Find-File 'sanmi.dll' $dllDirs
+if ($CheckSource) {
+    Write-Output $dll
+    exit 0
+}
 $config  = Find-File 'default.toml' $confDirs
 $settingsExe = $null
 try { $settingsExe = Find-File 'sanmi-settings.exe' $dllDirs } catch { }

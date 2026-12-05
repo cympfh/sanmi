@@ -65,14 +65,30 @@ function Get-Source([string]$dir) {
     return ''
 }
 
-# Runs install.ps1 (from this folder) with the given arguments; returns its exit code.
-function Invoke-Install([string[]]$arguments) {
+# Writes one line to the host and to the UTF-8 log. (Tee-Object in Windows
+# PowerShell 5.1 appends UTF-16, which mixed with Out-File -Encoding utf8
+# and showed up as spaced letters when the log was read back.)
+function Write-InstallLog([string]$line) {
+    Write-Host $line
+    $line | Out-File -FilePath $log -Append -Encoding utf8
+}
+
+# Runs install.ps1 (from this folder). Pass the previous build's folder as
+# -Source; do not splat an array '@(-Source, path)' — on Windows PowerShell
+# 5.1 that becomes a positional argument and install.ps1 rejects it.
+function Invoke-Install {
+    param([string]$Source = '')
     try {
-        & (Join-Path $here 'install.ps1') @arguments *>&1 | Tee-Object -FilePath $log -Append | Out-Host
+        $script = Join-Path $here 'install.ps1'
+        if ($Source) {
+            & $script -Source $Source *>&1 | ForEach-Object { Write-InstallLog "$_" }
+        } else {
+            & $script *>&1 | ForEach-Object { Write-InstallLog "$_" }
+        }
         $code = $LASTEXITCODE
         if ($null -eq $code) { $code = 0 }
     } catch {
-        $_ | Out-File -FilePath $log -Append -Encoding utf8
+        Write-InstallLog "$_"
         $code = 1
     }
     return $code
@@ -158,7 +174,7 @@ if ($code -ne 0) {
                 Log 'smoke FAIL; no previous build to roll back to'
             } else {
                 Log "smoke FAIL; rolling back to $($result.previous) (UAC)"
-                $rc = Invoke-Install @('-Source', $previous)
+                $rc = Invoke-Install -Source $previous
                 $result.rollback_exit = $rc
                 if ($rc -eq 0) {
                     $result.rolled_back = $true
