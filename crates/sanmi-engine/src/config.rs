@@ -45,23 +45,49 @@ impl std::error::Error for ConfigError {}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
-    /// Show the raw (English) view while Shift is held during a composition.
-    #[serde(default = "d_true")]
-    pub shift_preview_raw: bool,
+    /// What the composition shows while typing: `"raw"` (the keys as typed)
+    /// or `"kana"` (the Japanese kana reading).
+    #[serde(default)]
+    pub display_default: DisplayMode,
+    /// While Shift is held, show the other view (kana when the default is
+    /// raw, raw when it is kana). Display only.
+    #[serde(default)]
+    pub shift_preview: Option<bool>,
+    /// Old name of `shift_preview` (still accepted).
+    #[serde(default)]
+    pub shift_preview_raw: Option<bool>,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
     pub keys: KeysSection,
 }
 
-fn d_true() -> bool {
-    true
+/// What the composition shows while typing (not converting).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayMode {
+    /// The keys as typed (after the English layout).
+    #[default]
+    Raw,
+    /// The Japanese kana reading.
+    Kana,
+}
+
+impl DisplayMode {
+    pub fn inverted(self) -> Self {
+        match self {
+            DisplayMode::Raw => DisplayMode::Kana,
+            DisplayMode::Kana => DisplayMode::Raw,
+        }
+    }
 }
 
 impl Default for ConfigFile {
     fn default() -> Self {
         ConfigFile {
-            shift_preview_raw: true,
+            display_default: DisplayMode::Raw,
+            shift_preview: None,
+            shift_preview_raw: None,
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
         }
@@ -99,8 +125,10 @@ pub struct LanguageSection {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeysSection {
-    #[serde(default = "d_convert_auto")]
-    pub convert_auto: Vec<String>,
+    /// Removed (Space no longer converts). Accepted and ignored so old
+    /// settings files still load.
+    #[serde(default)]
+    pub convert_auto: Option<Vec<String>>,
     #[serde(default = "d_convert_japanese")]
     pub convert_japanese: Vec<String>,
     #[serde(default = "d_convert_chinese")]
@@ -109,6 +137,8 @@ pub struct KeysSection {
     pub commit: Vec<String>,
     #[serde(default = "d_commit_english")]
     pub commit_english: Vec<String>,
+    #[serde(default = "d_convert_english")]
+    pub convert_english: Vec<String>,
     #[serde(default = "d_backspace")]
     pub backspace: Vec<String>,
     #[serde(default = "d_cancel")]
@@ -133,24 +163,22 @@ pub struct KeysSection {
     pub prev_page: Vec<String>,
     #[serde(default = "d_commit_katakana")]
     pub commit_katakana: Vec<String>,
-    #[serde(default = "d_commit_raw_with_space")]
-    pub commit_raw_with_space: Vec<String>,
 }
 
 fn v(s: &[&str]) -> Vec<String> {
     s.iter().map(|x| x.to_string()).collect()
 }
-fn d_convert_auto() -> Vec<String> {
-    v(&["Space"])
-}
 fn d_convert_japanese() -> Vec<String> {
-    v(&["RAlt"])
+    v(&["Ctrl+J"])
 }
 fn d_convert_chinese() -> Vec<String> {
     v(&["Ctrl+K"])
 }
 fn d_commit() -> Vec<String> {
     v(&["Enter"])
+}
+fn d_convert_english() -> Vec<String> {
+    v(&["Ctrl+E"])
 }
 fn d_commit_english() -> Vec<String> {
     v(&["Shift+Enter"])
@@ -162,10 +190,10 @@ fn d_cancel() -> Vec<String> {
     v(&["Escape"])
 }
 fn d_next_candidate() -> Vec<String> {
-    v(&["Down"])
+    v(&["Down", "Tab"])
 }
 fn d_prev_candidate() -> Vec<String> {
-    v(&["Up", "Shift+Space"])
+    v(&["Up", "Shift+Tab"])
 }
 fn d_focus_next() -> Vec<String> {
     v(&["Right"])
@@ -188,21 +216,67 @@ fn d_next_page() -> Vec<String> {
 fn d_prev_page() -> Vec<String> {
     v(&["PageUp"])
 }
-fn d_commit_raw_with_space() -> Vec<String> {
-    v(&["Shift+Space"])
-}
 fn d_commit_katakana() -> Vec<String> {
     v(&["Ctrl+I"])
+}
+
+/// Bindings that were written into settings files as earlier defaults.
+/// Such a value is treated as "not set" so the current default applies
+/// (the settings file used to be a full copy of the defaults).
+const STALE_DEFAULTS: &[(&str, &[&[&str]])] = &[
+    ("convert_japanese", &[&["RAlt"]]),
+    ("convert_chinese", &[&["LAlt"], &["LAlt", "Ctrl+Space"]]),
+    ("next_candidate", &[&["Down", "Right"], &["Down"]]),
+    (
+        "prev_candidate",
+        &[&["Up", "Left", "Shift+Space"], &["Up", "Shift+Space"]],
+    ),
+];
+
+fn is_stale(name: &str, value: &[String]) -> bool {
+    STALE_DEFAULTS
+        .iter()
+        .filter(|(n, _)| *n == name)
+        .flat_map(|(_, olds)| olds.iter())
+        .any(|old| old.len() == value.len() && old.iter().zip(value).all(|(a, b)| a == b))
+}
+
+impl KeysSection {
+    /// Replaces bindings that still hold an earlier default with the
+    /// current default.
+    pub fn migrated(&self) -> KeysSection {
+        let mut k = self.clone();
+        let d = KeysSection::default();
+        let fix = |name: &str, v: &mut Vec<String>, new: &Vec<String>| {
+            if is_stale(name, v) {
+                *v = new.clone();
+            }
+        };
+        fix(
+            "convert_japanese",
+            &mut k.convert_japanese,
+            &d.convert_japanese,
+        );
+        fix(
+            "convert_chinese",
+            &mut k.convert_chinese,
+            &d.convert_chinese,
+        );
+        fix("next_candidate", &mut k.next_candidate, &d.next_candidate);
+        fix("prev_candidate", &mut k.prev_candidate, &d.prev_candidate);
+        k
+    }
 }
 
 impl Default for KeysSection {
     fn default() -> Self {
         KeysSection {
-            convert_auto: d_convert_auto(),
+            convert_auto: None,
             convert_japanese: d_convert_japanese(),
             convert_chinese: d_convert_chinese(),
             commit: d_commit(),
             commit_english: d_commit_english(),
+            convert_english: d_convert_english(),
             backspace: d_backspace(),
             cancel: d_cancel(),
             next_candidate: d_next_candidate(),
@@ -215,7 +289,6 @@ impl Default for KeysSection {
             next_page: d_next_page(),
             prev_page: d_prev_page(),
             commit_katakana: d_commit_katakana(),
-            commit_raw_with_space: d_commit_raw_with_space(),
         }
     }
 }
@@ -223,9 +296,6 @@ impl Default for KeysSection {
 /// What a bound key does while a composition is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
-    /// Convert with all languages mixed (for now: Japanese). While
-    /// converting: next candidate.
-    ConvertAuto,
     /// Convert as Japanese only. While converting: next candidate.
     ConvertJapanese,
     /// Convert as Chinese only (not implemented yet: no-op).
@@ -234,13 +304,16 @@ pub enum Action {
     Commit,
     /// Commit the raw keys as English.
     CommitEnglish,
+    /// Convert the word as English: for now the raw letters (later also
+    /// spelling corrections, raw spelling first). Does not commit.
+    ConvertEnglish,
     /// Remove the last raw keystroke. While converting: back to the kana.
     Backspace,
     /// Discard the composition. While converting: back to the kana.
     Cancel,
-    /// Next conversion candidate (starts conversion while composing).
+    /// While converting: next candidate of the focused phrase.
     NextCandidate,
-    /// Previous conversion candidate.
+    /// While converting: previous candidate.
     PrevCandidate,
     /// While converting: focus the next phrase.
     FocusNext,
@@ -259,9 +332,6 @@ pub enum Action {
     /// Commit as full-width katakana (the whole reading, or the focused
     /// phrase while converting).
     CommitKatakana,
-    /// Not while converting: commit the raw keys (like
-    /// [`Action::CommitEnglish`]) followed by one ASCII space.
-    CommitRawWithSpace,
 }
 
 impl Action {
@@ -270,7 +340,9 @@ impl Action {
     pub fn needs_conversion(self) -> bool {
         matches!(
             self,
-            Action::FocusNext
+            Action::NextCandidate
+                | Action::PrevCandidate
+                | Action::FocusNext
                 | Action::FocusPrev
                 | Action::ExtendSegment
                 | Action::ShrinkSegment
@@ -278,15 +350,6 @@ impl Action {
                 | Action::NextPage
                 | Action::PrevPage
         )
-    }
-
-    /// Whether the action applies in the current state. Keys whose actions
-    /// do not apply fall through to later bindings, then normal input.
-    pub fn applies(self, converting: bool) -> bool {
-        match self {
-            Action::CommitRawWithSpace => !converting,
-            a => converting || !a.needs_conversion(),
-        }
     }
 }
 
@@ -301,16 +364,12 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        // commit_raw_with_space comes before the candidate keys so that, by
-        // default, Shift+Space commits raw text while typing and is
-        // "previous candidate" while converting.
-        let groups: [(&Vec<String>, Action); 17] = [
-            (&keys.commit_raw_with_space, Action::CommitRawWithSpace),
-            (&keys.convert_auto, Action::ConvertAuto),
+        let groups: [(&Vec<String>, Action); 16] = [
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
             (&keys.commit_english, Action::CommitEnglish),
+            (&keys.convert_english, Action::ConvertEnglish),
             (&keys.backspace, Action::Backspace),
             (&keys.cancel, Action::Cancel),
             (&keys.next_candidate, Action::NextCandidate),
@@ -376,8 +435,10 @@ impl Bindings {
 pub struct Config {
     pub layouts: Layouts,
     pub bindings: Bindings,
-    /// Display-only: while Shift is held, show what Shift+Enter would commit.
-    pub shift_preview_raw: bool,
+    /// What the composition shows while typing.
+    pub display_default: DisplayMode,
+    /// While Shift is held, show the other view.
+    pub shift_preview: bool,
 }
 
 impl Default for Config {
@@ -469,11 +530,15 @@ impl Config {
             chinese: build_layout(Language::Chinese, &file.layout.chinese, base_dir)?,
             english: build_layout(Language::English, &file.layout.english, base_dir)?,
         };
-        let bindings = Bindings::from_section(&file.keys)?;
+        let bindings = Bindings::from_section(&file.keys.migrated())?;
         Ok(Config {
             layouts,
             bindings,
-            shift_preview_raw: file.shift_preview_raw,
+            display_default: file.display_default,
+            shift_preview: file
+                .shift_preview
+                .or(file.shift_preview_raw)
+                .unwrap_or(true),
         })
     }
 
@@ -494,13 +559,30 @@ mod tests {
     #[test]
     fn default_config_loads() {
         let c = Config::default();
-        assert!(c.shift_preview_raw);
+        assert!(c.shift_preview);
+        assert_eq!(c.display_default, DisplayMode::Raw);
+        // Space has no binding: it always types a space.
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        assert_eq!(
+            c.bindings
+                .lookup(&KeyEvent::new(Key::Space, Modifiers::shift())),
+            None
+        );
+        // No Alt defaults.
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::RAlt)), None);
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::LAlt)), None);
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
+            Some(Action::ConvertJapanese)
+        );
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('k'), ctrl)),
+            Some(Action::ConvertChinese)
+        );
         assert!(c.layouts.japanese.table.is_some());
         assert!(c.layouts.chinese.keymap.is_identity());
-        assert_eq!(
-            c.bindings.lookup(&KeyEvent::plain(Key::Space)),
-            Some(Action::ConvertAuto)
-        );
         assert_eq!(
             c.bindings
                 .lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
@@ -516,8 +598,8 @@ mod tests {
     fn empty_config_uses_defaults() {
         let c = Config::from_toml_str("", Path::new(".")).unwrap();
         assert_eq!(
-            c.bindings.lookup(&KeyEvent::plain(Key::RAlt)),
-            Some(Action::ConvertJapanese)
+            c.bindings.lookup(&KeyEvent::plain(Key::Tab)),
+            Some(Action::NextCandidate)
         );
         // Japanese defaults to gogyo.
         let t = c.layouts.japanese.table.unwrap();
@@ -527,7 +609,7 @@ mod tests {
     #[test]
     fn bindings_are_configurable() {
         let c = Config::from_toml_str(
-            "[keys]\ncommit = [\"Ctrl+m\"]\nconvert_auto = []\n",
+            "[keys]\ncommit = [\"Ctrl+m\"]\nconvert_auto = [\"Space\"]\n",
             Path::new("."),
         )
         .unwrap();
@@ -581,9 +663,47 @@ mod tests {
     }
 
     #[test]
-    fn shift_preview_raw_can_be_disabled() {
+    fn old_default_settings_files_get_new_defaults() {
+        // The M1 settings file, as installed (a copy of the defaults then).
+        let old = "[keys]\nconvert_auto = [\"Space\"]\nconvert_japanese = [\"RAlt\"]\n\
+                   convert_chinese = [\"LAlt\"]\ncommit = [\"Enter\"]\n\
+                   commit_english = [\"Shift+Enter\"]\nbackspace = [\"Backspace\"]\n\
+                   cancel = [\"Escape\"]\n";
+        let c = Config::from_toml_str(old, Path::new(".")).unwrap();
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::RAlt)), None);
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::LAlt)), None);
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
+            Some(Action::ConvertJapanese)
+        );
+        // A binding the user really changed stays.
+        let c =
+            Config::from_toml_str("[keys]\nconvert_japanese = [\"F2\"]\n", Path::new(".")).unwrap();
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::F(2))),
+            Some(Action::ConvertJapanese)
+        );
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
+            None
+        );
+    }
+
+    #[test]
+    fn display_options() {
         let c = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
-        assert!(!c.shift_preview_raw);
+        assert!(!c.shift_preview);
+        let c = Config::from_toml_str(
+            "display_default = \"kana\"\nshift_preview = false\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert!(!c.shift_preview);
+        assert_eq!(c.display_default, DisplayMode::Kana);
+        assert!(Config::from_toml_str("display_default = \"x\"\n", Path::new(".")).is_err());
     }
 
     #[test]

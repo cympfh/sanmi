@@ -12,7 +12,7 @@ pub mod keys;
 pub mod layout;
 pub mod zh;
 
-pub use config::{Action, Bindings, Config, ConfigError};
+pub use config::{Action, Bindings, Config, ConfigError, DisplayMode};
 pub use convert::Candidate;
 pub use dict::Dictionary;
 pub use engine::{

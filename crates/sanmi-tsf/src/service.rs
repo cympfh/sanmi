@@ -221,7 +221,7 @@ impl TextService_Impl {
                 .borrow()
                 .engine
                 .as_ref()
-                .is_some_and(|e| e.shift_preview_raw())
+                .is_some_and(|e| e.shift_preview())
     }
 
     /// Shift down/up only updates the displayed text; engine state is unchanged.
@@ -242,20 +242,17 @@ impl TextService_Impl {
         Ok(true)
     }
 
-    /// Composition text to show right now, including the Shift raw preview.
-    /// While Shift is held the raw keys are shown with the input (not
-    /// converted) underline, even if a candidate is selected.
+    /// Composition text to show right now, including the Shift preview
+    /// (the kana reading while Shift is held, by default). A conversion is
+    /// always shown as its phrases.
     fn preview_edit(&self) -> Edit {
         let st = self.state.borrow();
         let shift = keyconv::modifiers().shift;
         match st.engine.as_ref() {
-            Some(e) => {
-                let raw = shift && e.shift_preview_raw();
-                match e.segment_view() {
-                    Some(s) if !raw => Edit::Segments(s),
-                    _ => Edit::Update(e.preview_text(shift)),
-                }
-            }
+            Some(e) => match e.segment_view() {
+                Some(s) => Edit::Segments(s),
+                None => Edit::Update(e.preview_text(shift)),
+            },
             None => Edit::Update(String::new()),
         }
     }

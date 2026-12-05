@@ -4,10 +4,16 @@
 # per-language layout is configured here; nothing is hard-coded.
 # Restart the app (or switch the IME off and on) after editing.
 
-# While Shift is held during a composition, show the raw keys (the text
-# Shift+Enter would commit) instead of kana. Display only; composition
-# state is unchanged. Set to false to keep showing kana while Shift is held.
-shift_preview_raw = true
+# Typing works like having no IME: letters show as typed, Space types a
+# space (finishing what is shown), Enter commits what is shown. Conversion
+# is explicit: Ctrl+J (Japanese), Ctrl+K (Chinese), Ctrl+I (katakana).
+#
+# What the composition shows while typing: "raw" (the keys as typed) or
+# "kana" (the Japanese kana reading). Enter/Space commit what is shown.
+display_default = "raw"
+# While Shift is held, show the other view (with "raw": the kana reading).
+# Display only.
+shift_preview = true
 
 # ---------------------------------------------------------------------------
 # Per-language layouts
@@ -54,23 +60,23 @@ base = "qwerty"
 # ---------------------------------------------------------------------------
 
 [keys]
-convert_auto     = ["Space"]        # convert (all languages mixed; Japanese only for now). Again: next candidate
-convert_japanese = ["RAlt"]         # convert as Japanese. Again: next candidate
-convert_chinese  = ["Ctrl+K"]      # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
-commit           = ["Enter"]        # commit the current text / selected candidate
-commit_english   = ["Shift+Enter"]  # commit the raw keys as English
-backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to kana
-cancel           = ["Escape"]       # discard the composition; while converting: back to kana
-next_candidate   = ["Down"]                  # while converting: next candidate of the focused phrase
-prev_candidate   = ["Up", "Shift+Space"]     # while converting: previous candidate
-commit_raw_with_space = ["Shift+Space"]  # not converting: commit the raw keys + one space (while converting the same key can be prev_candidate)
-commit_katakana  = ["Ctrl+I"]                # commit as full-width katakana (focused phrase while converting)
+# Space is not an action: it always types a space (and finishes what is shown).
+convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Again: next candidate
+convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
+commit_katakana  = ["Ctrl+I"]       # commit as full-width katakana (focused phrase while converting)
+commit           = ["Enter"]        # commit what is shown (the keys as typed, or the conversion)
+convert_english  = ["Ctrl+E"]       # turn the word back into the raw letters (later: spelling candidates, raw first). Enter commits
+commit_english   = ["Shift+Enter"]  # = convert_english then Enter: commit the raw keys
+backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to the keys
+cancel           = ["Escape"]       # discard the composition; while converting: back to the keys
 
 # Only while converting (otherwise these keys type / do nothing as usual):
-focus_next       = ["Right"]                 # focus the next phrase
-focus_prev       = ["Left"]                  # focus the previous phrase
-extend_segment   = ["Shift+Right"]           # make the focused phrase longer
-shrink_segment   = ["Shift+Left"]            # make the focused phrase shorter
+next_candidate   = ["Down", "Tab"]        # next candidate of the focused phrase
+prev_candidate   = ["Up", "Shift+Tab"]    # previous candidate
+focus_next       = ["Right"]              # focus the next phrase
+focus_prev       = ["Left"]               # focus the previous phrase
+extend_segment   = ["Shift+Right"]        # make the focused phrase longer
+shrink_segment   = ["Shift+Left"]         # make the focused phrase shorter
 select_candidate = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]  # pick from the candidate window; also its page size and labels
 next_page        = ["PageDown"]
 prev_page        = ["PageUp"]
