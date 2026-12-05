@@ -3,8 +3,8 @@
     Installs the sanmi IME for the current user.
 
 .DESCRIPTION
-    1. (one UAC prompt) copies sanmi.dll and the settings screen
-       (sanmi-settings.exe) to "%ProgramFiles%\sanmi" and runs
+    1. (one UAC prompt) copies sanmi.dll, the settings screen
+       (sanmi-settings.exe), and sanmi.ico to "%ProgramFiles%\sanmi" and runs
        regsvr32, which registers the COM class and the TSF profile under HKLM.
        Windows only loads text services registered there.
     2. (no elevation) creates %APPDATA%\sanmi\config.toml and the kana tables,
@@ -55,6 +55,9 @@ $dll     = Find-File 'sanmi.dll' $dllDirs
 $config  = Find-File 'default.toml' $confDirs
 $settingsExe = $null
 try { $settingsExe = Find-File 'sanmi-settings.exe' $dllDirs } catch { }
+$iconDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'assets\icon'))
+$icon = $null
+try { $icon = Find-File 'sanmi.ico' $iconDirs } catch { }
 $tables  = @((Find-File 'gogyo.txt' $dataDirs), (Find-File 'romaji.txt' $dataDirs))
 # Kana-kanji dictionary (optional: without it, conversion offers kana only).
 $dictDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'target\dict'))
@@ -97,6 +100,11 @@ function Install-Machine {
         Copy-Item -LiteralPath $settingsExe -Destination $exeTarget -Force
     } else {
         Write-Note 'sanmi-settings.exe not found; the settings screen is not installed'
+    }
+    if ($icon) {
+        Copy-Item -LiteralPath $icon -Destination (Join-Path $InstallDir 'sanmi.ico') -Force
+    } else {
+        Write-Note 'sanmi.ico not found; the language bar will use the icon compiled into the DLL'
     }
     # Fallback settings for apps that cannot read %APPDATA%.
     Copy-Item -LiteralPath $config -Destination (Join-Path $InstallDir 'config.toml') -Force

@@ -89,33 +89,13 @@ pub fn main() {
     );
 }
 
-/// Three bars (三) on a rounded square.
+/// The language-mix mark (32px, raw RGBA next to the SVG sources).
 fn icon() -> egui::IconData {
-    let n = 32usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let r = 6.0f32;
-            let cx = fx.clamp(r, n as f32 - r);
-            let cy = fy.clamp(r, n as f32 - r);
-            let inside = (fx - cx).powi(2) + (fy - cy).powi(2) <= r * r;
-            if !inside {
-                continue;
-            }
-            let bar = (7..25).contains(&x)
-                && [(7, 10), (14, 17), (21, 24)]
-                    .iter()
-                    .any(|&(a, b)| (a..b).contains(&y));
-            let c = if bar { [255, 255, 255] } else { [0, 110, 150] };
-            let i = (y * n + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-        }
-    }
+    const RGBA: &[u8] = include_bytes!("../../../assets/icon/sanmi-32.rgba");
     egui::IconData {
-        rgba,
-        width: n as u32,
-        height: n as u32,
+        rgba: RGBA.to_vec(),
+        width: 32,
+        height: 32,
     }
 }
 

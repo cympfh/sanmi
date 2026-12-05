@@ -20,6 +20,9 @@ pub const LANGID_JAPANESE: u16 = 0x0411;
 
 pub const SERVICE_NAME: &str = "sanmi";
 
+/// Win32 resource ID of the IME icon (must match the `.rc` compiled by build.rs).
+pub const IDI_SANMI: u16 = 101;
+
 static DLL_MODULE: AtomicIsize = AtomicIsize::new(0);
 static DLL_REFS: AtomicUsize = AtomicUsize::new(0);
 

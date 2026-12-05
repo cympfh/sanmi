@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::globals::{module_path, wide_z, CLSID_SANMI, SERVICE_NAME};
+use crate::globals::{module, module_path, wide_z, CLSID_SANMI, IDI_SANMI, SERVICE_NAME};
 use crate::settings;
 use crate::sta::StaCell;
 
@@ -253,9 +253,8 @@ fn open_settings() {
     }
 }
 
-/// The indicator icon: `sanmi.ico` next to the DLL if present, otherwise
-/// three white bars (三) on a teal square, readable on light and dark
-/// taskbars. The caller frees it.
+/// The indicator icon. Tries `sanmi.ico` next to the DLL, then the icon
+/// compiled into the DLL, then a drawn fallback. The caller frees it.
 fn icon() -> Result<HICON> {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
     let dll = PathBuf::from(module_path());
@@ -275,6 +274,18 @@ fn icon() -> Result<HICON> {
                 return Ok(HICON(h.0));
             }
         }
+    }
+    if let Ok(h) = unsafe {
+        LoadImageW(
+            Some(module().into()),
+            PCWSTR(IDI_SANMI as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
+    } {
+        return Ok(HICON(h.0));
     }
     drawn_icon(size)
 }

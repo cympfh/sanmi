@@ -35,7 +35,7 @@ https://github.com/google/mozc/blob/master/src/win32/base/input_dll.h
 
 ## sanmi の方針
 
-- `install.ps1` は、UAC の確認を一回だけ出して、昇格した子プロセスで次をする。DLL を `%ProgramFiles%\sanmi` に置き、`regsvr32` で登録する。`DllRegisterServer` が COM クラスを `HKLM\SOFTWARE\Classes` に書き、TSF のプロファイル（日本語 0x0411）とカテゴリを登録する。
+- `install.ps1` は、UAC の確認を一回だけ出して、昇格した子プロセスで次をする。DLL とアイコン (`sanmi.ico`)、設定画面を `%ProgramFiles%\sanmi` に置き、`regsvr32` で登録する。`DllRegisterServer` が COM クラスを `HKLM\SOFTWARE\Classes` に書き、TSF のプロファイル（日本語 0x0411）とカテゴリを登録する。プロファイルのアイコンは DLL に埋め込んだ `sanmi.ico`（リソース ID 101、登録時の index は 0）である。再インストールでは、新しいアイコンが付くようにいったんプロファイルを外してから登録し直す。
 - 残りは昇格せずに元のプロセスで行う。設定ファイルを `%APPDATA%\sanmi` に置き、`InstallLayoutOrTip` で自分の入力方式に追加する。
 - DLL はユーザーが書き換えられる場所に置かない。IME の DLL は管理者として動くプロセスにも読み込まれるので、ユーザーが書き換えられる場所にあると権限昇格の穴になる。そのため DLL を入れ替えるたびに UAC の確認が出る。登録はやり直さなくてよいが、`%ProgramFiles%` への書き込みに昇格が要る。
 - 読み込み中の DLL は上書きできないが、名前は変えられる。`install.ps1` は古い DLL を `sanmi.dll.old-<日時>` に改名してから新しい DLL を置き、古いものは次のインストールで消す。
