@@ -62,6 +62,9 @@ pub struct ConfigFile {
     /// Explicit syllable boundary (`'` by default). Empty disables it.
     #[serde(default = "default_syllable_separator")]
     pub syllable_separator: String,
+    /// Remembering the user's conversion choices. See [`LearningSection`].
+    #[serde(default)]
+    pub learning: LearningSection,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -130,6 +133,26 @@ pub struct DisplaySection {
     pub hint: HintMode,
 }
 
+/// `[learning]`: conversion choices are remembered and come first next time.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningSection {
+    /// Remember (and use) what the user converts. The history is kept when
+    /// this is turned off.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for LearningSection {
+    fn default() -> Self {
+        LearningSection { enabled: true }
+    }
+}
+
 impl Default for ConfigFile {
     fn default() -> Self {
         ConfigFile {
@@ -138,6 +161,7 @@ impl Default for ConfigFile {
             shift_preview_raw: None,
             display: DisplaySection::default(),
             syllable_separator: default_syllable_separator(),
+            learning: LearningSection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
         }
@@ -564,6 +588,8 @@ pub struct Config {
     pub hint: HintMode,
     /// Explicit syllable boundary. `None` disables it.
     pub syllable_separator: Option<char>,
+    /// Learn from conversions and use what was learned.
+    pub learning: bool,
 }
 
 impl Default for Config {
@@ -682,6 +708,7 @@ impl Config {
                 .unwrap_or(true),
             hint: file.display.hint,
             syllable_separator: parse_syllable_separator(&file.syllable_separator)?,
+            learning: file.learning.enabled,
         })
     }
 

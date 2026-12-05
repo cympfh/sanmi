@@ -10,7 +10,11 @@ pub mod engine;
 pub mod kana;
 pub mod keys;
 pub mod layout;
+pub mod learn;
 pub mod zh;
+
+#[cfg(test)]
+mod learning_tests;
 
 pub use config::{Action, Bindings, Config, ConfigError, DisplayMode, HintMode};
 pub use convert::Candidate;
@@ -21,4 +25,5 @@ pub use engine::{
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};
 pub use layout::{KeyMap, Language, LanguageLayout, Layouts};
+pub use learn::{Learner, SharedLearner, Snapshot, WordIndex};
 pub use zh::ZhDictionary;

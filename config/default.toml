@@ -35,6 +35,13 @@ syllable_separator = "'"
 [display]
 hint = "ja+zh"
 
+# Learning: what you convert is remembered (per reading and language, kept
+# in %APPDATA%\sanmi\history) and comes first next time; phrases you chose
+# also become dictionary entries. Nothing is learned in password fields.
+# false: neither learn nor use the history (it is kept).
+[learning]
+enabled = true
+
 # ---------------------------------------------------------------------------
 # Per-language layouts
 #
