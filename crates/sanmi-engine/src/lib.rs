@@ -4,12 +4,16 @@
 //! [`Engine`]. Everything here builds and is tested on any OS.
 
 pub mod config;
+pub mod convert;
+pub mod dict;
 pub mod engine;
 pub mod kana;
 pub mod keys;
 pub mod layout;
 
 pub use config::{Action, Bindings, Config, ConfigError};
+pub use convert::Candidate;
+pub use dict::Dictionary;
 pub use engine::{Composition, Engine, Response, Views};
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};

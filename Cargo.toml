@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sanmi-engine", "crates/sanmi-tsf"]
+members = ["crates/sanmi-engine", "crates/sanmi-tsf", "crates/sanmi-dictgen"]
 
 [workspace.package]
 version = "0.1.0"

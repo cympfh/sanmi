@@ -5,7 +5,10 @@
 //! read as gogyo/romaji Japanese, pinyin and English, and Backspace simply
 //! removes the last keystroke.
 
+use std::sync::Arc;
+
 use crate::config::{Action, Bindings, Config};
+use crate::dict::Dictionary;
 use crate::kana::KanaView;
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
@@ -71,9 +74,13 @@ pub enum Response {
     /// The key is not for the IME; let the application handle it.
     NotHandled,
     /// The key was consumed; show `display` as the composition text.
-    Update { display: String },
+    /// `converted` is true while a conversion candidate is shown.
+    Update { display: String, converted: bool },
     /// Commit `text` and end the composition.
     Commit { text: String },
+    /// Commit `text`, then start a new composition showing `display`
+    /// (typing while a candidate is selected).
+    CommitAndUpdate { text: String, display: String },
     /// End the composition without inserting anything.
     Cancel,
 }
@@ -86,7 +93,25 @@ pub struct Engine {
     bindings: Bindings,
     shift_preview_raw: bool,
     comp: Composition,
+    dict: Option<Arc<Dictionary>>,
+    conv: Option<Conversion>,
 }
+
+/// The candidates of an active conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversion {
+    pub candidates: Vec<String>,
+    pub index: usize,
+}
+
+impl Conversion {
+    pub fn current(&self) -> &str {
+        &self.candidates[self.index]
+    }
+}
+
+/// How many candidates a conversion offers.
+const CANDIDATE_LIMIT: usize = 30;
 
 impl Default for Engine {
     fn default() -> Self {
@@ -101,7 +126,24 @@ impl Engine {
             bindings: config.bindings,
             shift_preview_raw: config.shift_preview_raw,
             comp: Composition::default(),
+            dict: None,
+            conv: None,
         }
+    }
+
+    /// Sets the kana-kanji dictionary. Without one, conversion offers only
+    /// hiragana and katakana.
+    pub fn set_dictionary(&mut self, dict: Option<Arc<Dictionary>>) {
+        self.dict = dict;
+    }
+
+    pub fn dictionary(&self) -> Option<&Arc<Dictionary>> {
+        self.dict.as_ref()
+    }
+
+    /// The active conversion, if any.
+    pub fn conversion(&self) -> Option<&Conversion> {
+        self.conv.as_ref()
     }
 
     /// Replaces the settings, keeping the current composition.
@@ -126,6 +168,7 @@ impl Engine {
     /// Drops the composition (e.g. when the application ended it).
     pub fn reset(&mut self) {
         self.comp.clear();
+        self.conv = None;
     }
 
     /// Every language's view of the current raw keys.
@@ -146,9 +189,24 @@ impl Engine {
         }
     }
 
-    /// The text shown in the composition. Milestone 1: the Japanese view.
+    /// The text shown in the composition: the selected candidate while
+    /// converting, otherwise the Japanese view.
     pub fn display(&self) -> String {
-        self.views().japanese.to_string()
+        match &self.conv {
+            Some(c) => c.current().to_string(),
+            None => self.views().japanese.to_string(),
+        }
+    }
+
+    /// Conversion candidates for the current keys.
+    pub fn candidates(&self) -> Vec<String> {
+        let view = self.views().japanese;
+        crate::convert::candidates(
+            self.dict.as_deref(),
+            &view,
+            self.layouts.japanese.table.as_ref(),
+            CANDIDATE_LIMIT,
+        )
     }
 
     /// Whether Shift-held compositions should preview the raw English view.
@@ -208,6 +266,16 @@ impl Engine {
         };
         match step {
             Step::Insert(c) => {
+                if let Some(conv) = self.conv.take() {
+                    // Typing while a candidate is selected commits it.
+                    let text = conv.current().to_string();
+                    self.comp.clear();
+                    self.comp.push(c);
+                    return Response::CommitAndUpdate {
+                        text,
+                        display: self.display(),
+                    };
+                }
                 self.comp.push(c);
                 self.update()
             }
@@ -219,22 +287,69 @@ impl Engine {
     fn update(&self) -> Response {
         Response::Update {
             display: self.display(),
+            converted: self.conv.is_some(),
+        }
+    }
+
+    fn start_conversion(&mut self) {
+        let candidates = self.candidates();
+        if !candidates.is_empty() {
+            self.conv = Some(Conversion {
+                candidates,
+                index: 0,
+            });
+        }
+    }
+
+    fn cycle(&mut self, forward: bool) {
+        if let Some(c) = self.conv.as_mut() {
+            let n = c.candidates.len();
+            c.index = if forward {
+                (c.index + 1) % n
+            } else {
+                (c.index + n - 1) % n
+            };
         }
     }
 
     fn act(&mut self, action: Action) -> Response {
+        let converting = self.conv.is_some();
         match action {
-            // Conversion arrives in a later milestone; keep the composition.
-            Action::ConvertAuto | Action::ConvertJapanese | Action::ConvertChinese => self.update(),
+            Action::ConvertAuto | Action::ConvertJapanese | Action::NextCandidate => {
+                if converting {
+                    self.cycle(true);
+                } else {
+                    self.start_conversion();
+                }
+                self.update()
+            }
+            Action::PrevCandidate => {
+                if converting {
+                    self.cycle(false);
+                } else {
+                    self.start_conversion();
+                    self.cycle(false);
+                }
+                self.update()
+            }
+            // Chinese conversion arrives in a later milestone.
+            Action::ConvertChinese => self.update(),
             Action::Commit => {
-                let text = self.commit_text();
+                let text = match self.conv.take() {
+                    Some(c) => c.current().to_string(),
+                    None => self.commit_text(),
+                };
                 self.comp.clear();
                 Response::Commit { text }
             }
             Action::CommitEnglish => {
                 let text = self.views().english;
-                self.comp.clear();
+                self.reset();
                 Response::Commit { text }
+            }
+            Action::Backspace | Action::Cancel if converting => {
+                self.conv = None;
+                self.update()
             }
             Action::Backspace => {
                 self.comp.pop();
@@ -282,6 +397,14 @@ mod tests {
     fn update(s: &str) -> Response {
         Response::Update {
             display: s.to_string(),
+            converted: false,
+        }
+    }
+
+    fn converted(s: &str) -> Response {
+        Response::Update {
+            display: s.to_string(),
+            converted: true,
         }
     }
 
@@ -438,13 +561,85 @@ mod tests {
         );
     }
 
-    #[test]
-    fn convert_keys_keep_composition_for_now() {
+    fn with_fixture() -> Engine {
         let mut e = Engine::default();
-        typed(&mut e, "ha");
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Space)), update("か"));
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::RAlt)), update("か"));
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        e
+    }
+
+    #[test]
+    fn space_converts_and_cycles() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal"); // かl -> 仮名
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted("仮名")
+        );
+        let n = e.conversion().unwrap().candidates.len();
+        assert!(n >= 2);
+        let second = e.conversion().unwrap().candidates[1].clone();
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted(&second)
+        );
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Up)), converted("仮名"));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "仮名".into()
+            }
+        );
+        assert!(!e.is_composing());
+    }
+
+    #[test]
+    fn ralt_converts_like_space() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::RAlt)), converted("仮名"));
+    }
+
+    #[test]
+    fn escape_and_backspace_leave_conversion() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Escape)), update("かl"));
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Backspace)),
+            update("かl")
+        );
         assert!(e.is_composing());
+    }
+
+    #[test]
+    fn typing_while_converting_commits() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        assert_eq!(
+            e.handle_key(&KeyEvent::ch('h')),
+            Response::CommitAndUpdate {
+                text: "仮名".into(),
+                display: "h".into()
+            }
+        );
+        assert_eq!(e.composition().raw_string(), "h");
+    }
+
+    #[test]
+    fn conversion_without_dictionary_offers_kana() {
+        let mut e = Engine::default();
+        typed(&mut e, "hala");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted("かな")
+        );
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted("カナ")
+        );
     }
 
     #[test]

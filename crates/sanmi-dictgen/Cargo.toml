@@ -1,0 +1,11 @@
+[package]
+name = "sanmi-dictgen"
+description = "Builds sanmi.dict from the Mozc OSS dictionary"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sanmi-engine = { path = "../sanmi-engine" }

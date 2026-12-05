@@ -110,6 +110,36 @@ impl KanaTable {
         self.prefixes.contains(s)
     }
 
+    /// Kana that the unfinished key string `keys` can stand for, used as a
+    /// wildcard by the converter: the output of the rule `keys` itself (if
+    /// any) plus every rule `keys` + one more key (the "row"). Only outputs
+    /// made of kana are returned. For gogyo `h` this is か行 (か き く け こ
+    /// きゃ ...); for romaji `n` it is ん plus な行.
+    pub fn reading_options(&self, keys: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push = |s: &str| {
+            if is_kana_str(s) && !out.iter().any(|o| o == s) {
+                out.push(s.to_string());
+            }
+        };
+        if let Some(r) = self.rules.get(keys) {
+            if r.next.is_empty() {
+                push(&r.output);
+            }
+        }
+        let n = keys.chars().count();
+        let mut row: Vec<(&String, &Rule)> = self
+            .rules
+            .iter()
+            .filter(|(k, r)| r.next.is_empty() && k.starts_with(keys) && k.chars().count() == n + 1)
+            .collect();
+        row.sort_by(|a, b| a.0.cmp(b.0));
+        for (_, r) in row {
+            push(&r.output);
+        }
+        out
+    }
+
     /// Converts a key sequence into a [`KanaView`].
     ///
     /// The trailing keys that may still grow into a longer rule stay as
@@ -185,6 +215,23 @@ impl KanaTable {
             }
         }
     }
+}
+
+/// True if `s` is non-empty and consists of hiragana (and ー).
+pub fn is_kana_str(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| ('\u{3041}'..='\u{309f}').contains(&c) || c == 'ー')
+}
+
+/// Hiragana -> katakana.
+pub fn to_katakana(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{3041}'..='\u{3096}' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 /// One piece of the Japanese view of a composition.
@@ -382,6 +429,33 @@ mod tests {
         assert_eq!(romaji("ra-men"), "らーめn");
         assert_eq!(romaji("[a],."), "「あ」、。");
         assert_eq!(romaji("z/"), "・");
+    }
+
+    #[test]
+    fn reading_options_rows() {
+        let g = KanaTable::gogyo();
+        let h = g.reading_options("h");
+        for k in ["か", "き", "く", "け", "こ"] {
+            assert!(h.contains(&k.to_string()));
+        }
+        assert!(h.contains(&"きゃ".to_string()));
+        // `kl` is ま行; `k` alone is た行.
+        assert!(g.reading_options("kl").contains(&"ま".to_string()));
+        assert!(g.reading_options("k").contains(&"た".to_string()));
+        assert!(!g.reading_options("k").contains(&"ま".to_string()));
+        // voiced rows are distinct keys
+        assert!(g.reading_options("y").contains(&"が".to_string()));
+        assert!(!g.reading_options("h").contains(&"が".to_string()));
+        let r = KanaTable::romaji();
+        let n = r.reading_options("n");
+        assert_eq!(n[0], "ん");
+        assert!(n.contains(&"な".to_string()));
+        assert!(r.reading_options("1").is_empty());
+    }
+
+    #[test]
+    fn katakana() {
+        assert_eq!(to_katakana("かんじー"), "カンジー");
     }
 
     #[test]
