@@ -6,6 +6,7 @@
 pub mod config;
 pub mod convert;
 pub mod dict;
+pub mod en;
 pub mod engine;
 pub mod kana;
 pub mod keys;
@@ -19,6 +20,7 @@ mod learning_tests;
 pub use config::{Action, Bindings, Config, ConfigError, DisplayMode, HintMode};
 pub use convert::Candidate;
 pub use dict::Dictionary;
+pub use en::EnDictionary;
 pub use engine::{
     CandidatePage, Composition, Conversion, Engine, Hints, Response, Segment, SegmentView, Views,
 };

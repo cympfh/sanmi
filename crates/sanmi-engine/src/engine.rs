@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::config::{Action, Bindings, Config, DisplayMode, HintMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
+use crate::en::EnDictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
@@ -133,6 +134,7 @@ pub struct Engine {
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
+    en_dict: Option<Arc<EnDictionary>>,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
     learner: Option<SharedLearner>,
@@ -277,6 +279,7 @@ impl Engine {
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
+            en_dict: None,
             conv: None,
             hint_cache: RefCell::new(None),
             learner: None,
@@ -371,6 +374,16 @@ impl Engine {
 
     pub fn chinese_dictionary(&self) -> Option<&Arc<ZhDictionary>> {
         self.zh_dict.as_ref()
+    }
+
+    /// Sets the English word list. Without one, Ctrl+E offers only the
+    /// typed spelling.
+    pub fn set_english_dictionary(&mut self, dict: Option<Arc<EnDictionary>>) {
+        self.en_dict = dict;
+    }
+
+    pub fn english_dictionary(&self) -> Option<&Arc<EnDictionary>> {
+        self.en_dict.as_ref()
     }
 
     /// The active conversion, if any.
@@ -801,7 +814,8 @@ impl Engine {
         }
     }
 
-    /// English: one phrase whose only candidate (for now) is the raw keys.
+    /// English: one phrase. The typed spelling is the first candidate (and
+    /// the default); spelling corrections, if any, follow.
     fn start_english_conversion(&mut self) {
         let raw = self.views().english;
         if raw.is_empty() {
@@ -816,7 +830,7 @@ impl Engine {
             segments: vec![Segment {
                 start: 0,
                 end: 0,
-                candidates: vec![raw],
+                candidates: crate::en::candidates(self.en_dict.as_deref(), &raw, CANDIDATE_LIMIT),
                 index: 0,
             }],
             focus: 0,
@@ -1918,6 +1932,61 @@ mod tests {
             assert!(!e.test_key(&ctrl(c)));
             assert_eq!(e.handle_key(&ctrl(c)), Response::NotHandled);
         }
+    }
+
+    fn with_english() -> Engine {
+        let mut e = with_fixture();
+        let words = [
+            ("the", 1_000_000u64),
+            ("receive", 50_000),
+            ("hello", 40_000),
+        ];
+        e.set_english_dictionary(Some(Arc::new(
+            EnDictionary::from_entries(words.iter().map(|(w, c)| (w.to_string(), *c))).unwrap(),
+        )));
+        e
+    }
+
+    #[test]
+    fn ctrl_e_offers_spelling_candidates_raw_first() {
+        let mut e = with_english();
+        typed(&mut e, "teh");
+        // Typing never corrects; Ctrl+E shows the typed spelling first.
+        assert_eq!(e.display(), "teh");
+        assert_eq!(e.handle_key(&ctrl('e')), converted("teh"));
+        assert_eq!(
+            e.conversion().unwrap().candidates(),
+            ["teh".to_string(), "the".to_string()]
+        );
+        // Enter commits the default: the typed spelling.
+        assert_eq!(enter(&mut e), "teh");
+        // Ctrl+E again moves to the correction.
+        typed(&mut e, "Teh");
+        e.handle_key(&ctrl('e'));
+        assert_eq!(e.handle_key(&ctrl('e')), converted("The"));
+        assert_eq!(enter(&mut e), "The");
+        // A known word has no corrections; without a dictionary only raw.
+        typed(&mut e, "hello");
+        e.handle_key(&ctrl('e'));
+        assert_eq!(e.conversion().unwrap().candidates(), ["hello".to_string()]);
+        enter(&mut e);
+        let mut plain = with_fixture();
+        typed(&mut plain, "teh");
+        plain.handle_key(&ctrl('e'));
+        assert_eq!(
+            plain.conversion().unwrap().candidates(),
+            ["teh".to_string()]
+        );
+    }
+
+    #[test]
+    fn ctrl_e_corrects_only_the_last_word() {
+        let mut e = with_english();
+        typed(&mut e, "recieve");
+        e.handle_key(&ctrl('e'));
+        let page = e.candidate_page().unwrap();
+        assert_eq!(page.items[0].1, "recieve");
+        assert_eq!(page.items[1].1, "receive");
     }
 
     #[test]

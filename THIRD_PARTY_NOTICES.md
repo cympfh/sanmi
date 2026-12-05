@@ -394,3 +394,20 @@ Each entry gets its full license text here when the data is added.
 
 - Source: https://github.com/wolfgarbe/SymSpell (`frequency_dictionary_en_82_765.txt`)
 - License: MIT
+
+## English dictionary (`sanmi-en.dict`)
+
+`sanmi-en.dict` (the word list behind the spelling candidates of Ctrl+E) is
+built by `tools/build_en_dict.sh` (with `sanmi-dictgen --en`) and is not
+committed; the release package ships it with `EN_DICT_LICENSES.txt` (a copy of
+`tools/en_dict_licenses.txt`). The source is pinned by commit and SHA-256. No
+GPL/LGPL or non-commercial data.
+
+| Data | Source | License |
+|---|---|---|
+| English words and frequency counts (`frequency_dictionary_en_82_765.txt`, about 82,000 words) | [wolfgarbe/SymSpell](https://github.com/wolfgarbe/SymSpell) @ 91fe939e9c1259813ee817e95239629c5badf8ec | MIT |
+| (inside that list) word frequencies | [Google Books Ngram](https://storage.googleapis.com/books/ngrams/books/datasetsv2.html) data, (c) Google | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/): attribution given here and in `EN_DICT_LICENSES.txt` |
+| (inside that list) the set of genuine English words | [SCOWL](http://wordlist.aspell.net/) by Kevin Atkinson | permissive (see `EN_DICT_LICENSES.txt`) |
+
+Candidates are only suggestions: the typed spelling is always the first
+candidate, and sanmi never corrects automatically.

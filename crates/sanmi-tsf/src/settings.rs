@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use sanmi_engine::{Config, Dictionary, Learner, SharedLearner, ZhDictionary};
+use sanmi_engine::{Config, Dictionary, EnDictionary, Learner, SharedLearner, ZhDictionary};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
@@ -154,4 +154,26 @@ pub fn learner_flush() {
             l.flush();
         }
     }
+}
+
+/// The English word list (`sanmi-en.dict`, spelling candidates for Ctrl+E),
+/// memory-mapped once per process from next to the DLL.
+pub fn english_dictionary() -> Option<Arc<EnDictionary>> {
+    static DICT: OnceLock<Option<Arc<EnDictionary>>> = OnceLock::new();
+    DICT.get_or_init(|| {
+        let dir = PathBuf::from(crate::globals::module_path());
+        let p = dir.parent()?.join("sanmi-en.dict");
+        if !p.is_file() {
+            debug_log("sanmi: no sanmi-en.dict; Ctrl+E offers the typed spelling only");
+            return None;
+        }
+        match EnDictionary::open(&p) {
+            Ok(d) => Some(Arc::new(d)),
+            Err(e) => {
+                debug_log(&format!("sanmi: {e}"));
+                None
+            }
+        }
+    })
+    .clone()
 }
