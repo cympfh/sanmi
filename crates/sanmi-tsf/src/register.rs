@@ -124,13 +124,15 @@ fn register_tsf() -> Result<()> {
         let profiles: ITfInputProcessorProfileMgr =
             CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
         let desc = wide(SERVICE_NAME);
-        // No icon yet; Windows shows the language abbreviation.
+        let icon = wide(&module_path());
+        // Drop a previous registration so a reinstall can pick up a new icon.
+        let _ = profiles.UnregisterProfile(&CLSID_SANMI, LANGID_JAPANESE, &GUID_PROFILE, 0);
         profiles.RegisterProfile(
             &CLSID_SANMI,
             LANGID_JAPANESE,
             &GUID_PROFILE,
             &desc,
-            &[],
+            &icon,
             0,
             HKL::default(),
             0,
