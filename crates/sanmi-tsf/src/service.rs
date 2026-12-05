@@ -109,6 +109,7 @@ impl TextService_Impl {
             engine.set_dictionary(settings::dictionary());
             engine.set_chinese_dictionary(settings::chinese_dictionary());
             engine.set_learner(settings::learner());
+            engine.set_english_dictionary(settings::english_dictionary());
             st.engine = Some(engine);
             st.eaten.clear();
         }
