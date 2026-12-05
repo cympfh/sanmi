@@ -9,6 +9,10 @@
 //! phrase-pinyin-data (`phrase_pinyin.txt`), plus the word bigram counts
 //! `zh_bigram.tsv` if present. See `zh.rs`.
 //!
+//! With `--en`, builds `sanmi-en.dict` (English spelling correction) from a
+//! directory holding `frequency_dictionary_en_82_765.txt` ("word count" per
+//! line). See `en.rs`.
+//!
 //! With `--zh-count`, writes those bigram counts from plain-text corpora
 //! (`corpus/*.txt` beside `dict.txt` and OpenCC `TSCharacters.txt`). See
 //! `zh_count.rs`.
@@ -19,11 +23,12 @@ use std::process::ExitCode;
 
 use sanmi_engine::dict::Builder;
 
+mod en;
 mod zh;
 mod zh_count;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: sanmi-dictgen [--zh | --zh-count] -i <source dir> -o <output dict>");
+    eprintln!("usage: sanmi-dictgen [--zh | --en | --zh-count] -i <source dir> -o <output dict>");
     ExitCode::from(2)
 }
 
@@ -32,6 +37,7 @@ fn main() -> ExitCode {
     let mut output: Option<PathBuf> = None;
     let mut zh = false;
     let mut zh_count = false;
+    let mut en = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -39,6 +45,7 @@ fn main() -> ExitCode {
             "-o" | "--output" => output = args.next().map(PathBuf::from),
             "--zh" => zh = true,
             "--zh-count" => zh_count = true,
+            "--en" => en = true,
             "-h" | "--help" => return usage(),
             _ => return usage(),
         }
@@ -48,6 +55,8 @@ fn main() -> ExitCode {
     };
     let result = if zh_count {
         zh_count::run(&input, &output)
+    } else if en {
+        en::run(&input, &output)
     } else if zh {
         zh::run(&input, &output)
     } else {
