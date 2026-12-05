@@ -89,7 +89,7 @@ pub fn main() {
     );
 }
 
-/// The language-mix mark (32px, raw RGBA next to the SVG sources).
+/// The official icon (32px, raw RGBA next to the SVG sources).
 fn icon() -> egui::IconData {
     const RGBA: &[u8] = include_bytes!("../../../assets/icon/sanmi-32.rgba");
     egui::IconData {

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <!-- Official sanmi icon: teal rounded square with three white bars.
+       Geometry matches crates/sanmi-tsf/src/langbar.rs drawn_icon (16-unit grid). -->
+  <rect x="0" y="0" width="16" height="16" rx="2.5" ry="2.5" fill="#006E96"/>
+  <rect x="3.5" y="3.5"  width="9" height="1.5" fill="#FFFFFF"/>
+  <rect x="3.5" y="7.25" width="9" height="1.5" fill="#FFFFFF"/>
+  <rect x="3.5" y="11.0" width="9" height="1.5" fill="#FFFFFF"/>
+</svg>
