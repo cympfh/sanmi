@@ -1,0 +1,58 @@
+//! Locating and loading the settings file.
+//!
+//! Looked up in this order:
+//! 1. `%APPDATA%\sanmi\config.toml` (per user; the installer creates it and
+//!    grants read access to sandboxed apps)
+//! 2. `config.toml` next to the DLL
+//! 3. the bundled defaults
+
+use std::path::PathBuf;
+
+use sanmi_engine::Config;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+fn appdata() -> Option<PathBuf> {
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
+pub fn candidates() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(dir) = appdata() {
+        v.push(dir.join("sanmi").join("config.toml"));
+    }
+    let dll = PathBuf::from(crate::globals::module_path());
+    if let Some(dir) = dll.parent() {
+        v.push(dir.join("config.toml"));
+    }
+    v
+}
+
+/// Loads the first readable settings file. A broken file is skipped (and
+/// reported to the debugger) rather than disabling the IME.
+pub fn load() -> Config {
+    for path in candidates() {
+        if !path.is_file() {
+            continue;
+        }
+        match Config::load(&path) {
+            Ok(c) => return c,
+            Err(e) => debug_log(&format!("sanmi: {}: {e}", path.display())),
+        }
+    }
+    Config::default()
+}
+
+pub fn debug_log(msg: &str) {
+    let w = crate::globals::wide_z(msg);
+    unsafe {
+        windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows::core::PCWSTR(
+            w.as_ptr(),
+        ))
+    };
+}

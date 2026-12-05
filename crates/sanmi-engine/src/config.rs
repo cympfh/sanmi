@@ -1,0 +1,448 @@
+//! The settings file (TOML).
+//!
+//! Every key binding and every per-language layout lives here; nothing is
+//! hard-coded in the engine. The bundled `config/default.toml` documents all
+//! options. A future settings screen will read and write the same file.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::kana::KanaTable;
+use crate::keys::KeySpec;
+use crate::layout::{KeyMap, Language, LanguageLayout, Layouts};
+
+/// The bundled default settings.
+pub const DEFAULT_TOML: &str = include_str!("../../../config/default.toml");
+
+/// Error while loading settings.
+#[derive(Debug)]
+pub enum ConfigError {
+    Io(PathBuf, std::io::Error),
+    Toml(String),
+    Table(PathBuf, String),
+    Key(String),
+    Remap(String),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::Io(p, e) => write!(f, "{}: {e}", p.display()),
+            ConfigError::Toml(e) => write!(f, "settings: {e}"),
+            ConfigError::Table(p, e) => write!(f, "kana table {}: {e}", p.display()),
+            ConfigError::Key(e) => write!(f, "key binding: {e}"),
+            ConfigError::Remap(e) => write!(f, "remap: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// The raw TOML document.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigFile {
+    /// Show the raw (English) view while Shift is held during a composition.
+    #[serde(default = "d_true")]
+    pub shift_preview_raw: bool,
+    #[serde(default)]
+    pub layout: LayoutSection,
+    #[serde(default)]
+    pub keys: KeysSection,
+}
+
+fn d_true() -> bool {
+    true
+}
+
+impl Default for ConfigFile {
+    fn default() -> Self {
+        ConfigFile {
+            shift_preview_raw: true,
+            layout: LayoutSection::default(),
+            keys: KeysSection::default(),
+        }
+    }
+}
+
+/// `[layout.*]`: one sub-table per language.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutSection {
+    #[serde(default)]
+    pub japanese: LanguageSection,
+    #[serde(default)]
+    pub chinese: LanguageSection,
+    #[serde(default)]
+    pub english: LanguageSection,
+}
+
+/// `[layout.<language>]`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageSection {
+    /// Base key layout. Only `"qwerty"` exists for now.
+    pub base: Option<String>,
+    /// Japanese only: kana table. A path (relative to the settings file) or
+    /// `builtin:gogyo` / `builtin:romaji`.
+    pub table: Option<String>,
+    /// Single-character key remaps applied on top of `base`,
+    /// e.g. `q = "'"`.
+    #[serde(default)]
+    pub remap: BTreeMap<String, String>,
+}
+
+/// `[keys]`: action name -> list of key specs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeysSection {
+    #[serde(default = "d_convert_auto")]
+    pub convert_auto: Vec<String>,
+    #[serde(default = "d_convert_japanese")]
+    pub convert_japanese: Vec<String>,
+    #[serde(default = "d_convert_chinese")]
+    pub convert_chinese: Vec<String>,
+    #[serde(default = "d_commit")]
+    pub commit: Vec<String>,
+    #[serde(default = "d_commit_english")]
+    pub commit_english: Vec<String>,
+    #[serde(default = "d_backspace")]
+    pub backspace: Vec<String>,
+    #[serde(default = "d_cancel")]
+    pub cancel: Vec<String>,
+}
+
+fn v(s: &[&str]) -> Vec<String> {
+    s.iter().map(|x| x.to_string()).collect()
+}
+fn d_convert_auto() -> Vec<String> {
+    v(&["Space"])
+}
+fn d_convert_japanese() -> Vec<String> {
+    v(&["RAlt"])
+}
+fn d_convert_chinese() -> Vec<String> {
+    v(&["LAlt"])
+}
+fn d_commit() -> Vec<String> {
+    v(&["Enter"])
+}
+fn d_commit_english() -> Vec<String> {
+    v(&["Shift+Enter"])
+}
+fn d_backspace() -> Vec<String> {
+    v(&["Backspace"])
+}
+fn d_cancel() -> Vec<String> {
+    v(&["Escape"])
+}
+
+impl Default for KeysSection {
+    fn default() -> Self {
+        KeysSection {
+            convert_auto: d_convert_auto(),
+            convert_japanese: d_convert_japanese(),
+            convert_chinese: d_convert_chinese(),
+            commit: d_commit(),
+            commit_english: d_commit_english(),
+            backspace: d_backspace(),
+            cancel: d_cancel(),
+        }
+    }
+}
+
+/// What a bound key does while a composition is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Convert with all languages mixed (milestone 1: no-op).
+    ConvertAuto,
+    /// Convert as Japanese only (milestone 1: no-op).
+    ConvertJapanese,
+    /// Convert as Chinese only (milestone 1: no-op).
+    ConvertChinese,
+    /// Commit the current text (milestone 1: the Japanese view).
+    Commit,
+    /// Commit the raw keys as English.
+    CommitEnglish,
+    /// Remove the last raw keystroke.
+    Backspace,
+    /// Discard the composition.
+    Cancel,
+}
+
+/// Resolved key bindings.
+#[derive(Debug, Clone, Default)]
+pub struct Bindings {
+    entries: Vec<(KeySpec, Action)>,
+}
+
+impl Bindings {
+    pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
+        let mut entries = Vec::new();
+        let groups: [(&Vec<String>, Action); 7] = [
+            (&keys.convert_auto, Action::ConvertAuto),
+            (&keys.convert_japanese, Action::ConvertJapanese),
+            (&keys.convert_chinese, Action::ConvertChinese),
+            (&keys.commit, Action::Commit),
+            (&keys.commit_english, Action::CommitEnglish),
+            (&keys.backspace, Action::Backspace),
+            (&keys.cancel, Action::Cancel),
+        ];
+        for (specs, action) in groups {
+            for s in specs {
+                let spec: KeySpec = s.parse().map_err(|e| ConfigError::Key(format!("{e}")))?;
+                entries.push((spec, action));
+            }
+        }
+        Ok(Bindings { entries })
+    }
+
+    /// The action bound to `ev`, if any. The first matching entry wins.
+    pub fn lookup(&self, ev: &crate::keys::KeyEvent) -> Option<Action> {
+        self.entries
+            .iter()
+            .find(|(spec, _)| spec.matches(ev))
+            .map(|(_, a)| *a)
+    }
+
+    pub fn entries(&self) -> &[(KeySpec, Action)] {
+        &self.entries
+    }
+}
+
+/// Loaded, ready-to-use settings.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub layouts: Layouts,
+    pub bindings: Bindings,
+    /// Display-only: while Shift is held, show what Shift+Enter would commit.
+    pub shift_preview_raw: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config::from_toml_str(DEFAULT_TOML, Path::new(".")).expect("bundled default.toml is valid")
+    }
+}
+
+fn single_char(s: &str) -> Option<char> {
+    let mut it = s.chars();
+    match (it.next(), it.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    }
+}
+
+fn build_layout(
+    lang: Language,
+    sec: &LanguageSection,
+    base_dir: &Path,
+) -> Result<LanguageLayout, ConfigError> {
+    match sec.base.as_deref() {
+        None | Some("qwerty") => {}
+        Some(other) => {
+            return Err(ConfigError::Remap(format!(
+                "[layout.{}] unknown base {other:?} (only \"qwerty\" exists)",
+                lang.config_key()
+            )))
+        }
+    }
+    let mut keymap = KeyMap::qwerty();
+    for (from, to) in &sec.remap {
+        let (Some(f), Some(t)) = (single_char(from), single_char(to)) else {
+            return Err(ConfigError::Remap(format!(
+                "[layout.{}.remap] {from:?} = {to:?}: both sides must be one character",
+                lang.config_key()
+            )));
+        };
+        keymap.insert(f, t);
+    }
+    let table = match (lang, sec.table.as_deref()) {
+        (Language::Japanese, spec) => Some(load_table(spec.unwrap_or("builtin:gogyo"), base_dir)?),
+        (_, None) => None,
+        (_, Some(_)) => {
+            return Err(ConfigError::Remap(format!(
+                "[layout.{}] table is only supported for japanese",
+                lang.config_key()
+            )))
+        }
+    };
+    Ok(LanguageLayout { keymap, table })
+}
+
+/// Loads a kana table from `builtin:<name>` or a path relative to `base_dir`.
+pub fn load_table(spec: &str, base_dir: &Path) -> Result<KanaTable, ConfigError> {
+    match spec {
+        "builtin:gogyo" => return Ok(KanaTable::gogyo()),
+        "builtin:romaji" => return Ok(KanaTable::romaji()),
+        _ => {}
+    }
+    let path = base_dir.join(spec);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A missing copy of a bundled table falls back to the bundled one,
+            // so the IME still works if the file was not installed or cannot
+            // be read (e.g. inside a sandboxed app).
+            match path.file_name().and_then(|n| n.to_str()) {
+                Some("gogyo.txt") => return Ok(KanaTable::gogyo()),
+                Some("romaji.txt") => return Ok(KanaTable::romaji()),
+                _ => return Err(ConfigError::Io(path.clone(), e)),
+            }
+        }
+        Err(e) => return Err(ConfigError::Io(path.clone(), e)),
+    };
+    KanaTable::parse(&text).map_err(|e| ConfigError::Table(path, e.to_string()))
+}
+
+impl Config {
+    /// Parses settings; relative table paths are resolved against `base_dir`.
+    pub fn from_toml_str(s: &str, base_dir: &Path) -> Result<Self, ConfigError> {
+        let file: ConfigFile = toml::from_str(s).map_err(|e| ConfigError::Toml(e.to_string()))?;
+        Self::from_file(&file, base_dir)
+    }
+
+    pub fn from_file(file: &ConfigFile, base_dir: &Path) -> Result<Self, ConfigError> {
+        let layouts = Layouts {
+            japanese: build_layout(Language::Japanese, &file.layout.japanese, base_dir)?,
+            chinese: build_layout(Language::Chinese, &file.layout.chinese, base_dir)?,
+            english: build_layout(Language::English, &file.layout.english, base_dir)?,
+        };
+        let bindings = Bindings::from_section(&file.keys)?;
+        Ok(Config {
+            layouts,
+            bindings,
+            shift_preview_raw: file.shift_preview_raw,
+        })
+    }
+
+    /// Loads settings from a file.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| ConfigError::Io(path.to_path_buf(), e))?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        Self::from_toml_str(&text, dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::{Key, KeyEvent, Modifiers};
+
+    #[test]
+    fn default_config_loads() {
+        let c = Config::default();
+        assert!(c.shift_preview_raw);
+        assert!(c.layouts.japanese.table.is_some());
+        assert!(c.layouts.chinese.keymap.is_identity());
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::Space)),
+            Some(Action::ConvertAuto)
+        );
+        assert_eq!(
+            c.bindings
+                .lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+            Some(Action::CommitEnglish)
+        );
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::Enter)),
+            Some(Action::Commit)
+        );
+    }
+
+    #[test]
+    fn empty_config_uses_defaults() {
+        let c = Config::from_toml_str("", Path::new(".")).unwrap();
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::RAlt)),
+            Some(Action::ConvertJapanese)
+        );
+        // Japanese defaults to gogyo.
+        let t = c.layouts.japanese.table.unwrap();
+        assert_eq!(t.convert("ha").to_string(), "か");
+    }
+
+    #[test]
+    fn bindings_are_configurable() {
+        let c = Config::from_toml_str(
+            "[keys]\ncommit = [\"Ctrl+m\"]\nconvert_auto = []\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Enter)), None);
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('m'), ctrl)),
+            Some(Action::Commit)
+        );
+    }
+
+    #[test]
+    fn standard_romaji_selectable() {
+        let c = Config::from_toml_str(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        let t = c.layouts.japanese.table.unwrap();
+        assert_eq!(t.convert("ka").to_string(), "か");
+    }
+
+    #[test]
+    fn table_from_file() {
+        let dir = std::env::temp_dir().join(format!("sanmi-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.txt"), "q\tく\n").unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[layout.japanese]\ntable = \"mine.txt\"\n",
+        )
+        .unwrap();
+        let c = Config::load(&dir.join("config.toml")).unwrap();
+        let t = c.layouts.japanese.table.unwrap();
+        assert_eq!(t.convert("q").to_string(), "く");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn per_language_remap() {
+        let c = Config::from_toml_str(
+            "[layout.chinese.remap]\nq = \"'\"\n[layout.english.remap]\na = \"b\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.layouts.chinese.keymap.get('q'), '\'');
+        assert_eq!(c.layouts.english.keymap.get('a'), 'b');
+        assert!(c.layouts.japanese.keymap.is_identity());
+    }
+
+    #[test]
+    fn shift_preview_raw_can_be_disabled() {
+        let c = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
+        assert!(!c.shift_preview_raw);
+    }
+
+    #[test]
+    fn errors() {
+        assert!(Config::from_toml_str("[keys]\ncommit = [\"Nope\"]", Path::new(".")).is_err());
+        assert!(
+            Config::from_toml_str("[layout.english]\nbase = \"dvorak\"", Path::new(".")).is_err()
+        );
+        assert!(Config::from_toml_str("[layout.english]\ntable = \"x\"", Path::new(".")).is_err());
+        assert!(
+            Config::from_toml_str("[layout.english.remap]\nab = \"c\"", Path::new(".")).is_err()
+        );
+        assert!(Config::from_toml_str("[bogus]\n", Path::new(".")).is_err());
+        assert!(Config::from_toml_str(
+            "[layout.japanese]\ntable = \"missing.txt\"",
+            Path::new(".")
+        )
+        .is_err());
+    }
+}

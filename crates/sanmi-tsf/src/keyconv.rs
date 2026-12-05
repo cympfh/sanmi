@@ -1,0 +1,88 @@
+//! Windows virtual keys -> engine key events.
+
+use sanmi_engine::{Key, KeyEvent, Modifiers};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+fn down(vk: VIRTUAL_KEY) -> bool {
+    unsafe { (GetKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+pub fn modifiers() -> Modifiers {
+    Modifiers {
+        shift: down(VK_SHIFT),
+        ctrl: down(VK_CONTROL),
+        alt: down(VK_MENU),
+        win: down(VK_LWIN) || down(VK_RWIN),
+    }
+}
+
+/// Translates a key-down message. Returns `None` for keys the engine never
+/// cares about (bare modifiers, IME keys, ...).
+pub fn translate(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
+    let vk = VIRTUAL_KEY(wparam.0 as u16);
+    let scan = ((lparam.0 >> 16) & 0xff) as u32;
+    let extended = (lparam.0 >> 24) & 1 == 1;
+    let mods = modifiers();
+    let key = match vk {
+        VK_SPACE => Key::Space,
+        VK_RETURN => Key::Enter,
+        VK_BACK => Key::Backspace,
+        VK_DELETE => Key::Delete,
+        VK_ESCAPE => Key::Escape,
+        VK_TAB => Key::Tab,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_LMENU => Key::LAlt,
+        VK_RMENU => Key::RAlt,
+        VK_MENU => {
+            if extended {
+                Key::RAlt
+            } else {
+                Key::LAlt
+            }
+        }
+        _ if (VK_F1.0..=VK_F24.0).contains(&vk.0) => Key::F((vk.0 - VK_F1.0 + 1) as u8),
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_LWIN
+        | VK_RWIN | VK_CAPITAL | VK_PACKET => return None,
+        _ => Key::Char(to_char(vk, scan, mods)?),
+    };
+    Some(KeyEvent::new(key, mods))
+}
+
+/// The character the current keyboard layout produces for `vk`, with Shift
+/// applied and Ctrl/Alt ignored (so `Ctrl+j` still reads as `j`).
+fn to_char(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
+    let mut state = [0u8; 256];
+    if mods.shift {
+        state[VK_SHIFT.0 as usize] = 0x80;
+    }
+    // CapsLock is a toggle: the low bit is the lock state, not "currently held".
+    if unsafe { (GetKeyState(VK_CAPITAL.0 as i32) as u16 & 1) != 0 } {
+        state[VK_CAPITAL.0 as usize] = 0x01;
+    }
+    let mut buf = [0u16; 8];
+    // Flag 0x4: do not change the keyboard state (dead keys), Windows 10 1607+.
+    let n = unsafe { ToUnicode(vk.0 as u32, scan, Some(&state), &mut buf, 0x4) };
+    if n != 1 {
+        return None;
+    }
+    let c = char::from_u32(buf[0] as u32)?;
+    if c.is_control() {
+        None
+    } else {
+        Some(c)
+    }
+}
+
+/// Left, right or generic Shift virtual key.
+pub fn is_shift_key(wparam: WPARAM) -> bool {
+    matches!(
+        VIRTUAL_KEY(wparam.0 as u16),
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT
+    )
+}

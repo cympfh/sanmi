@@ -1,0 +1,11 @@
+[package]
+name = "sanmi-engine"
+description = "Platform-independent input engine of sanmi (kana tables, keymaps, composition)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  engine:
+    name: Engine tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  windows:
+    name: Build DLL (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy -p sanmi-tsf --release -- -D warnings
+      - run: cargo test -p sanmi-engine
+      - run: cargo build -p sanmi-tsf --release
+      - name: Check PowerShell scripts parse
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($f in Get-ChildItem scripts -Filter *.ps1) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $failed = $true; $errors | ForEach-Object { Write-Host "$($f.Name): $_" } }
+          }
+          if ($failed) { exit 1 }
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/sanmi"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/sanmi.dll $out
+          Copy-Item scripts/*.ps1 $out
+          Copy-Item config/default.toml $out
+          Copy-Item crates/sanmi-engine/data/gogyo.txt, crates/sanmi-engine/data/romaji.txt $out
+          Copy-Item README.md, README.ja.md, LICENSE, THIRD_PARTY_NOTICES.md $out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sanmi-windows-x64
+          path: dist/sanmi

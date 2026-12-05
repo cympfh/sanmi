@@ -1,2 +1,96 @@
 # sanmi
-三位一体IME
+
+A Windows 11 IME (TSF text input processor) written in Rust for writing Japanese, Chinese and English mixed together, without switching modes.
+
+日本語の説明は [README.ja.md](README.ja.md) にあります。
+
+## Status
+
+Milestone 1: the TSF shell. sanmi registers as a text service, turns your keystrokes into kana with a pluggable kana table, shows them underlined as a composition, and commits with Enter. There is no kanji, Chinese or English conversion yet.
+
+sanmi is **x64 (64-bit) only**.
+
+While sanmi is the selected input method, Latin letters go into the composition; they are not typed into the application as-is. Shift+Enter commits the raw keys. While Shift is held, the composition shows that raw preview (configurable, on by default).
+
+| Key (default) | While composing |
+|---|---|
+| Enter | commit the kana |
+| Shift+Enter | commit the raw keys as English |
+| Shift (hold) | preview the raw keys (release to show kana again) |
+| Backspace | delete the last keystroke |
+| Escape | cancel |
+| Space / Right Alt / Left Alt | conversion keys (accepted, no-op for now) |
+
+All bindings are configurable in `config.toml`.
+
+## Planned
+
+- Chinese / toneless pinyin conversion, including abbreviated pinyin (`nh` → 你好)
+- A merged candidate list across Japanese, Chinese and English, with segments that may mix languages
+- Japanese consonant-only abbreviated input (consonant keys as row wildcards)
+- English spelling correction that only adds candidates; the raw spelling stays the first English candidate
+
+## Design
+
+- Modeless (once conversion is implemented): every composition will be read as Japanese, pinyin and English at once.
+- The raw keystroke sequence is the only composition state. Each language derives its own view from it with its own key layout. Japanese uses a kana table: gogyo by default, or the bundled standard romaji table (Google IME / MS-IME compatible). Chinese and English default to plain QWERTY.
+- Every key binding and layout lives in a TOML settings file.
+
+See [docs/design.md](docs/design.md) (Japanese) for details.
+
+## Layout
+
+```
+crates/sanmi-engine   platform-independent engine (kana tables, keymaps, composition); tested on any OS
+crates/sanmi-tsf      Windows-only TSF text service, builds sanmi.dll
+config/default.toml   default settings, documents every option
+scripts/              install.ps1 / uninstall.ps1
+docs/                 design notes, registration research
+```
+
+## Build
+
+```sh
+cargo test --workspace                       # engine tests, any OS
+cargo build -p sanmi-tsf --release           # on Windows (MSVC): target/release/sanmi.dll
+cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # cross build from Linux (mingw-w64)
+```
+
+CI builds the DLL on `windows-latest` and uploads it, the scripts and the default files as the `sanmi-windows-x64` artifact.
+
+## Install (Windows, x64)
+
+Registering a TSF text service needs administrator rights once; there is no fully per-user registration (see [docs/registration.md](docs/registration.md)). Adding it to your input methods is per user.
+
+1. Download the `sanmi-windows-x64` artifact from a CI run and unzip it (or build it yourself).
+2. In that folder run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+
+   One UAC prompt appears. The DLL goes to `%ProgramFiles%\sanmi`, settings to `%APPDATA%\sanmi\config.toml`.
+3. Press Win+Space and pick sanmi (listed under Japanese). Restart apps that were already open.
+
+Uninstall with `.\uninstall.ps1` (add `-Purge` / `-p` to delete `%APPDATA%\sanmi`).
+
+## Settings
+
+`%APPDATA%\sanmi\config.toml`. To type Japanese with ordinary romaji:
+
+```toml
+[layout.japanese]
+table = "romaji.txt"
+```
+
+To keep showing kana while Shift is held (no raw-key preview):
+
+```toml
+shift_preview_raw = false
+```
+
+Kana tables use the Google IME romaji table format (`input<TAB>output[<TAB>next]`).
+
+## License
+
+MIT. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
