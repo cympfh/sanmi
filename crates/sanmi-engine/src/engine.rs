@@ -1129,6 +1129,10 @@ mod tests {
             KeyEvent::ch('1'),
             KeyEvent::plain(Key::PageDown),
             ctrl('i'),
+            ctrl('o'),
+            ctrl('e'),
+            ctrl('k'),
+            ctrl('O'),
         ];
         for base in [e0, composing, converting] {
             for ev in events {
@@ -1445,6 +1449,30 @@ mod tests {
             assert!(!e.test_key(&ctrl(c)));
             assert_eq!(e.handle_key(&ctrl(c)), Response::NotHandled);
         }
+    }
+
+    #[test]
+    fn ctrl_chords_are_eaten_only_while_composing() {
+        // Default convert keys: J/K/E/I/O. Uppercase must match too
+        // (ToUnicode / CapsLock may produce 'O' rather than 'o').
+        let mut e = with_fixture();
+        for c in ['j', 'k', 'e', 'i', 'o', 'J', 'O'] {
+            assert!(!e.test_key(&ctrl(c)), "{c}");
+            assert_eq!(e.handle_key(&ctrl(c)), Response::NotHandled, "{c}");
+        }
+        typed(&mut e, "hal");
+        for c in ['j', 'k', 'e', 'i', 'o', 'J', 'O'] {
+            assert!(e.test_key(&ctrl(c)), "{c}");
+        }
+        // Each chord is consumed and does not leak as NotHandled.
+        assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
+        assert_eq!(e.handle_key(&ctrl('e')), converted("hal"));
+        assert_eq!(e.handle_key(&ctrl('i')), converted("カl"));
+        assert_eq!(e.handle_key(&ctrl('O')), converted("ｶl"));
+        // Still composing after convert-only actions; Enter commits.
+        assert!(e.is_composing());
+        assert_eq!(enter(&mut e), "ｶl");
+        assert!(!e.test_key(&ctrl('o')));
     }
 
     #[test]
