@@ -251,6 +251,55 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 }
 
 impl KeysSection {
+    /// Names of every configurable action, in the order of `default.toml`.
+    pub const ACTION_NAMES: [&'static str; 18] = [
+        "convert_japanese",
+        "convert_chinese",
+        "convert_english",
+        "convert_katakana",
+        "convert_halfwidth_katakana",
+        "commit",
+        "commit_english",
+        "backspace",
+        "cancel",
+        "next_candidate",
+        "prev_candidate",
+        "focus_next",
+        "focus_prev",
+        "extend_segment",
+        "shrink_segment",
+        "select_candidate",
+        "next_page",
+        "prev_page",
+    ];
+
+    /// The bindings of the action `name` (one of [`Self::ACTION_NAMES`]).
+    pub fn get(&self, name: &str) -> Option<&Vec<String>> {
+        Some(match name {
+            "convert_japanese" => &self.convert_japanese,
+            "convert_chinese" => &self.convert_chinese,
+            "convert_english" => &self.convert_english,
+            "convert_katakana" => &self.convert_katakana,
+            "convert_halfwidth_katakana" => &self.convert_halfwidth_katakana,
+            "commit" => &self.commit,
+            "commit_english" => &self.commit_english,
+            "backspace" => &self.backspace,
+            "cancel" => &self.cancel,
+            "next_candidate" => &self.next_candidate,
+            "prev_candidate" => &self.prev_candidate,
+            "focus_next" => &self.focus_next,
+            "focus_prev" => &self.focus_prev,
+            "extend_segment" => &self.extend_segment,
+            "shrink_segment" => &self.shrink_segment,
+            "select_candidate" => &self.select_candidate,
+            "next_page" => &self.next_page,
+            "prev_page" => &self.prev_page,
+            _ => return None,
+        })
+    }
+}
+
+impl KeysSection {
     /// Replaces bindings that still hold an earlier default with the
     /// current default.
     pub fn migrated(&self) -> KeysSection {
@@ -712,6 +761,24 @@ mod tests {
             c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
             None
         );
+    }
+
+    #[test]
+    fn action_names_cover_defaults() {
+        let d = KeysSection::default();
+        for name in KeysSection::ACTION_NAMES {
+            assert!(d.get(name).is_some(), "{name}");
+        }
+        assert!(d.get("bogus").is_none());
+        assert_eq!(
+            d.get("convert_japanese").unwrap(),
+            &vec!["Ctrl+J".to_string()]
+        );
+        // Every [keys] entry of default.toml is a known action.
+        let doc: toml::Table = toml::from_str(DEFAULT_TOML).unwrap();
+        for k in doc["keys"].as_table().unwrap().keys() {
+            assert!(KeysSection::ACTION_NAMES.contains(&k.as_str()), "{k}");
+        }
     }
 
     #[test]

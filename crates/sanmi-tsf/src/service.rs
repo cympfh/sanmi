@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
 
 use sanmi_engine::{Engine, Response, SegmentView};
 use windows::core::{implement, ComObject, IUnknownImpl, Interface, Ref, Result, BOOL, GUID};
@@ -15,6 +16,7 @@ use crate::candwin::CandidateWindow;
 use crate::display_attr::{DisplayAttributeInfo, EnumDisplayAttributeInfo};
 use crate::edit::EditSession;
 use crate::globals::{wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT};
+use crate::langbar::LangBarButton;
 use crate::sta::StaCell;
 use crate::{keyconv, settings};
 
@@ -36,7 +38,16 @@ struct State {
     candidates: Option<CandidateWindow>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
+    /// The taskbar icon (right click: settings).
+    langbar: Option<ITfLangBarItemButton>,
+    /// The settings file the engine was built from, and when it was last
+    /// checked for changes.
+    config_stamp: Option<settings::Stamp>,
+    config_checked: Option<Instant>,
 }
+
+/// How often the settings file is checked for changes (at most).
+const CONFIG_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 #[implement(
     ITfTextInputProcessorEx,
@@ -88,6 +99,8 @@ impl TextService_Impl {
             let mut st = self.state.borrow_mut();
             st.thread_mgr = Some(thread_mgr.clone());
             st.client_id = tid;
+            st.config_stamp = Some(settings::stamp());
+            st.config_checked = Some(Instant::now());
             let mut engine = Engine::new(settings::load());
             engine.set_dictionary(settings::dictionary());
             engine.set_chinese_dictionary(settings::chinese_dictionary());
@@ -108,7 +121,46 @@ impl TextService_Impl {
             st.converted_atom = Some(converted);
             st.segment_atom = Some(segment);
         }
+        // The taskbar icon is optional; failing to add it is not fatal.
+        if let Ok(items) = thread_mgr.cast::<ITfLangBarItemMgr>() {
+            let button = LangBarButton::create();
+            if unsafe { items.AddItem(&button) }.is_ok() {
+                self.state.borrow_mut().langbar = Some(button);
+            }
+        }
         Ok(())
+    }
+
+    /// Reloads the settings if the file changed. Only between inputs (not
+    /// while composing), and the file is checked at most every
+    /// [`CONFIG_CHECK_INTERVAL`].
+    fn maybe_reload_config(&self) {
+        if self.is_composing() {
+            return;
+        }
+        let now = Instant::now();
+        {
+            let st = self.state.borrow();
+            if st.engine.is_none()
+                || st
+                    .config_checked
+                    .is_some_and(|t| now.duration_since(t) < CONFIG_CHECK_INTERVAL)
+            {
+                return;
+            }
+        }
+        let stamp = settings::stamp();
+        let mut st = self.state.borrow_mut();
+        st.config_checked = Some(now);
+        if st.config_stamp.as_ref() == Some(&stamp) {
+            return;
+        }
+        st.config_stamp = Some(stamp);
+        let config = settings::load();
+        if let Some(e) = st.engine.as_mut() {
+            e.set_config(config);
+        }
+        settings::debug_log("sanmi: settings reloaded");
     }
 
     fn deactivate(&self) -> Result<()> {
@@ -122,6 +174,14 @@ impl TextService_Impl {
             (st.thread_mgr.take(), st.client_id, st.candidates.take())
         };
         drop(window);
+        let langbar = self.state.borrow_mut().langbar.take();
+        if let (Some(tm), Some(button)) = (thread_mgr.as_ref(), langbar) {
+            if let Ok(items) = tm.cast::<ITfLangBarItemMgr>() {
+                unsafe {
+                    let _ = items.RemoveItem(&button);
+                }
+            }
+        }
         if let Some(tm) = thread_mgr {
             unsafe {
                 if let Ok(keystrokes) = tm.cast::<ITfKeystrokeMgr>() {
@@ -133,6 +193,7 @@ impl TextService_Impl {
     }
 
     fn test_key(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        self.maybe_reload_config();
         if self.should_preview_shift(wparam) {
             return true;
         }
@@ -144,6 +205,7 @@ impl TextService_Impl {
     }
 
     fn key_down(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        self.maybe_reload_config();
         if keyconv::is_shift_key(wparam) {
             return self.on_shift_preview(pic, wparam, true);
         }

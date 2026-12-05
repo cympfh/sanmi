@@ -5,7 +5,7 @@
 .DESCRIPTION
     1. (no elevation) removes sanmi from your input methods.
     2. (one UAC prompt) unregisters it (regsvr32 /u) and deletes
-       "%ProgramFiles%\sanmi". A DLL still loaded by a running app is renamed
+       "%ProgramFiles%\sanmi" (sanmi.dll, sanmi-settings.exe, ...). A DLL still loaded by a running app is renamed
        and removed after the next sign-in or reboot.
     Your settings in %APPDATA%\sanmi are kept unless -Purge is given.
 
@@ -38,6 +38,10 @@ function Uninstall-Machine {
     foreach ($k in @("HKLM:\SOFTWARE\Classes\CLSID\$SanmiClsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$SanmiClsid")) {
         if (Test-Path $k) { Remove-Item -Recurse -Force $k }
     }
+    # Close the settings screen so its exe can be deleted.
+    Get-Process -Name 'sanmi-settings' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { try { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(3000) | Out-Null } catch { } }
     if (Test-Path -LiteralPath $InstallDir) {
         Write-Step "Deleting $InstallDir"
         Get-ChildItem -LiteralPath $InstallDir -File | ForEach-Object {

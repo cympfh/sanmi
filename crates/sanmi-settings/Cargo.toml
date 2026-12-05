@@ -1,0 +1,20 @@
+[package]
+name = "sanmi-settings"
+description = "Settings screen of the sanmi IME (edits %APPDATA%\\sanmi\\config.toml)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sanmi-settings"
+path = "src/main.rs"
+
+[dependencies]
+sanmi-engine = { path = "../sanmi-engine" }
+toml = "1"
+toml_edit = "0.25"
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+rfd = { version = "0.18", default-features = false }

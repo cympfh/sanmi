@@ -2,7 +2,8 @@
 #
 # Installed as %APPDATA%\sanmi\config.toml. Every key binding and every
 # per-language layout is configured here; nothing is hard-coded.
-# Restart the app (or switch the IME off and on) after editing.
+# Easier: right-click the sanmi icon in the taskbar > 設定... (settings screen).
+# Changes apply from the next input; no restart needed.
 
 # Typing works like having no IME: letters show as typed, Space types a
 # space (finishing what is shown), Enter commits what is shown. Conversion

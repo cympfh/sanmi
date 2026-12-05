@@ -1,0 +1,746 @@
+//! The settings window (eframe / egui).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, RichText};
+use sanmi_engine::DisplayMode;
+use sanmi_settings::{
+    action_label, default_bindings, spec_from_capture, table_kind, Model, Mods, TableKind, ACTIONS,
+    LANGS, TABLE_GOGYO, TABLE_ROMAJI,
+};
+
+/// Readable on the light background.
+const WARN: Color32 = Color32::from_rgb(170, 30, 20);
+const OK: Color32 = Color32::from_rgb(20, 110, 40);
+const ACCENT: Color32 = Color32::from_rgb(0, 95, 135);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Keys,
+    Layout,
+    Display,
+}
+
+/// A key being recorded for `action` (replacing binding `index`, or a new one).
+struct Recording {
+    action: String,
+    index: Option<usize>,
+    manual: String,
+    manual_focused: bool,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct RemapInput {
+    from: String,
+    to: String,
+}
+
+struct App {
+    path: PathBuf,
+    /// The settings as in the file (when loaded or last saved).
+    original: Model,
+    model: Model,
+    load_error: Option<String>,
+    section: Section,
+    lang: usize,
+    recording: Option<Recording>,
+    remap_input: [RemapInput; 3],
+    swap_input: [RemapInput; 3],
+    status: Option<(String, bool)>,
+    confirm_close: bool,
+    allow_close: bool,
+}
+
+fn usage() -> ! {
+    eprintln!("usage: sanmi-settings [-c PATH]\n  -c, --config PATH   settings file (default: %APPDATA%\\sanmi\\config.toml)");
+    std::process::exit(2);
+}
+
+pub fn main() {
+    let mut path = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-c" | "--config" => path = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
+            _ => usage(),
+        }
+    }
+    let path = path
+        .or_else(sanmi_settings::default_config_path)
+        .unwrap_or_else(|| PathBuf::from("config.toml"));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("sanmi 設定")
+            .with_inner_size([820.0, 680.0])
+            .with_min_inner_size([560.0, 400.0])
+            .with_icon(Arc::new(icon())),
+        ..Default::default()
+    };
+    let _ = eframe::run_native(
+        "sanmi 設定",
+        options,
+        Box::new(move |cc| {
+            setup(&cc.egui_ctx);
+            Ok(Box::new(App::new(path)))
+        }),
+    );
+}
+
+/// Three bars (三) on a rounded square.
+fn icon() -> egui::IconData {
+    let n = 32usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let r = 6.0f32;
+            let cx = fx.clamp(r, n as f32 - r);
+            let cy = fy.clamp(r, n as f32 - r);
+            let inside = (fx - cx).powi(2) + (fy - cy).powi(2) <= r * r;
+            if !inside {
+                continue;
+            }
+            let bar = (7..25).contains(&x)
+                && [(7, 10), (14, 17), (21, 24)]
+                    .iter()
+                    .any(|&(a, b)| (a..b).contains(&y));
+            let c = if bar { [255, 255, 255] } else { [0, 110, 150] };
+            let i = (y * n + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: n as u32,
+        height: n as u32,
+    }
+}
+
+/// Light theme, larger text, and Windows CJK fonts (Japanese first, then
+/// Simplified Chinese).
+fn setup(ctx: &egui::Context) {
+    ctx.set_theme(egui::ThemePreference::Light);
+    let mut fonts = egui::FontDefinitions::default();
+    let dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
+        .join("Fonts");
+    let mut added = Vec::new();
+    for (name, files) in [
+        (
+            "ja",
+            &["YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"][..],
+        ),
+        ("zh", &["msyh.ttc", "msyh.ttf", "simsun.ttc"][..]),
+    ] {
+        for f in files {
+            if let Ok(bytes) = std::fs::read(dir.join(f)) {
+                fonts.font_data.insert(
+                    name.to_string(),
+                    Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                added.push(name.to_string());
+                break;
+            }
+        }
+    }
+    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let list = fonts.families.entry(fam).or_default();
+        for n in &added {
+            list.push(n.clone());
+        }
+    }
+    ctx.set_fonts(fonts);
+    ctx.all_styles_mut(|style| {
+        for (ts, font) in style.text_styles.iter_mut() {
+            font.size = match ts {
+                egui::TextStyle::Heading => 22.0,
+                egui::TextStyle::Small => 13.0,
+                _ => 15.0,
+            };
+        }
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    });
+}
+
+impl App {
+    fn new(path: PathBuf) -> Self {
+        let (model, load_error) = match sanmi_settings::read(&path) {
+            Ok((_, m)) => (m, None),
+            Err(e) => (Model::defaults(), Some(e.to_string())),
+        };
+        App {
+            path,
+            original: model.clone(),
+            model,
+            load_error,
+            section: Section::Keys,
+            lang: 0,
+            recording: None,
+            remap_input: Default::default(),
+            swap_input: Default::default(),
+            status: None,
+            confirm_close: false,
+            allow_close: false,
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.model != self.original
+    }
+
+    fn save(&mut self) -> bool {
+        match sanmi_settings::save(&self.path, &self.original, &self.model) {
+            Ok(saved) => {
+                self.original = self.model.clone();
+                let mut msg = "保存しました. 次に入力を始めたときから使われます.".to_string();
+                if let Some(b) = saved.backup {
+                    let name = b.file_name().map(|n| n.to_string_lossy().into_owned());
+                    msg.push_str(&format!(" (前の内容は {})", name.unwrap_or_default()));
+                }
+                self.status = Some((msg, false));
+                true
+            }
+            Err(e) => {
+                self.status = Some((e.to_string(), true));
+                false
+            }
+        }
+    }
+
+    fn reload(&mut self) {
+        let fresh = App::new(self.path.clone());
+        self.original = fresh.original;
+        self.model = fresh.model;
+        self.load_error = fresh.load_error;
+        self.status = Some(("ファイルから読み直しました".into(), false));
+    }
+
+    /// Takes key presses while recording (so they don't drive the UI).
+    fn capture(&mut self, ctx: &egui::Context) {
+        let Some(rec) = self.recording.as_mut() else {
+            return;
+        };
+        if rec.manual_focused {
+            return;
+        }
+        let got = ctx.input_mut(|i| {
+            let mut got: Option<(&'static str, egui::Modifiers)> = None;
+            i.events.retain(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                    ..
+                } => {
+                    if *pressed && got.is_none() {
+                        got = Some((key.name(), *modifiers));
+                    }
+                    false
+                }
+                egui::Event::Copy => {
+                    got.get_or_insert(("Copy", egui::Modifiers::NONE));
+                    false
+                }
+                egui::Event::Cut => {
+                    got.get_or_insert(("Cut", egui::Modifiers::NONE));
+                    false
+                }
+                egui::Event::Paste(_) => {
+                    got.get_or_insert(("Paste", egui::Modifiers::NONE));
+                    false
+                }
+                egui::Event::Text(_) => false,
+                _ => true,
+            });
+            got
+        });
+        let Some((name, m)) = got else {
+            return;
+        };
+        let mods = Mods {
+            ctrl: m.ctrl,
+            alt: m.alt,
+            shift: m.shift,
+        };
+        match spec_from_capture(name, mods) {
+            Some(spec) => self.finish_recording(spec),
+            None => {
+                if let Some(rec) = self.recording.as_mut() {
+                    rec.error = Some(format!("{name} は割り当てられません"));
+                }
+            }
+        }
+    }
+
+    fn finish_recording(&mut self, spec: String) {
+        let Some(rec) = self.recording.take() else {
+            return;
+        };
+        let list = self.model.keys.entry(rec.action.clone()).or_default();
+        match rec.index {
+            Some(i) if i < list.len() => list[i] = spec,
+            _ => {
+                if !list.contains(&spec) {
+                    list.push(spec);
+                }
+            }
+        }
+    }
+
+    fn recording_modal(&mut self, ctx: &egui::Context) {
+        let Some(rec) = self.recording.as_mut() else {
+            return;
+        };
+        let mut done: Option<String> = None;
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("record")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.heading(action_label(&rec.action));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("割り当てるキーを押してください")
+                    .size(18.0)
+                    .color(ACCENT),
+            );
+            ui.label("Esc や Enter もそのまま記録されます. やめるときは「キャンセル」.");
+            if let Some(e) = &rec.error {
+                ui.colored_label(WARN, e);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("押せないキー:");
+                for k in ["LAlt", "RAlt"] {
+                    if ui.button(k).clicked() {
+                        done = Some(k.to_string());
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("手入力:");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut rec.manual)
+                        .hint_text("例: Ctrl+Shift+J")
+                        .desired_width(180.0),
+                );
+                rec.manual_focused = r.has_focus();
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("決定").clicked() || enter {
+                    match sanmi_settings::normalize_spec(rec.manual.trim()) {
+                        Some(s) => done = Some(s),
+                        None => {
+                            rec.error = Some(format!("{:?} はキーとして読めません", rec.manual))
+                        }
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            if ui.button("キャンセル").clicked() {
+                cancel = true;
+            }
+        });
+        if cancel {
+            self.recording = None;
+        } else if let Some(s) = done {
+            self.finish_recording(s);
+        }
+    }
+
+    fn keys_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("キー割り当て");
+        ui.label("入力中 (下線が出ているとき) だけ効きます. Space はいつもただの空白です.");
+        ui.label("キーを押すとそのキーに置き換え, ＋ で追加, × で外します.");
+        let conflicts = self.model.conflicts();
+        if !conflicts.is_empty() {
+            ui.add_space(4.0);
+            for (spec, names) in &conflicts {
+                let labels: Vec<&str> = names.iter().map(|n| action_label(n)).collect();
+                ui.colored_label(
+                    WARN,
+                    format!(
+                        "⚠ {spec} が重なっています: {} (先に書いたほうが優先)",
+                        labels.join(" / ")
+                    ),
+                );
+            }
+        }
+        ui.add_space(6.0);
+        let conflicted: Vec<String> = conflicts.into_iter().map(|(s, _)| s).collect();
+        for a in ACTIONS {
+            let defaults = default_bindings(a.name);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(a.label).strong().size(16.0));
+                    ui.label(RichText::new(a.name).monospace().color(ACCENT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let is_default = self.model.bindings(a.name) == defaults.as_slice();
+                        if ui
+                            .add_enabled(!is_default, egui::Button::new("初期値に戻す"))
+                            .on_hover_text(format!("初期値: {}", defaults.join(", ")))
+                            .clicked()
+                        {
+                            self.model.keys.insert(a.name.to_string(), defaults.clone());
+                        }
+                    });
+                });
+                ui.label(a.help);
+                ui.horizontal_wrapped(|ui| {
+                    let specs = self.model.bindings(a.name).to_vec();
+                    let mut remove = None;
+                    for (i, s) in specs.iter().enumerate() {
+                        let mut text = RichText::new(s).monospace().size(15.0);
+                        if conflicted.contains(s) {
+                            text = text.color(WARN);
+                        }
+                        if ui
+                            .button(text)
+                            .on_hover_text("押すと別のキーに置き換え")
+                            .clicked()
+                        {
+                            self.recording = Some(Recording {
+                                action: a.name.to_string(),
+                                index: Some(i),
+                                manual: String::new(),
+                                manual_focused: false,
+                                error: None,
+                            });
+                        }
+                        if ui.small_button("×").on_hover_text("外す").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.add_space(6.0);
+                    }
+                    if specs.is_empty() {
+                        ui.label(RichText::new("(なし: 使わない)").italics());
+                    }
+                    if ui.button("＋ キーを追加").clicked() {
+                        self.recording = Some(Recording {
+                            action: a.name.to_string(),
+                            index: None,
+                            manual: String::new(),
+                            manual_focused: false,
+                            error: None,
+                        });
+                    }
+                    if let Some(i) = remove {
+                        if let Some(v) = self.model.keys.get_mut(a.name) {
+                            v.remove(i);
+                        }
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        }
+    }
+
+    fn layout_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("キー配列");
+        ui.label("同じ打鍵を, 言語ごとに別のキー配列で読みます. 置き換えは一文字ずつで, QWERTY の上に重ねます.");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (i, (_, label)) in LANGS.iter().enumerate() {
+                ui.selectable_value(&mut self.lang, i, RichText::new(*label).size(16.0));
+            }
+        });
+        ui.separator();
+        let (lang, label) = LANGS[self.lang];
+        if lang == "japanese" {
+            ui.label(RichText::new("かなテーブル").strong());
+            let kind = table_kind(&self.model.japanese_table);
+            let mut choice = kind;
+            ui.radio_value(&mut choice, TableKind::Gogyo, "gogyo (初期値)");
+            ui.radio_value(
+                &mut choice,
+                TableKind::Romaji,
+                "標準ローマ字 (Google 日本語入力・MS-IME 互換)",
+            );
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut choice, TableKind::Custom, "自分のファイル");
+                if choice == TableKind::Custom {
+                    let mut s = if kind == TableKind::Custom {
+                        self.model.japanese_table.clone()
+                    } else {
+                        String::new()
+                    };
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut s)
+                            .hint_text("config.toml からの相対パスか絶対パス")
+                            .desired_width(300.0),
+                    );
+                    if r.changed() || kind != TableKind::Custom {
+                        self.model.japanese_table = s;
+                    }
+                    if ui.button("参照...").clicked() {
+                        let mut dlg = rfd::FileDialog::new()
+                            .set_title("かなテーブル (Google 日本語入力のローマ字テーブル形式)")
+                            .add_filter("テキスト", &["txt", "tsv"]);
+                        if let Some(dir) = self.path.parent() {
+                            dlg = dlg.set_directory(dir);
+                        }
+                        if let Some(p) = dlg.pick_file() {
+                            let dir = self.path.parent().map(|d| d.to_path_buf());
+                            let rel = dir
+                                .and_then(|d| p.strip_prefix(&d).ok().map(|r| r.to_path_buf()))
+                                .unwrap_or(p);
+                            self.model.japanese_table = rel.to_string_lossy().into_owned();
+                        }
+                    }
+                }
+            });
+            if choice != kind {
+                match choice {
+                    TableKind::Gogyo => self.model.japanese_table = TABLE_GOGYO.into(),
+                    TableKind::Romaji => self.model.japanese_table = TABLE_ROMAJI.into(),
+                    TableKind::Custom => {}
+                }
+            }
+            ui.add_space(8.0);
+        }
+        ui.label(RichText::new(format!("{label}のキーの置き換え")).strong());
+        ui.label("物理キー → 読み替える文字. 例: q → ' . 入れ替えは両方向を足します.");
+        let li = self.lang;
+        let map: &mut BTreeMap<String, String> =
+            self.model.remap.entry(lang.to_string()).or_default();
+        let mut remove = None;
+        let mut changes = Vec::new();
+        egui::Grid::new(("remap", lang))
+            .striped(true)
+            .show(ui, |ui| {
+                if map.is_empty() {
+                    ui.label("(置き換えなし: そのまま QWERTY)");
+                    ui.end_row();
+                }
+                for (from, to) in map.iter() {
+                    ui.label(RichText::new(from.as_str()).monospace().size(16.0));
+                    ui.label("→");
+                    let mut t = to.clone();
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut t)
+                            .desired_width(40.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if r.changed() {
+                        if let Some(c) = t.chars().last() {
+                            changes.push((from.clone(), c.to_string()));
+                        }
+                    }
+                    if ui.small_button("×").on_hover_text("外す").clicked() {
+                        remove = Some(from.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+        for (k, v) in changes {
+            map.insert(k, v);
+        }
+        if let Some(k) = remove {
+            map.remove(&k);
+        }
+        ui.add_space(4.0);
+        let one = |s: &str| {
+            let mut c = s.chars();
+            match (c.next(), c.next()) {
+                (Some(x), None) => Some(x),
+                _ => None,
+            }
+        };
+        ui.horizontal(|ui| {
+            let inp = &mut self.remap_input[li];
+            ui.label("置き換えを追加:");
+            ui.add(
+                egui::TextEdit::singleline(&mut inp.from)
+                    .desired_width(36.0)
+                    .hint_text("q"),
+            );
+            ui.label("→");
+            ui.add(
+                egui::TextEdit::singleline(&mut inp.to)
+                    .desired_width(36.0)
+                    .hint_text("'"),
+            );
+            let ok = one(&inp.from).is_some() && one(&inp.to).is_some();
+            if ui.add_enabled(ok, egui::Button::new("追加")).clicked() {
+                map.insert(inp.from.clone(), inp.to.clone());
+                *inp = RemapInput::default();
+            }
+        });
+        ui.horizontal(|ui| {
+            let inp = &mut self.swap_input[li];
+            ui.label("キーを入れ替え:");
+            ui.add(
+                egui::TextEdit::singleline(&mut inp.from)
+                    .desired_width(36.0)
+                    .hint_text("a"),
+            );
+            ui.label("⇄");
+            ui.add(
+                egui::TextEdit::singleline(&mut inp.to)
+                    .desired_width(36.0)
+                    .hint_text("b"),
+            );
+            let ok = one(&inp.from).is_some() && one(&inp.to).is_some() && inp.from != inp.to;
+            if ui.add_enabled(ok, egui::Button::new("入れ替え")).clicked() {
+                map.insert(inp.from.clone(), inp.to.clone());
+                map.insert(inp.to.clone(), inp.from.clone());
+                *inp = RemapInput::default();
+            }
+        });
+        ui.add_space(4.0);
+        if ui
+            .add_enabled(!map.is_empty(), egui::Button::new("置き換えを全部外す"))
+            .clicked()
+        {
+            map.clear();
+        }
+    }
+
+    fn display_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("表示");
+        ui.add_space(4.0);
+        ui.label(RichText::new("入力中の表示").strong());
+        ui.radio_value(
+            &mut self.model.display_default,
+            DisplayMode::Raw,
+            "打ったまま (アルファベット)",
+        );
+        ui.radio_value(&mut self.model.display_default, DisplayMode::Kana, "かな");
+        ui.checkbox(
+            &mut self.model.shift_preview,
+            "Shift を押している間だけ反対の表示にする (アルファベットならかなを見せる)",
+        );
+        ui.add_space(10.0);
+        ui.label(RichText::new("候補ウィンドウ").strong());
+        let mut n = self.model.page_size();
+        ui.horizontal(|ui| {
+            ui.label("1 ページの候補数:");
+            if ui.add(egui::Slider::new(&mut n, 1..=9)).changed() {
+                self.model.set_page_size(n);
+            }
+        });
+        ui.label(format!(
+            "候補は {} で選びます (キー割り当ての「候補を番号で選ぶ」と同じ設定です).",
+            self.model.bindings("select_candidate").join(" ")
+        ));
+    }
+
+    fn close_modal(&mut self, ctx: &egui::Context) {
+        if !self.confirm_close {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("保存していない変更があります");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(RichText::new("保存して閉じる").strong())
+                    .clicked()
+                {
+                    self.confirm_close = false;
+                    if self.save() {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                if ui.button("保存しないで閉じる").clicked() {
+                    self.confirm_close = false;
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if ui.button("キャンセル").clicked() {
+                    self.confirm_close = false;
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        self.capture(&ctx);
+
+        egui::Panel::bottom("bottom").show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let dirty = self.dirty();
+                if ui
+                    .add_enabled(
+                        dirty,
+                        egui::Button::new(RichText::new("保存").strong().size(16.0)),
+                    )
+                    .clicked()
+                {
+                    self.save();
+                }
+                if ui
+                    .add_enabled(dirty, egui::Button::new("変更を取り消す"))
+                    .clicked()
+                {
+                    self.model = self.original.clone();
+                    self.status = None;
+                }
+                if ui
+                    .button("全部初期値に戻す")
+                    .on_hover_text("保存するまではファイルは変わりません")
+                    .clicked()
+                {
+                    self.model = Model::defaults();
+                }
+                if ui.button("ファイルから読み直す").clicked() {
+                    self.reload();
+                }
+                if ui.button("config.toml を開く").clicked() {
+                    let _ = std::process::Command::new("notepad.exe")
+                        .arg(&self.path)
+                        .spawn();
+                }
+                if dirty {
+                    ui.colored_label(ACCENT, "● 未保存の変更あり");
+                }
+            });
+            if let Some((msg, err)) = &self.status {
+                ui.colored_label(if *err { WARN } else { OK }, msg);
+            }
+            ui.label(RichText::new(self.path.display().to_string()).small());
+            ui.add_space(4.0);
+        });
+
+        egui::Panel::left("nav").resizable(false).show(ui, |ui| {
+            ui.add_space(8.0);
+            for (s, label) in [
+                (Section::Keys, "キー割り当て"),
+                (Section::Layout, "キー配列"),
+                (Section::Display, "表示"),
+            ] {
+                ui.selectable_value(&mut self.section, s, RichText::new(label).size(17.0));
+                ui.add_space(4.0);
+            }
+        });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(e) = &self.load_error {
+                ui.colored_label(WARN, format!("⚠ {e}"));
+                ui.colored_label(WARN, "初期値を表示しています. 保存すると失敗するので, ファイルを直してから「ファイルから読み直す」を押してください.");
+                ui.separator();
+            }
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.section {
+                Section::Keys => self.keys_ui(ui),
+                Section::Layout => self.layout_ui(ui),
+                Section::Display => self.display_ui(ui),
+            });
+        });
+
+        self.recording_modal(&ctx);
+        self.close_modal(&ctx);
+    }
+}

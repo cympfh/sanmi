@@ -62,9 +62,10 @@ IME がないときと同じように打てて、変換は明示的にします�
 cargo test --workspace                       # エンジンのテスト（OS を問わない）
 cargo build -p sanmi-tsf --release           # Windows (MSVC) で target/release/sanmi.dll を作る
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # Linux から mingw-w64 でクロスビルドする
+cargo build -p sanmi-settings --release      # Windows で設定画面 target/release/sanmi-settings.exe を作る
 ```
 
-CI は `windows-latest` で DLL をビルドし、DLL・スクリプト・初期設定をまとめて `sanmi-windows-x64` という成果物 (artifact) にします。
+CI は `windows-latest` で DLL と設定画面 `sanmi-settings.exe` をビルドし、それらとスクリプト・初期設定をまとめて `sanmi-windows-x64` という成果物 (artifact) にします。
 
 ## インストール (Windows, x64)
 
@@ -84,7 +85,9 @@ TSF のテキストサービスの登録には、最初の一回だけ管理者�
 
 ## 設定
 
-設定ファイルは `%APPDATA%\sanmi\config.toml` です。普通のローマ字で日本語を打つ場合は、次のように書き換えます。
+タスクバーの sanmi のアイコン（時計の横の入力方式の表示）を右クリックして「設定...」を選ぶと、設定画面 (`sanmi-settings.exe`) が開きます。キーの割り当て（キーを押して記録）、言語ごとのかなテーブルとキーの置き換え、表示を変えられます。保存すると、変えた項目だけが `%APPDATA%\sanmi\config.toml` に書き込まれます（コメントは残り、前の内容は `config.toml.bak` に残ります）。IME はファイルが変わると次の入力を始めるときに読み直すので、アプリを再起動する必要はありません。
+
+設定ファイルを直接書き換えることもできます。設定ファイルは `%APPDATA%\sanmi\config.toml` です。普通のローマ字で日本語を打つ場合は、次のように書き換えます。
 
 ```toml
 [layout.japanese]

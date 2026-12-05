@@ -19,6 +19,8 @@ mod globals;
 #[cfg(windows)]
 mod keyconv;
 #[cfg(windows)]
+mod langbar;
+#[cfg(windows)]
 mod register;
 #[cfg(windows)]
 mod service;
