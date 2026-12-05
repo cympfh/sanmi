@@ -346,20 +346,21 @@ struct Edge {
     sylends: Vec<usize>,
 }
 
-/// The typed input: letters, with forced syllable boundaries from `'`.
+/// The typed input: letters, with forced syllable boundaries from the
+/// separator (default `'`).
 struct Input {
     chars: Vec<char>,
-    /// `boundary[i]`: a `'` was typed right before `chars[i]`.
+    /// `boundary[i]`: a separator was typed right before `chars[i]`.
     boundary: Vec<bool>,
 }
 
 impl Input {
-    fn new(s: &str) -> Self {
+    fn with_separator(s: &str, separator: Option<char>) -> Self {
         let mut chars = Vec::new();
         let mut boundary = Vec::new();
         let mut pending = false;
         for c in s.chars() {
-            if c == '\'' {
+            if separator == Some(c) {
                 pending = true;
                 continue;
             }
@@ -614,7 +615,16 @@ impl ZhLattice {
     /// Reads `pinyin` (letters, `'` separators and punctuation). `None` if
     /// it holds no letters.
     pub fn new(dict: Option<&ZhDictionary>, pinyin: &str) -> Option<Self> {
-        let input = Input::new(pinyin);
+        Self::with_separator(dict, pinyin, Some('\''))
+    }
+
+    /// Like [`new`](Self::new), with a configurable syllable separator.
+    pub fn with_separator(
+        dict: Option<&ZhDictionary>,
+        pinyin: &str,
+        separator: Option<char>,
+    ) -> Option<Self> {
+        let input = Input::with_separator(pinyin, separator);
         let n = input.chars.len();
         if n == 0 {
             return None;
@@ -777,7 +787,18 @@ impl ZhLattice {
 /// The `limit` best conversions of `pinyin` (letters, `'` separators and
 /// punctuation). Without a dictionary, only the input itself.
 pub fn convert(dict: Option<&ZhDictionary>, pinyin: &str, limit: usize) -> Vec<String> {
-    match ZhLattice::new(dict, pinyin) {
+    convert_with(dict, pinyin, limit, Some('\''))
+}
+
+/// Like [`convert`], with a configurable syllable separator. `None` disables
+/// forced boundaries (`'` then stays in the input).
+pub fn convert_with(
+    dict: Option<&ZhDictionary>,
+    pinyin: &str,
+    limit: usize,
+    separator: Option<char>,
+) -> Vec<String> {
+    match ZhLattice::with_separator(dict, pinyin, separator) {
         Some(l) => l.candidates(0, l.len(), limit),
         None => Vec::new(),
     }
@@ -877,6 +898,15 @@ pub(crate) mod tests {
         // `e` is a full syllable; it does not abbreviate `er`.
         assert_eq!(top("e"), "饿");
         assert_eq!(top("lv"), "绿");
+        // A custom separator works the same way.
+        let d = fixture();
+        assert_eq!(
+            convert_with(Some(&d), "xi#an", 10, Some('#'))
+                .into_iter()
+                .next()
+                .unwrap(),
+            "西安"
+        );
     }
 
     #[test]

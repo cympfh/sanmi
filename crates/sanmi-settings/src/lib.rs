@@ -164,6 +164,8 @@ pub struct Model {
     pub display_default: DisplayMode,
     pub shift_preview: bool,
     pub hint: HintMode,
+    /// `syllable_separator` (one character, or empty to disable).
+    pub syllable_separator: String,
 }
 
 /// Default kana table spec (as written in `default.toml`).
@@ -222,6 +224,7 @@ impl Model {
                 .or(file.shift_preview_raw)
                 .unwrap_or(true),
             hint: file.display.hint,
+            syllable_separator: file.syllable_separator,
         })
     }
 
@@ -461,6 +464,13 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     if old.hint != new.hint {
         let t = table_at(&mut doc, &["display"])?;
         set_value(t, "hint", Value::from(new.hint.as_toml()));
+    }
+    if old.syllable_separator != new.syllable_separator {
+        set_value(
+            doc.as_table_mut(),
+            "syllable_separator",
+            Value::from(new.syllable_separator.as_str()),
+        );
     }
     if old.japanese_table != new.japanese_table {
         let t = table_at(&mut doc, &["layout", "japanese"])?;
@@ -815,5 +825,21 @@ mod tests {
         new.hint = HintMode::Off;
         let out = apply(&out, &mid, &new).unwrap();
         assert!(out.contains("hint = \"off\""), "{out}");
+    }
+
+    #[test]
+    fn writes_syllable_separator() {
+        let old = Model::defaults();
+        assert_eq!(old.syllable_separator, "'");
+        let mut new = old.clone();
+        new.syllable_separator = "*".into();
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(out.contains("syllable_separator = \"*\""), "{out}");
+        let loaded = Model::from_toml(&out).unwrap();
+        assert_eq!(loaded.syllable_separator, "*");
+        new.syllable_separator.clear();
+        let out = apply(&out, &loaded, &new).unwrap();
+        assert!(out.contains("syllable_separator = \"\""), "{out}");
+        assert_eq!(Model::from_toml(&out).unwrap().syllable_separator, "");
     }
 }

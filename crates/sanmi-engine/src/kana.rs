@@ -140,36 +140,87 @@ impl KanaTable {
         out
     }
 
-    /// Converts a key sequence into a [`KanaView`].
+    /// Default syllable separator, like Chinese pinyin `xi'an` or Japanese
+    /// `b'in` (ぼ + いん, not びん). The character itself is never part of
+    /// the kana or a conversion result.
+    pub const DEFAULT_SEPARATOR: char = '\'';
+
+    /// Converts a key sequence into a [`KanaView`], using
+    /// [`DEFAULT_SEPARATOR`](Self::DEFAULT_SEPARATOR).
     ///
     /// The trailing keys that may still grow into a longer rule stay as
     /// [`KanaPiece::Pending`]. Keys that no rule covers are kept as
     /// [`KanaPiece::Literal`].
     pub fn convert(&self, keys: &str) -> KanaView {
+        self.convert_ex(keys, false, Some(Self::DEFAULT_SEPARATOR))
+    }
+
+    /// Like [`convert`](Self::convert), but resolves the pending tail as if
+    /// input ended (e.g. a trailing `n` becomes `ん` in the romaji table).
+    pub fn convert_finished(&self, keys: &str) -> KanaView {
+        self.convert_ex(keys, true, Some(Self::DEFAULT_SEPARATOR))
+    }
+
+    /// Converts `keys`. `separator`, if set, is an explicit syllable
+    /// boundary: it closes the keys before it so a following vowel cannot
+    /// glue onto a preceding consonant, and it is dropped from the view.
+    /// A table rule that includes the separator (`n'`, gogyo `x'`) still
+    /// fires first.
+    pub fn convert_ex(&self, keys: &str, finish: bool, separator: Option<char>) -> KanaView {
         let mut view = KanaView::default();
         let mut pending: Vec<char> = Vec::new();
         for c in keys.chars() {
+            if separator == Some(c) {
+                self.flush_separator(&mut pending, &mut view, c);
+                continue;
+            }
             pending.push(c);
             self.drain(&mut pending, &mut view, false);
         }
-        if !pending.is_empty() {
+        if finish {
+            self.drain(&mut pending, &mut view, true);
+        } else if !pending.is_empty() {
             view.pieces
                 .push(KanaPiece::Pending(pending.iter().collect()));
         }
         view
     }
 
-    /// Like [`convert`](Self::convert), but resolves the pending tail as if
-    /// input ended (e.g. a trailing `n` becomes `ん` in the romaji table).
-    pub fn convert_finished(&self, keys: &str) -> KanaView {
-        let mut view = KanaView::default();
-        let mut pending: Vec<char> = Vec::new();
-        for c in keys.chars() {
-            pending.push(c);
-            self.drain(&mut pending, &mut view, false);
+    /// Closes `pending` at `sep` and drops `sep`.
+    fn flush_separator(&self, pending: &mut Vec<char>, view: &mut KanaView, sep: char) {
+        if pending.is_empty() {
+            return;
         }
-        self.drain(&mut pending, &mut view, true);
-        view
+        // A rule that includes the separator (romaji `n'`, gogyo `x'`).
+        let mut with_sep = pending.clone();
+        with_sep.push(sep);
+        let joined: String = with_sep.iter().collect();
+        if let Some(rule) = self.rules.get(&joined) {
+            self.apply_rule(rule, pending, view, sep);
+            return;
+        }
+        // A complete rule for the prefix alone (e.g. `nn` then `'`).
+        let head: String = pending.iter().collect();
+        if let Some(rule) = self.rules.get(&head) {
+            self.apply_rule(rule, pending, view, sep);
+            return;
+        }
+        // Unfinished prefix (romaji `b` in `b'in`): emit as literals so
+        // the next syllable starts fresh. Conversion still treats them
+        // as row wildcards via [`reading_options`](Self::reading_options).
+        for c in pending.drain(..) {
+            view.pieces.push(KanaPiece::Literal(c));
+        }
+    }
+
+    fn apply_rule(&self, rule: &Rule, pending: &mut Vec<char>, view: &mut KanaView, sep: char) {
+        view.push_kana(&rule.output);
+        pending.clear();
+        // Drop leftover separator (gogyo `x'` -> っ + next `'`).
+        pending.extend(rule.next.chars().filter(|&c| c != sep));
+        if !pending.is_empty() {
+            self.drain(pending, view, false);
+        }
     }
 
     /// Resolves as much of `pending` as possible. With `finish`, resolves all
@@ -569,5 +620,68 @@ mod tests {
     fn next_column_loop_is_guarded() {
         let t = KanaTable::parse("a\t\ta\n").unwrap();
         assert_eq!(t.convert_finished("a").to_string(), "");
+    }
+
+    #[test]
+    fn separator_breaks_consonant_vowel_glue() {
+        let r = KanaTable::romaji();
+        // `bin` is びん; `b'in` keeps `b` as a ば行 wildcard and starts いん.
+        let v = r.convert("bin");
+        assert_eq!(v.to_string(), "びn");
+        let v = r.convert("b'in");
+        assert_eq!(v.to_string(), "bいn");
+        assert_eq!(
+            v.pieces,
+            vec![
+                KanaPiece::Literal('b'),
+                KanaPiece::Kana("い".into()),
+                KanaPiece::Pending("n".into())
+            ]
+        );
+        assert_eq!(r.convert_finished("b'in").to_string(), "bいん");
+        // The separator itself never appears in the kana view.
+        assert!(!r.convert("b'in").to_string().contains('\''));
+        // Full spelling is unchanged.
+        assert_eq!(r.convert("boin").to_string(), "ぼいn");
+        assert_eq!(r.convert_finished("boin").to_string(), "ぼいん");
+    }
+
+    #[test]
+    fn separator_preserves_n_apostrophe_and_leading() {
+        let r = KanaTable::romaji();
+        // Existing `n'` rule still fires (ん|あ).
+        assert_eq!(romaji("n'a"), "んあ");
+        assert_eq!(romaji("kan'i"), "かんい");
+        assert_eq!(romaji("kan'na"), "かんな");
+        // Leading / doubled separators are dropped.
+        assert_eq!(r.convert("'a").to_string(), "あ");
+        assert_eq!(r.convert("a''i").to_string(), "あい");
+        // Trailing separator just closes the prefix.
+        assert_eq!(r.convert("n'").to_string(), "ん");
+        assert_eq!(r.convert("b'").to_string(), "b");
+    }
+
+    #[test]
+    fn gogyo_x_apostrophe_sokuon_still_fires() {
+        let g = KanaTable::gogyo();
+        // Table rule `x'` -> っ (next `'` is dropped, not re-fed).
+        assert_eq!(g.convert("x'").to_string(), "っ");
+        assert_eq!(g.convert("x'a").to_string(), "っあ");
+        // A gogyo consonant before `'` stays a row wildcard.
+        // `o` is ば行, `s` is い, `n` is ん.
+        let v = g.convert("o'dn");
+        assert_eq!(v.to_string(), "oうん");
+        assert_eq!(v.pieces[0], KanaPiece::Literal('o'));
+    }
+
+    #[test]
+    fn separator_is_configurable() {
+        let r = KanaTable::romaji();
+        let v = r.convert_ex("b*in", false, Some('*'));
+        assert_eq!(v.to_string(), "bいn");
+        // With separator disabled, `'` is a literal and `bin` still glues.
+        let v = r.convert_ex("b'in", false, None);
+        assert!(v.to_string().contains('\''), "{v}");
+        assert_eq!(r.convert_ex("bin", false, None).to_string(), "びn");
     }
 }
