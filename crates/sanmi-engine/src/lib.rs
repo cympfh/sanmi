@@ -27,5 +27,8 @@ pub use engine::{
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};
 pub use layout::{KeyMap, Language, LanguageLayout, Layouts};
-pub use learn::{Learner, SharedLearner, Snapshot, WordIndex};
+pub use learn::{
+    history_location, history_location_from_env, HistoryLocation, Learner, SharedLearner, Snapshot,
+    WordIndex,
+};
 pub use zh::ZhDictionary;

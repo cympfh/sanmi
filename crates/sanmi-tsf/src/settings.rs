@@ -132,8 +132,16 @@ pub fn learner() -> Option<SharedLearner> {
     static LEARNER: OnceLock<Option<SharedLearner>> = OnceLock::new();
     LEARNER
         .get_or_init(|| {
-            let dir = appdata()?.join("sanmi");
-            Some(Learner::open(&sanmi_engine::learn::history_path(&dir)).shared())
+            // SANMI_HISTORY is per-process (the smoke test uses it so it
+            // neither reads nor writes the user's history).
+            match sanmi_engine::learn::history_location_from_env() {
+                sanmi_engine::learn::HistoryLocation::Disabled => None,
+                sanmi_engine::learn::HistoryLocation::Path(p) => Some(Learner::open(&p).shared()),
+                sanmi_engine::learn::HistoryLocation::Default => {
+                    let dir = appdata()?.join("sanmi");
+                    Some(Learner::open(&sanmi_engine::learn::history_path(&dir)).shared())
+                }
+            }
         })
         .clone()
 }

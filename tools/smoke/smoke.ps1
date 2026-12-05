@@ -30,6 +30,10 @@
     Key bindings and the Japanese table are read from %APPDATA%\sanmi\config.toml
     (defaults if missing); a case whose binding cannot be typed is skipped.
 
+    This process (and the test window it starts) sets SANMI_HISTORY=none so
+    sanmi neither reads nor writes %APPDATA%\sanmi\history. The user's
+    config and other processes are not touched.
+
     Exit code: 0 PASS, 1 FAIL, 2 ERROR.
 
 .PARAMETER Target
@@ -182,6 +186,8 @@ namespace SanmiSmoke {
 # Host window (child process): a RichEdit with TSF, records leaked chords.
 # ---------------------------------------------------------------------------
 if ($HostWindow) {
+    # Do not read or write the user's learning history.
+    $env:SANMI_HISTORY = 'none'
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -TypeDefinition $native
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -253,11 +259,16 @@ $report = [ordered]@{
     target   = $null
     started  = $started.ToString('yyyy-MM-ddTHH:mm:ssK')
     dll      = $null
+    history  = 'none'
     cases    = @()
     leaked   = @()
     error    = $null
     duration_ms = 0
 }
+
+# Per-process only: the test window inherits this. Other apps keep the
+# user's history file. Must be set before the IME is loaded.
+$env:SANMI_HISTORY = 'none'
 
 # --- settings (key bindings, Japanese table) -------------------------------
 function Get-Binding([string]$text, [string]$name, [string]$default) {

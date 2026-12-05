@@ -51,6 +51,8 @@ PR #13 の動き（ヒントを合成の文字列に書き込む）を `flow.rs`
 
 打つのは次の場面である。キーの割り当てと日本語のかなテーブルは `%APPDATA%\sanmi\config.toml` から読む。打てない割り当て（Alt や記号）の場面は飛ばす。
 
+スモークテストのプロセスと、それが開くテスト用のウィンドウだけ、環境変数 `SANMI_HISTORY=none` を付ける。そうすると、そのプロセスの sanmi は `%APPDATA%\sanmi\history` を読まず、書かない。利用者の設定ファイルは触らない。ほかのプロセスの学習履歴もそのままである。
+
 | 場面 | 打つもの | 期待 |
 |---|---|---|
 | 英語 | `hello world nihao` Enter | `hello world nihao` |
@@ -85,7 +87,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit
 1. 今入っているビルド（`%ProgramFiles%\sanmi`）を `previous\` に写す。
 2. `install.ps1` でインストールする（UAC が一回）。
 3. `smoke.ps1` を走らせる。
-4. FAIL なら、`previous\` を入れ直す（UAC がもう一回）。ERROR なら新しいビルドのままにする。
+4. FAIL なら、`previous\` を `install.ps1 -Source previous`（名前付き引数）で入れ直す（UAC がもう一回）。ERROR なら新しいビルドのままにする。配列の展開（`@('-Source', $previous)`）は、Windows PowerShell 5.1 では位置指定の引数になり、`install.ps1` が受け取らない。CI の `tools/smoke/test-run-install.ps1` が、この呼び方を UAC なしで確かめている（`-CheckSource`）。
+
+`install.log` は UTF-8 で書く。Windows PowerShell 5.1 の `Tee-Object` は UTF-16 で追記するので使わない。
 
 書き出すファイルは次のとおりである。
 

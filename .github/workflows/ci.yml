@@ -52,6 +52,9 @@ jobs:
             if ($errors) { $failed = $true; $errors | ForEach-Object { Write-Host "$($f.Name): $_" } }
           }
           if ($failed) { exit 1 }
+      - name: Check rollback argument passing
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke/test-run-install.ps1
       - name: Package
         shell: pwsh
         run: |
