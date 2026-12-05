@@ -106,8 +106,7 @@ fn japanese_choice_is_first_next_time() {
     // The hint (first Ctrl+J candidate) agrees.
     e.reset();
     type_str(&mut e, "kanji");
-    let hint = e.composition_display(false).hint.unwrap();
-    assert!(hint.contains("幹事"), "{hint}");
+    assert_eq!(e.hints(false).below.as_deref(), Some("幹事"));
 }
 
 #[test]
@@ -376,8 +375,7 @@ fn chinese_choice_is_first_next_time() {
     // The Ctrl+K hint agrees.
     e.reset();
     type_str(&mut e, "beijing");
-    let hint = e.composition_display(false).hint.unwrap();
-    assert!(hint.contains(&alt), "{hint}");
+    assert_eq!(e.hints(false).above.as_deref(), Some(alt.as_str()));
 }
 
 #[test]
