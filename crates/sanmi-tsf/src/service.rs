@@ -13,7 +13,7 @@ use windows::Win32::UI::TextServices::*;
 
 use crate::display_attr::{DisplayAttributeInfo, EnumDisplayAttributeInfo};
 use crate::edit::EditSession;
-use crate::globals::{wide, DllRef, GUID_ATTR_INPUT};
+use crate::globals::{wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT};
 use crate::sta::StaCell;
 use crate::{keyconv, settings};
 
@@ -22,8 +22,10 @@ struct State {
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
     composition: Option<ITfComposition>,
-    /// Atom of [`GUID_ATTR_INPUT`] for `GUID_PROP_ATTRIBUTE`.
+    /// Atoms of [`GUID_ATTR_INPUT`] / [`GUID_ATTR_CONVERTED`] for
+    /// `GUID_PROP_ATTRIBUTE`.
     attr_atom: Option<u32>,
+    converted_atom: Option<u32>,
     engine: Option<Engine>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
@@ -43,11 +45,22 @@ pub struct TextService {
 
 /// What an edit session should do with the composition.
 enum Edit {
-    Update(String),
+    /// Show text; `true` if it is a selected conversion candidate.
+    Update(String, bool),
     Commit(String),
+    /// Commit the first text, then start a new composition with the second.
+    CommitAndStart(String, String),
     Cancel,
     /// End the composition, leaving the current text in the document.
     Terminate,
+}
+
+/// How composition text is decorated.
+#[derive(Clone, Copy)]
+enum Style {
+    Input,
+    Converted,
+    Committed,
 }
 
 impl TextService {
@@ -66,7 +79,9 @@ impl TextService_Impl {
             let mut st = self.state.borrow_mut();
             st.thread_mgr = Some(thread_mgr.clone());
             st.client_id = tid;
-            st.engine = Some(Engine::new(settings::load()));
+            let mut engine = Engine::new(settings::load());
+            engine.set_dictionary(settings::dictionary());
+            st.engine = Some(engine);
             st.eaten.clear();
         }
         let sink: ITfKeyEventSink = self.to_interface();
@@ -76,7 +91,10 @@ impl TextService_Impl {
             let categories: ITfCategoryMgr =
                 CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
             let atom = categories.RegisterGUID(&GUID_ATTR_INPUT)?;
-            self.state.borrow_mut().attr_atom = Some(atom);
+            let converted = categories.RegisterGUID(&GUID_ATTR_CONVERTED)?;
+            let mut st = self.state.borrow_mut();
+            st.attr_atom = Some(atom);
+            st.converted_atom = Some(converted);
         }
         Ok(())
     }
@@ -127,8 +145,18 @@ impl TextService_Impl {
         };
         let edit = match response {
             Response::NotHandled => return Ok(false),
-            Response::Update { .. } => Edit::Update(self.current_preview()),
+            // A conversion/candidate Update keeps its text even if Shift is
+            // held (Shift+Space = previous candidate). Other updates use the
+            // Shift raw-key preview when it is on.
+            Response::Update { display, converted } => {
+                if converted {
+                    Edit::Update(display, true)
+                } else {
+                    self.preview_edit()
+                }
+            }
             Response::Commit { text } => Edit::Commit(text),
+            Response::CommitAndUpdate { text, display } => Edit::CommitAndStart(text, display),
             Response::Cancel => Edit::Cancel,
         };
         self.state.borrow_mut().eaten.insert(wparam.0);
@@ -173,14 +201,6 @@ impl TextService_Impl {
                 .is_some_and(|e| e.shift_preview_raw())
     }
 
-    fn current_preview(&self) -> String {
-        let st = self.state.borrow();
-        match st.engine.as_ref() {
-            Some(e) => e.preview_text(keyconv::modifiers().shift),
-            None => String::new(),
-        }
-    }
-
     /// Shift down/up only updates the displayed text; engine state is unchanged.
     /// Shift is eaten only while a composition is active (and the option is on).
     fn on_shift_preview(&self, pic: Ref<ITfContext>, wparam: WPARAM, down: bool) -> Result<bool> {
@@ -190,10 +210,26 @@ impl TextService_Impl {
         if down {
             self.state.borrow_mut().eaten.insert(wparam.0);
         }
-        let text = self.current_preview();
+        let edit = self.preview_edit();
         let context = pic.ok()?.clone();
-        self.request_edit(context, Edit::Update(text))?;
+        self.request_edit(context, edit)?;
         Ok(true)
+    }
+
+    /// Composition text to show right now, including the Shift raw preview.
+    /// While Shift is held the raw keys are shown with the input (not
+    /// converted) underline, even if a candidate is selected.
+    fn preview_edit(&self) -> Edit {
+        let st = self.state.borrow();
+        let shift = keyconv::modifiers().shift;
+        match st.engine.as_ref() {
+            Some(e) => {
+                let text = e.preview_text(shift);
+                let converted = e.conversion().is_some() && !(shift && e.shift_preview_raw());
+                Edit::Update(text, converted)
+            }
+            None => Edit::Update(String::new(), false),
+        }
     }
 
     /// Ends an open composition, leaving the text in the document. If an edit
@@ -232,7 +268,9 @@ impl TextService_Impl {
 }
 
 impl TextService_Impl {
-    /// Runs inside an edit session.
+    /// Runs inside an edit session. On any error (including mid-way through
+    /// [`Edit::CommitAndStart`]), drop the composition pointer and reset the
+    /// engine so a half-applied edit cannot leave a dangling composition.
     fn apply_edit(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
         let result = self.apply_edit_inner(ec, ctx, edit);
         if result.is_err() {
@@ -243,14 +281,26 @@ impl TextService_Impl {
 
     fn apply_edit_inner(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
         match edit {
-            Edit::Update(text) => {
+            Edit::Update(text, converted) => {
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, true)
+                let style = if converted {
+                    Style::Converted
+                } else {
+                    Style::Input
+                };
+                self.set_composition_text(ec, ctx, &comp, &text, style)
             }
             Edit::Commit(text) => {
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, false)?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
                 self.end_composition(ec, &comp)
+            }
+            Edit::CommitAndStart(text, display) => {
+                let comp = self.ensure_composition(ec, ctx)?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
+                self.end_composition(ec, &comp)?;
+                let comp = self.ensure_composition(ec, ctx)?;
+                self.set_composition_text(ec, ctx, &comp, &display, Style::Input)
             }
             Edit::Cancel => {
                 let Some(comp) = self.state.borrow().composition.clone() else {
@@ -298,21 +348,28 @@ impl TextService_Impl {
         ctx: &ITfContext,
         comp: &ITfComposition,
         text: &str,
-        underline: bool,
+        style: Style,
     ) -> Result<()> {
-        let atom = self.state.borrow().attr_atom;
+        let atom = {
+            let st = self.state.borrow();
+            match style {
+                Style::Input => st.attr_atom,
+                Style::Converted => st.converted_atom,
+                Style::Committed => None,
+            }
+        };
         unsafe {
             let range = comp.GetRange()?;
             range.SetText(ec, 0, &wide(text))?;
             let prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
-            match (underline, atom) {
-                (true, Some(atom)) => {
+            match atom {
+                Some(atom) => {
                     let mut var = VARIANT::default();
                     (*var.Anonymous.Anonymous).vt = VT_I4;
                     (*var.Anonymous.Anonymous).Anonymous.lVal = atom as i32;
                     prop.SetValue(ec, &range, &var)?;
                 }
-                _ => prop.Clear(ec, &range)?,
+                None => prop.Clear(ec, &range)?,
             }
             // Put the caret at the end of the composition.
             let caret = range.Clone()?;
@@ -374,9 +431,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
         let eaten = self.state.borrow_mut().eaten.remove(&wparam.0);
         if eaten && keyconv::is_shift_key(wparam) && self.is_composing() {
-            let text = self.current_preview();
+            let edit = self.preview_edit();
             if let Ok(context) = pic.ok().cloned() {
-                let _ = self.request_edit(context, Edit::Update(text));
+                let _ = self.request_edit(context, edit);
             }
         }
         Ok(eaten.into())
@@ -409,8 +466,9 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
         if guid.is_null() {
             return Err(E_INVALIDARG.into());
         }
-        if unsafe { *guid } == GUID_ATTR_INPUT {
-            Ok(DisplayAttributeInfo::new().into())
+        let guid = unsafe { *guid };
+        if crate::display_attr::attribute(&guid).is_some() {
+            Ok(DisplayAttributeInfo::new(guid).into())
         } else {
             Err(E_INVALIDARG.into())
         }

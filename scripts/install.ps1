@@ -53,6 +53,12 @@ $confDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'config'))
 $dll     = Find-File 'sanmi.dll' $dllDirs
 $config  = Find-File 'default.toml' $confDirs
 $tables  = @((Find-File 'gogyo.txt' $dataDirs), (Find-File 'romaji.txt' $dataDirs))
+# Kana-kanji dictionary (optional: without it, conversion offers kana only).
+$dictDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'target\dict'))
+$dictFiles = @()
+foreach ($name in 'sanmi.dict', 'MOZC_LICENSE.txt', 'MOZC_DICTIONARY_README.txt') {
+    try { $dictFiles += (Find-File $name $dictDirs) } catch { }
+}
 
 function Install-Machine {
     Write-Step "Installing to $InstallDir"
@@ -77,7 +83,18 @@ function Install-Machine {
     # Fallback settings for apps that cannot read %APPDATA%.
     Copy-Item -LiteralPath $config -Destination (Join-Path $InstallDir 'config.toml') -Force
     foreach ($t in $tables) { Copy-Item -LiteralPath $t -Destination $InstallDir -Force }
-    Get-ChildItem -LiteralPath $InstallDir -Filter 'sanmi.dll.old-*' -ErrorAction SilentlyContinue |
+    foreach ($d in $dictFiles) {
+        $dest = Join-Path $InstallDir (Split-Path -Leaf $d)
+        if (Test-Path -LiteralPath $dest) {
+            # A mapped file cannot be overwritten, but it can be renamed.
+            Move-Item -LiteralPath $dest -Destination "$dest.old-$(Get-Date -Format yyyyMMddHHmmss)" -Force
+        }
+        Copy-Item -LiteralPath $d -Destination $dest
+    }
+    if (-not ($dictFiles | Where-Object { $_ -like '*sanmi.dict' })) {
+        Write-Note 'sanmi.dict not found; conversion will offer kana only'
+    }
+    Get-ChildItem -LiteralPath $InstallDir -Filter '*.old-*' -ErrorAction SilentlyContinue |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
     # %ProgramFiles% already grants read/execute to ALL APPLICATION PACKAGES;
     # make it explicit so the DLL loads into UWP / AppContainer apps.

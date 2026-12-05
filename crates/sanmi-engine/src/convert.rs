@@ -172,7 +172,7 @@ fn lookup_from(dict: &Dictionary, g: &InputGraph, start: usize, out: &mut Vec<No
                         groups.push((slot.to, value));
                     }
                 }
-                if node.len() > 0 {
+                if !node.is_empty() {
                     stack.push((slot.to, node.addr(), o, depth + (slot.to - pos)));
                 }
             }

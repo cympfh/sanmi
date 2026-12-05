@@ -6,7 +6,7 @@ A Windows 11 IME (TSF text input processor) written in Rust for writing Japanese
 
 ## Status
 
-Milestone 1: the TSF shell. sanmi registers as a text service, turns your keystrokes into kana with a pluggable kana table, shows them underlined as a composition, and commits with Enter. There is no kanji, Chinese or English conversion yet.
+Milestone 2: Japanese kana-kanji conversion with the Mozc OSS dictionary. Keystrokes become kana through a pluggable kana table; Space converts. Unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese and English conversion are not there yet.
 
 sanmi is **x64 (64-bit) only**.
 
@@ -14,12 +14,16 @@ While sanmi is the selected input method, Latin letters go into the composition;
 
 | Key (default) | While composing |
 |---|---|
-| Enter | commit the kana |
+| Space / Right Alt | convert; again: next candidate |
+| Down, Right / Up, Left, Shift+Space | next / previous candidate |
+| Enter | commit (kana, or the selected candidate) |
 | Shift+Enter | commit the raw keys as English |
-| Shift (hold) | preview the raw keys (release to show kana again) |
-| Backspace | delete the last keystroke |
-| Escape | cancel |
-| Space / Right Alt / Left Alt | conversion keys (accepted, no-op for now) |
+| Shift (hold) | preview the raw keys (release to show kana or the selected candidate again). Shift+Space is still previous candidate. |
+| Backspace | delete the last keystroke; while converting: back to kana |
+| Escape | cancel; while converting: back to kana |
+| Left Alt | Chinese conversion (no-op for now) |
+
+Typing while a candidate is shown commits it and starts a new composition.
 
 All bindings are configurable in `config.toml`.
 
@@ -27,7 +31,6 @@ All bindings are configurable in `config.toml`.
 
 - Chinese / toneless pinyin conversion, including abbreviated pinyin (`nh` → 你好)
 - A merged candidate list across Japanese, Chinese and English, with segments that may mix languages
-- Japanese consonant-only abbreviated input (consonant keys as row wildcards)
 - English spelling correction that only adds candidates; the raw spelling stays the first English candidate
 
 ## Design
@@ -54,6 +57,8 @@ docs/                 design notes, registration research
 cargo test --workspace                       # engine tests, any OS
 cargo build -p sanmi-tsf --release           # on Windows (MSVC): target/release/sanmi.dll
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # cross build from Linux (mingw-w64)
+tools/build_dict.sh                          # fetch Mozc OSS dictionary, build target/dict/sanmi.dict (~49 MB)
+cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.dict hh makajs
 ```
 
 CI builds the DLL on `windows-latest` and uploads it, the scripts and the default files as the `sanmi-windows-x64` artifact.
