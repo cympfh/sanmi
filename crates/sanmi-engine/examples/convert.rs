@@ -2,7 +2,7 @@
 //!
 //! cargo run --release -p sanmi-engine --example convert -- -d sanmi.dict [-t romaji|gogyo] <keys>...
 
-use sanmi_engine::convert::candidates;
+use sanmi_engine::convert::{candidates, InputGraph, Lattice};
 use sanmi_engine::{Dictionary, KanaTable};
 
 fn main() {
@@ -30,6 +30,16 @@ fn main() {
         println!("{keys} [{view}] ({:?})", t.elapsed());
         for (i, s) in c.iter().enumerate() {
             println!("  {i}: {s}");
+        }
+        if let Some(d) = dict.as_ref() {
+            let g = InputGraph::new(&view, Some(&table));
+            let l = Lattice::new(d, &g);
+            let p: Vec<String> = l
+                .phrases(d, 0, g.len())
+                .into_iter()
+                .map(|p| p.text)
+                .collect();
+            println!("  phrases: {}", p.join(" | "));
         }
     }
 }

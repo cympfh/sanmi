@@ -48,7 +48,8 @@ base = "qwerty"
 #
 # Each action takes a list of keys. Syntax: [Ctrl+][Alt+][Win+][Shift+]Key
 # Keys: a single character, Space, Enter, Backspace, Delete, Escape, Tab,
-#       Left, Right, Up, Down, Home, End, LAlt, RAlt, F1..F24, Plus.
+#       Left, Right, Up, Down, Home, End, PageUp, PageDown, LAlt, RAlt,
+#       F1..F24, Plus. With Ctrl/Alt/Win a letter ignores case ("Ctrl+I").
 # An empty list disables an action.
 # ---------------------------------------------------------------------------
 
@@ -60,5 +61,15 @@ commit           = ["Enter"]        # commit the current text / selected candida
 commit_english   = ["Shift+Enter"]  # commit the raw keys as English
 backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to kana
 cancel           = ["Escape"]       # discard the composition; while converting: back to kana
-next_candidate   = ["Down", "Right"]
-prev_candidate   = ["Up", "Left", "Shift+Space"]
+next_candidate   = ["Down"]                  # while converting: next candidate of the focused phrase
+prev_candidate   = ["Up", "Shift+Space"]     # while converting: previous candidate
+commit_katakana  = ["Ctrl+I"]                # commit as full-width katakana (focused phrase while converting)
+
+# Only while converting (otherwise these keys type / do nothing as usual):
+focus_next       = ["Right"]                 # focus the next phrase
+focus_prev       = ["Left"]                  # focus the previous phrase
+extend_segment   = ["Shift+Right"]           # make the focused phrase longer
+shrink_segment   = ["Shift+Left"]            # make the focused phrase shorter
+select_candidate = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]  # pick from the candidate window; also its page size and labels
+next_page        = ["PageDown"]
+prev_page        = ["PageUp"]

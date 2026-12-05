@@ -7,7 +7,9 @@
 //! ```text
 //! magic "SANMIDIC" | version u32 | n u32 | unknown_id u16 | reserved u16
 //! matrix_off u64 | matrix_len u64 | fst_off u64 | fst_len u64 | entries_off u64 | entries_len u64
+//! (version 2) flags_off u64 | flags_len u64
 //! matrix: n*n i16, index = prev_right_id * n + next_left_id
+//! flags:  n bytes, one per POS id ([`FLAG_ATTACH`]: attaches to the previous phrase)
 //! fst:    reading (UTF-8 hiragana) -> byte offset of its group in entries
 //! entries: per reading: count u16, then count x (lid u16, rid u16, cost i16, len u8, surface)
 //! ```
@@ -18,8 +20,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"SANMIDIC";
-const VERSION: u32 = 1;
-const HEADER_LEN: usize = 8 + 4 + 4 + 2 + 2 + 8 * 6;
+const VERSION: u32 = 2;
+const HEADER_LEN_V1: usize = 8 + 4 + 4 + 2 + 2 + 8 * 6;
+const HEADER_LEN: usize = HEADER_LEN_V1 + 8 * 2;
+
+/// POS flag: words with this id (particles, auxiliaries, suffixes) attach to
+/// the previous phrase (文節) instead of starting a new one.
+pub const FLAG_ATTACH: u8 = 1;
 
 /// One dictionary entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +83,8 @@ pub struct Dictionary {
     matrix: Range<usize>,
     fst: fst::raw::Fst<Slice>,
     entries: Range<usize>,
+    /// Empty for version-1 files.
+    flags: Range<usize>,
 }
 
 impl fmt::Debug for Dictionary {
@@ -116,11 +125,15 @@ impl Dictionary {
 
     fn from_backing(backing: Backing) -> Result<Self, DictError> {
         let b = backing.as_ref();
-        if b.len() < HEADER_LEN || &b[..8] != MAGIC {
+        if b.len() < HEADER_LEN_V1 || &b[..8] != MAGIC {
             return Err(DictError("not a sanmi dictionary".into()));
         }
-        if u32_at(b, 8) != VERSION {
-            return Err(DictError(format!("unsupported version {}", u32_at(b, 8))));
+        let version = u32_at(b, 8);
+        if version != 1 && version != VERSION {
+            return Err(DictError(format!("unsupported version {version}")));
+        }
+        if version == 2 && b.len() < HEADER_LEN {
+            return Err(DictError("truncated header".into()));
         }
         let n = u32_at(b, 12) as usize;
         let unknown_id = u16_at(b, 16);
@@ -135,6 +148,10 @@ impl Dictionary {
         let matrix = sec(0)?;
         let fst_range = sec(1)?;
         let entries = sec(2)?;
+        let flags = if version >= 2 { sec(3)? } else { 0..0 };
+        if !flags.is_empty() && flags.len() != n {
+            return Err(DictError("bad flags size".into()));
+        }
         let expected = n
             .checked_mul(n)
             .and_then(|nn| nn.checked_mul(2))
@@ -155,7 +172,22 @@ impl Dictionary {
             matrix,
             fst,
             entries,
+            flags,
         })
+    }
+
+    /// POS flags of a left/right id (0 if unknown or a version-1 file).
+    pub fn flags(&self, id: u16) -> u8 {
+        if (id as usize) < self.flags.len() {
+            self.bytes()[self.flags.start + id as usize]
+        } else {
+            0
+        }
+    }
+
+    /// True if this file carries POS flags (version 2+).
+    pub fn has_flags(&self) -> bool {
+        !self.flags.is_empty()
     }
 
     fn bytes(&self) -> &[u8] {
@@ -234,6 +266,7 @@ pub struct Builder {
     n: usize,
     unknown_id: u16,
     matrix: Vec<i16>,
+    flags: Vec<u8>,
     entries: Vec<(String, Entry)>,
 }
 
@@ -245,7 +278,15 @@ impl Builder {
             n,
             unknown_id,
             matrix,
+            flags: vec![0; n],
             entries: Vec::new(),
+        }
+    }
+
+    /// Sets POS flags for `id` (see [`FLAG_ATTACH`]).
+    pub fn set_flags(&mut self, id: u16, flags: u8) {
+        if let Some(f) = self.flags.get_mut(id as usize) {
+            *f = flags;
         }
     }
 
@@ -321,6 +362,8 @@ impl Builder {
         let fst_len = fst_bytes.len() as u64;
         let entries_off = fst_off + fst_len;
         let entries_len = blob.len() as u64;
+        let flags_off = entries_off + entries_len;
+        let flags_len = self.flags.len() as u64;
         for v in [
             matrix_off,
             matrix_len,
@@ -328,6 +371,8 @@ impl Builder {
             fst_len,
             entries_off,
             entries_len,
+            flags_off,
+            flags_len,
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -337,6 +382,7 @@ impl Builder {
         }
         out.extend_from_slice(&fst_bytes);
         out.extend_from_slice(&blob);
+        out.extend_from_slice(&self.flags);
         Ok(out)
     }
 }
@@ -348,6 +394,7 @@ mod tests {
     #[test]
     fn roundtrip() {
         let mut b = Builder::new(2, vec![0, 1, 2, 3], 1);
+        b.set_flags(1, FLAG_ATTACH);
         b.add("かな", 1, 1, 100, "仮名");
         b.add("かな", 1, 1, 50, "かな");
         b.add("かな", 1, 1, 70, "仮名"); // duplicate, cheaper wins
@@ -356,6 +403,10 @@ mod tests {
         assert_eq!(d.ids(), 2);
         assert_eq!(d.unknown_id(), 1);
         assert_eq!(d.conn(1, 0), 2);
+        assert!(d.has_flags());
+        assert_eq!(d.flags(1), FLAG_ATTACH);
+        assert_eq!(d.flags(0), 0);
+        assert_eq!(d.flags(99), 0);
         let e = d.lookup("かな");
         assert_eq!(e.len(), 2);
         assert_eq!(e[0].surface, "かな");

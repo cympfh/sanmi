@@ -25,6 +25,8 @@ pub enum Key {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     /// Left Alt (◇ left of Space on HHKB).
     LAlt,
     /// Right Alt (◇ right of Space on HHKB).
@@ -100,8 +102,15 @@ impl KeySpec {
     /// For [`Key::Char`] specs Shift is ignored, because the character
     /// already encodes it (`"A"` vs `"a"`). For [`Key::LAlt`]/[`Key::RAlt`]
     /// the `alt` modifier is ignored, because pressing Alt sets it.
+    ///
+    /// With Ctrl/Alt/Win, character specs ignore ASCII case, so `"Ctrl+I"`
+    /// and `"Ctrl+i"` both match Ctrl+I (with or without CapsLock).
     pub fn matches(&self, ev: &KeyEvent) -> bool {
-        if self.key != ev.key {
+        let same_key = match (self.key, ev.key) {
+            (Key::Char(a), Key::Char(b)) if self.mods.has_command() => a.eq_ignore_ascii_case(&b),
+            (a, b) => a == b,
+        };
+        if !same_key {
             return false;
         }
         let (mut a, mut b) = (self.mods, ev.mods);
@@ -148,6 +157,8 @@ fn parse_key(name: &str) -> Option<Key> {
         "down" => Key::Down,
         "home" => Key::Home,
         "end" => Key::End,
+        "pageup" | "pgup" | "prior" => Key::PageUp,
+        "pagedown" | "pgdn" | "next" => Key::PageDown,
         "lalt" | "leftalt" => Key::LAlt,
         "ralt" | "rightalt" => Key::RAlt,
         "plus" => Key::Char('+'),
@@ -213,6 +224,20 @@ impl fmt::Display for KeySpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_char_spec_ignores_case() {
+        let spec: KeySpec = "Ctrl+I".parse().unwrap();
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        assert!(spec.matches(&KeyEvent::new(Key::Char('i'), ctrl)));
+        assert!(spec.matches(&KeyEvent::new(Key::Char('I'), ctrl)));
+        assert!(!spec.matches(&KeyEvent::ch('i')));
+        let plain: KeySpec = "I".parse().unwrap();
+        assert!(!plain.matches(&KeyEvent::ch('i')));
+        let pg: KeySpec = "PageDown".parse().unwrap();
+        assert_eq!(pg.key, Key::PageDown);
+    }
 
     #[test]
     fn parse_specs() {

@@ -14,7 +14,9 @@ pub mod layout;
 pub use config::{Action, Bindings, Config, ConfigError};
 pub use convert::Candidate;
 pub use dict::Dictionary;
-pub use engine::{Composition, Engine, Response, Views};
+pub use engine::{
+    CandidatePage, Composition, Conversion, Engine, Response, Segment, SegmentView, Views,
+};
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};
 pub use layout::{KeyMap, Language, LanguageLayout, Layouts};

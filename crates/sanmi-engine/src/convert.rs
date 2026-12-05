@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use crate::dict::Dictionary;
+use crate::dict::{Dictionary, FLAG_ATTACH};
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 
 /// Longest key string in a letter run treated as one wildcard.
@@ -122,6 +122,8 @@ struct Node {
     rid: u16,
     cost: i32,
     surface: String,
+    /// Pass-through node (no dictionary word).
+    unknown: bool,
 }
 
 /// A conversion candidate for the whole input.
@@ -129,7 +131,7 @@ struct Node {
 pub struct Candidate {
     pub text: String,
     pub cost: i32,
-    /// Units covered by the first word (for a future segment UI).
+    /// Units covered by the first word.
     pub first_len: usize,
 }
 
@@ -188,6 +190,7 @@ fn lookup_from(dict: &Dictionary, g: &InputGraph, start: usize, out: &mut Vec<No
                 rid: e.rid,
                 cost: e.cost as i32,
                 surface: e.surface,
+                unknown: false,
             });
         }
     }
@@ -199,84 +202,240 @@ fn lookup_from(dict: &Dictionary, g: &InputGraph, start: usize, out: &mut Vec<No
     }
 }
 
+const INF: i32 = i32::MAX / 4;
+
+/// Every dictionary word over the input graph, plus a pass-through node per
+/// unit so every position stays reachable.
+#[derive(Debug, Clone)]
+pub struct Lattice {
+    n: usize,
+    nodes: Vec<Node>,
+    by_start: Vec<Vec<usize>>,
+}
+
+/// A phrase (文節) of the best path: units `start..end` read as `text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phrase {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+impl Lattice {
+    pub fn new(dict: &Dictionary, g: &InputGraph) -> Self {
+        let n = g.len();
+        let mut nodes: Vec<Node> = Vec::new();
+        for start in 0..n {
+            lookup_from(dict, g, start, &mut nodes);
+            let u = &g.units[start];
+            nodes.push(Node {
+                start,
+                end: start + 1,
+                lid: dict.unknown_id(),
+                rid: dict.unknown_id(),
+                cost: if u.letter {
+                    UNKNOWN_LETTER_COST
+                } else {
+                    UNKNOWN_KANA_COST
+                },
+                surface: u.text.clone(),
+                unknown: true,
+            });
+        }
+        let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, node) in nodes.iter().enumerate() {
+            by_start[node.start].push(i);
+        }
+        Lattice { n, nodes, by_start }
+    }
+
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// Backward Viterbi over units `start..end` (BOS before `start`, EOS
+    /// after `end`): best cost from each node to EOS and the next node.
+    fn backward(
+        &self,
+        dict: &Dictionary,
+        start: usize,
+        end: usize,
+    ) -> (Vec<i32>, Vec<Option<usize>>) {
+        let mut best = vec![INF; self.nodes.len()];
+        let mut next: Vec<Option<usize>> = vec![None; self.nodes.len()];
+        for s in (start..end).rev() {
+            for &i in &self.by_start[s] {
+                let node = &self.nodes[i];
+                if node.end > end {
+                    continue;
+                }
+                if node.end == end {
+                    best[i] = dict.conn(node.rid, 0);
+                    continue;
+                }
+                for &j in &self.by_start[node.end] {
+                    if best[j] >= INF {
+                        continue;
+                    }
+                    let c = dict.conn(node.rid, self.nodes[j].lid) + self.nodes[j].cost + best[j];
+                    if c < best[i] {
+                        best[i] = c;
+                        next[i] = Some(j);
+                    }
+                }
+            }
+        }
+        (best, next)
+    }
+
+    /// Paths over `start..end`, best first: the best path, then the best
+    /// path for every other first word. Each path is a list of node ids.
+    fn paths(
+        &self,
+        dict: &Dictionary,
+        start: usize,
+        end: usize,
+        limit: usize,
+    ) -> Vec<(i32, Vec<usize>)> {
+        if start >= end || end > self.n {
+            return Vec::new();
+        }
+        let (best, next) = self.backward(dict, start, end);
+        let mut scored: Vec<(i32, usize)> = self.by_start[start]
+            .iter()
+            .filter(|&&i| best[i] < INF && self.nodes[i].end <= end)
+            .map(|&i| {
+                (
+                    dict.conn(0, self.nodes[i].lid) + self.nodes[i].cost + best[i],
+                    i,
+                )
+            })
+            .collect();
+        scored.sort();
+        let mut out: Vec<(i32, Vec<usize>)> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
+        for (cost, i) in scored {
+            let mut path = Vec::new();
+            let mut cur = Some(i);
+            while let Some(k) = cur {
+                path.push(k);
+                cur = next[k];
+            }
+            let text = self.text(&path);
+            if texts.contains(&text) {
+                continue;
+            }
+            texts.push(text);
+            out.push((cost, path));
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
+    fn text(&self, path: &[usize]) -> String {
+        path.iter()
+            .map(|&k| self.nodes[k].surface.as_str())
+            .collect()
+    }
+
+    /// Whole-text candidates over `start..end`, best first.
+    pub fn candidates(
+        &self,
+        dict: &Dictionary,
+        start: usize,
+        end: usize,
+        limit: usize,
+    ) -> Vec<Candidate> {
+        self.paths(dict, start, end, limit)
+            .into_iter()
+            .map(|(cost, path)| Candidate {
+                text: self.text(&path),
+                cost,
+                first_len: self.nodes[path[0]].end - start,
+            })
+            .collect()
+    }
+
+    /// Splits the best path over `start..end` into phrases: a word starts a
+    /// new phrase unless its POS attaches to the previous one (particles,
+    /// auxiliaries, suffixes) or it continues a run of unknown units.
+    pub fn phrases(&self, dict: &Dictionary, start: usize, end: usize) -> Vec<Phrase> {
+        let Some((_, path)) = self.paths(dict, start, end, 1).into_iter().next() else {
+            return Vec::new();
+        };
+        let mut out: Vec<Phrase> = Vec::new();
+        let mut prev: Option<&Node> = None;
+        for &k in &path {
+            let node = &self.nodes[k];
+            let attach = match prev {
+                None => false,
+                Some(p) => {
+                    (p.unknown && node.unknown)
+                        || (!node.unknown && dict.flags(node.lid) & FLAG_ATTACH != 0)
+                }
+            };
+            match out.last_mut() {
+                Some(last) if attach => {
+                    last.end = node.end;
+                    last.text.push_str(&node.surface);
+                }
+                _ => out.push(Phrase {
+                    start: node.start,
+                    end: node.end,
+                    text: node.surface.clone(),
+                }),
+            }
+            prev = Some(node);
+        }
+        out
+    }
+}
+
 /// Converts the input graph. Returns whole-input candidates, best first: the
 /// best sentence, then sentences that start with a different first word.
 pub fn convert(dict: &Dictionary, g: &InputGraph, limit: usize) -> Vec<Candidate> {
-    let n = g.len();
-    if n == 0 {
-        return Vec::new();
+    Lattice::new(dict, g).candidates(dict, 0, g.len(), limit)
+}
+
+/// Candidates for units `start..end` of a phrase: dictionary conversions
+/// (`first` leads if given), then hiragana and katakana when the span is
+/// plain kana, then the span as typed.
+pub fn span_candidates(
+    dict: Option<&Dictionary>,
+    lattice: Option<&Lattice>,
+    g: &InputGraph,
+    start: usize,
+    end: usize,
+    first: Option<&str>,
+    limit: usize,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let push = |s: String, out: &mut Vec<String>| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    if let Some(f) = first {
+        push(f.to_string(), &mut out);
     }
-    let mut nodes: Vec<Node> = Vec::new();
-    for start in 0..n {
-        lookup_from(dict, g, start, &mut nodes);
-        // Pass-through node so every position stays reachable.
-        let u = &g.units[start];
-        nodes.push(Node {
-            start,
-            end: start + 1,
-            lid: dict.unknown_id(),
-            rid: dict.unknown_id(),
-            cost: if u.letter {
-                UNKNOWN_LETTER_COST
-            } else {
-                UNKNOWN_KANA_COST
-            },
-            surface: u.text.clone(),
-        });
-    }
-    let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, node) in nodes.iter().enumerate() {
-        by_start[node.start].push(i);
-    }
-    // Backward pass: best cost from the end of each node to EOS.
-    const INF: i32 = i32::MAX / 4;
-    let mut best = vec![INF; nodes.len()];
-    let mut next: Vec<Option<usize>> = vec![None; nodes.len()];
-    for start in (0..n).rev() {
-        for &i in &by_start[start] {
-            let node = &nodes[i];
-            if node.end == n {
-                best[i] = dict.conn(node.rid, 0);
-                continue;
-            }
-            for &j in &by_start[node.end] {
-                if best[j] >= INF {
-                    continue;
-                }
-                let c = dict.conn(node.rid, nodes[j].lid) + nodes[j].cost + best[j];
-                if c < best[i] {
-                    best[i] = c;
-                    next[i] = Some(j);
-                }
-            }
+    if let (Some(d), Some(l)) = (dict, lattice) {
+        for c in l.candidates(d, start, end, limit) {
+            push(c.text, &mut out);
         }
     }
-    let mut scored: Vec<(i32, usize)> = by_start[0]
-        .iter()
-        .filter(|&&i| best[i] < INF)
-        .map(|&i| (dict.conn(0, nodes[i].lid) + nodes[i].cost + best[i], i))
-        .collect();
-    scored.sort();
-    let mut out: Vec<Candidate> = Vec::new();
-    for (cost, i) in scored {
-        let mut text = String::new();
-        let mut cur = Some(i);
-        while let Some(k) = cur {
-            text.push_str(&nodes[k].surface);
-            cur = next[k];
-        }
-        if out.iter().any(|c| c.text == text) {
-            continue;
-        }
-        out.push(Candidate {
-            text,
-            cost,
-            first_len: nodes[i].end,
-        });
-        if out.len() >= limit {
-            break;
-        }
+    let units = &g.units[start.min(g.len())..end.min(g.len())];
+    let typed: String = units.iter().map(|u| u.text.as_str()).collect();
+    if !units.iter().any(|u| u.letter) && is_kana_str(&typed) {
+        push(typed.clone(), &mut out);
+        push(to_katakana(&typed), &mut out);
     }
+    push(typed, &mut out);
     out
 }
 
@@ -331,6 +490,7 @@ pub(crate) mod tests {
         set(3, 0, 0); // verb -> EOS
         set(1, 3, 500); // noun -> verb
         let mut b = Builder::new(n, m, 4);
+        b.set_flags(2, crate::dict::FLAG_ATTACH);
         b.add("かんじ", 1, 1, 1000, "漢字");
         b.add("かんじ", 1, 1, 1500, "感じ");
         b.add("かんじ", 1, 1, 3000, "幹事");
@@ -361,6 +521,46 @@ pub(crate) mod tests {
         // Alternatives with a different first word follow.
         assert!(c.iter().any(|x| x.text == "感じに変換する"));
         assert_eq!(c[0].first_len, 3);
+    }
+
+    #[test]
+    fn phrases_attach_particles() {
+        let d = fixture();
+        let g = InputGraph::new(&kana_view("かんじにへんかんする"), None);
+        let l = Lattice::new(&d, &g);
+        let p: Vec<(usize, usize, String)> = l
+            .phrases(&d, 0, g.len())
+            .into_iter()
+            .map(|p| (p.start, p.end, p.text))
+            .collect();
+        assert_eq!(
+            p,
+            vec![
+                (0, 4, "漢字に".to_string()),
+                (4, 8, "変換".to_string()),
+                (8, 10, "する".to_string())
+            ]
+        );
+        // Per-phrase candidates: other readings of the same span.
+        let c = span_candidates(Some(&d), Some(&l), &g, 0, 4, Some("漢字に"), 10);
+        assert_eq!(c[0], "漢字に");
+        assert!(c.contains(&"感じに".to_string()), "{c:?}");
+        assert!(c.contains(&"かんじに".to_string()), "{c:?}");
+        assert!(c.contains(&"カンジニ".to_string()), "{c:?}");
+        // A shorter span.
+        let c = span_candidates(Some(&d), Some(&l), &g, 0, 3, None, 10);
+        assert_eq!(c[0], "漢字");
+    }
+
+    #[test]
+    fn unknown_runs_form_one_phrase() {
+        let d = fixture();
+        let g = InputGraph::new(&kana_view("ぬぬかな"), None);
+        let l = Lattice::new(&d, &g);
+        let p = l.phrases(&d, 0, g.len());
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(p[0].text, "ぬぬ");
+        assert_eq!(p[1].text, "仮名");
     }
 
     #[test]
