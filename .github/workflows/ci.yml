@@ -14,7 +14,7 @@ jobs:
     name: Engine tests (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -26,7 +26,7 @@ jobs:
     name: Build DLL (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -53,7 +53,7 @@ jobs:
           Copy-Item config/default.toml $out
           Copy-Item crates/sanmi-engine/data/gogyo.txt, crates/sanmi-engine/data/romaji.txt $out
           Copy-Item README.md, README.ja.md, LICENSE, THIRD_PARTY_NOTICES.md $out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sanmi-windows-x64
           path: dist/sanmi
