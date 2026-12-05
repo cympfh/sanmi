@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::config::{Action, Bindings, Config};
+use crate::config::{Action, Bindings, Config, DisplayMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
 use crate::kana::{to_katakana, KanaView};
@@ -93,7 +93,8 @@ pub enum Response {
 pub struct Engine {
     layouts: Layouts,
     bindings: Bindings,
-    shift_preview_raw: bool,
+    display_default: DisplayMode,
+    shift_preview: bool,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
@@ -183,7 +184,8 @@ impl Engine {
         Engine {
             layouts: config.layouts,
             bindings: config.bindings,
-            shift_preview_raw: config.shift_preview_raw,
+            display_default: config.display_default,
+            shift_preview: config.shift_preview,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
@@ -220,7 +222,8 @@ impl Engine {
     pub fn set_config(&mut self, config: Config) {
         self.layouts = config.layouts;
         self.bindings = config.bindings;
-        self.shift_preview_raw = config.shift_preview_raw;
+        self.display_default = config.display_default;
+        self.shift_preview = config.shift_preview;
     }
 
     pub fn layouts(&self) -> &Layouts {
@@ -259,12 +262,17 @@ impl Engine {
         }
     }
 
-    /// The text shown in the composition: the selected candidate while
-    /// converting, otherwise the Japanese view.
+    /// The text shown in the composition: the conversion while converting,
+    /// otherwise the keys as typed (or the kana reading, see
+    /// `display_default`).
     pub fn display(&self) -> String {
-        match &self.conv {
-            Some(c) => c.text(),
-            None => self.views().japanese.to_string(),
+        self.preview_text(false)
+    }
+
+    fn view_text(&self, mode: DisplayMode) -> String {
+        match mode {
+            DisplayMode::Raw => self.views().english,
+            DisplayMode::Kana => self.views().japanese.to_string(),
         }
     }
 
@@ -326,25 +334,46 @@ impl Engine {
         })
     }
 
-    /// Whether Shift-held compositions should preview the raw English view.
-    pub fn shift_preview_raw(&self) -> bool {
-        self.shift_preview_raw
+    /// Whether holding Shift shows the other view.
+    pub fn shift_preview(&self) -> bool {
+        self.shift_preview
     }
 
-    /// Text to show in the composition. If `shift_preview_raw` is on and
-    /// `shift_held`, this is the English view (what Shift+Enter would commit).
-    /// Does not change engine state.
-    pub fn preview_text(&self, shift_held: bool) -> String {
-        if shift_held && self.shift_preview_raw {
-            self.views().english
+    /// The display mode while Shift is (or is not) held.
+    fn mode(&self, shift_held: bool) -> DisplayMode {
+        if shift_held && self.shift_preview {
+            self.display_default.inverted()
         } else {
-            self.display()
+            self.display_default
         }
     }
 
-    /// The text committed by [`Action::Commit`]. Milestone 1: the Japanese
-    /// view with its pending tail resolved.
-    pub fn commit_text(&self) -> String {
+    /// Text to show in the composition. While Shift is held (and
+    /// `shift_preview` is on) the other view is shown: the kana reading by
+    /// default. A conversion is always shown as converted. Does not change
+    /// engine state.
+    pub fn preview_text(&self, shift_held: bool) -> String {
+        match &self.conv {
+            Some(c) => c.text(),
+            None => self.view_text(self.mode(shift_held)),
+        }
+    }
+
+    /// The text that ends up in the document when the composition is
+    /// finished as shown (Enter, Space, focus loss): the conversion, the raw
+    /// keys, or the kana reading with its pending tail resolved.
+    pub fn finish_text(&self, shift_held: bool) -> String {
+        match &self.conv {
+            Some(c) => c.text(),
+            None => match self.mode(shift_held) {
+                DisplayMode::Raw => self.views().english,
+                DisplayMode::Kana => self.kana_text(),
+            },
+        }
+    }
+
+    /// The Japanese reading with its pending tail resolved.
+    pub fn kana_text(&self) -> String {
         let jkeys = self.layouts.japanese.keymap.apply(self.comp.raw());
         match &self.layouts.japanese.table {
             Some(t) => t.convert_finished(&jkeys).to_string(),
@@ -361,7 +390,11 @@ impl Engine {
     fn classify(&self, ev: &KeyEvent) -> Option<Step> {
         if self.is_composing() {
             let converting = self.conv.is_some();
-            if let Some(a) = self.bindings.lookup_all(ev).find(|a| a.applies(converting)) {
+            if let Some(a) = self
+                .bindings
+                .lookup_all(ev)
+                .find(|a| converting || !a.needs_conversion())
+            {
                 return Some(Step::Action(a));
             }
         }
@@ -370,6 +403,11 @@ impl Engine {
         }
         match ev.key {
             Key::Char(c) if is_input_char(c) => Some(Step::Insert(c)),
+            // Space is only a space: finish what is shown, then type ' '.
+            Key::Space if self.is_composing() => Some(Step::Space(ev.mods.shift)),
+            // Unbound Alt keys always belong to the application (menus,
+            // AltGr and user shortcuts).
+            Key::LAlt | Key::RAlt => None,
             // While composing, swallow other plain keys so they do not move
             // the caret out of the composition.
             _ if self.is_composing() => Some(Step::Ignore),
@@ -396,6 +434,11 @@ impl Engine {
                 }
                 self.comp.push(c);
                 self.update()
+            }
+            Step::Space(shift) => {
+                let text = self.finish_text(shift) + " ";
+                self.reset();
+                Response::Commit { text }
             }
             Step::Ignore => self.update(),
             Step::Action(a) => self.act(a),
@@ -562,7 +605,7 @@ impl Engine {
                 }
                 self.update()
             }
-            Action::ConvertAuto | Action::ConvertJapanese | Action::NextCandidate => {
+            Action::ConvertJapanese | Action::NextCandidate => {
                 if converting {
                     self.cycle(true);
                 } else {
@@ -605,7 +648,7 @@ impl Engine {
             }
             Action::CommitKatakana => {
                 let text = match self.conv.take() {
-                    Some(c) if c.language != Language::Japanese => to_katakana(&self.commit_text()),
+                    Some(c) if c.language != Language::Japanese => to_katakana(&self.kana_text()),
                     Some(c) => c
                         .segments
                         .iter()
@@ -618,26 +661,18 @@ impl Engine {
                             }
                         })
                         .collect(),
-                    None => to_katakana(&self.commit_text()),
+                    None => to_katakana(&self.kana_text()),
                 };
                 self.comp.clear();
                 Response::Commit { text }
             }
             Action::Commit => {
-                let text = match self.conv.take() {
-                    Some(c) => c.text(),
-                    None => self.commit_text(),
-                };
-                self.comp.clear();
+                let text = self.finish_text(false);
+                self.reset();
                 Response::Commit { text }
             }
             Action::CommitEnglish => {
                 let text = self.views().english;
-                self.reset();
-                Response::Commit { text }
-            }
-            Action::CommitRawWithSpace => {
-                let text = self.views().english + " ";
                 self.reset();
                 Response::Commit { text }
             }
@@ -707,6 +742,8 @@ fn segment_range(
 #[derive(Debug, Clone, Copy)]
 enum Step {
     Insert(char),
+    /// Space; `true` if Shift is held.
+    Space(bool),
     Ignore,
     Action(Action),
 }
@@ -722,6 +759,11 @@ mod tests {
     use super::*;
     use crate::keys::Modifiers;
     use std::path::Path;
+
+    /// An engine that shows the kana reading while typing.
+    fn kana() -> Engine {
+        Engine::new(Config::from_toml_str("display_default = \"kana\"\n", Path::new(".")).unwrap())
+    }
 
     fn typed(e: &mut Engine, s: &str) -> Response {
         let mut last = Response::NotHandled;
@@ -747,7 +789,7 @@ mod tests {
 
     #[test]
     fn type_and_commit_gogyo() {
-        let mut e = Engine::default();
+        let mut e = kana();
         assert_eq!(typed(&mut e, "ha"), update("か"));
         assert_eq!(typed(&mut e, "l"), update("かl"));
         assert_eq!(typed(&mut e, "a"), update("かな"));
@@ -762,7 +804,7 @@ mod tests {
 
     #[test]
     fn commit_resolves_pending() {
-        let mut e = Engine::default();
+        let mut e = kana();
         typed(&mut e, "hq");
         assert_eq!(e.display(), "hq");
         assert_eq!(
@@ -775,7 +817,7 @@ mod tests {
 
     #[test]
     fn backspace_removes_last_keystroke() {
-        let mut e = Engine::default();
+        let mut e = kana();
         typed(&mut e, "hah");
         assert_eq!(e.handle_key(&KeyEvent::plain(Key::Backspace)), update("か"));
         assert_eq!(e.handle_key(&KeyEvent::plain(Key::Backspace)), update("h"));
@@ -815,17 +857,32 @@ mod tests {
 
     #[test]
     fn shift_preview_is_display_only() {
+        // Default: raw keys; Shift held shows the kana reading.
         let mut e = Engine::default();
         typed(&mut e, "ha");
-        assert_eq!(e.display(), "か");
-        assert_eq!(e.preview_text(false), "か");
-        assert_eq!(e.preview_text(true), "ha");
+        assert_eq!(e.display(), "ha");
+        assert_eq!(e.preview_text(false), "ha");
+        assert_eq!(e.preview_text(true), "か");
         assert_eq!(e.composition().raw_string(), "ha");
-        assert_eq!(e.display(), "か");
+        assert_eq!(e.display(), "ha");
+        // Space with Shift held finishes what is shown: the kana.
+        assert_eq!(
+            e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
+            Response::Commit {
+                text: "か ".into()
+            }
+        );
+        // display_default = "kana" inverts it.
+        let cfg = Config::from_toml_str("display_default = \"kana\"\n", Path::new(".")).unwrap();
+        let mut k = Engine::new(cfg);
+        typed(&mut k, "ha");
+        assert_eq!(k.display(), "か");
+        assert_eq!(k.preview_text(true), "ha");
+        typed(&mut e, "ha");
 
         let cfg = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
         e.set_config(cfg);
-        assert_eq!(e.preview_text(true), "か");
+        assert_eq!(e.preview_text(true), "ha");
     }
 
     #[test]
@@ -866,7 +923,7 @@ mod tests {
     #[test]
     fn standard_romaji_engine() {
         let cfg = Config::from_toml_str(
-            "[layout.japanese]\ntable = \"builtin:romaji\"\n",
+            "display_default = \"kana\"\n[layout.japanese]\ntable = \"builtin:romaji\"\n",
             Path::new("."),
         )
         .unwrap();
@@ -905,20 +962,14 @@ mod tests {
     }
 
     #[test]
-    fn space_converts_and_cycles() {
+    fn ctrl_j_converts_and_cycles() {
         let mut e = with_fixture();
         typed(&mut e, "hal"); // かl -> 仮名
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted("仮名")
-        );
+        assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
         let n = e.conversion().unwrap().candidates().len();
         assert!(n >= 2);
         let second = e.conversion().unwrap().candidates()[1].clone();
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted(&second)
-        );
+        assert_eq!(e.handle_key(&ctrl('j')), converted(&second));
         assert_eq!(e.handle_key(&KeyEvent::plain(Key::Up)), converted("仮名"));
         assert_eq!(
             e.handle_key(&KeyEvent::plain(Key::Enter)),
@@ -930,45 +981,42 @@ mod tests {
     }
 
     #[test]
-    fn shift_preview_while_converting_shows_raw_keys() {
+    fn shift_preview_while_converting_keeps_conversion() {
         let mut e = with_fixture();
         typed(&mut e, "hal");
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
         assert_eq!(e.display(), "仮名");
-        assert_eq!(e.preview_text(true), "hal");
+        assert_eq!(e.preview_text(true), e.display());
         // Preview is display-only: the selected candidate is unchanged.
         assert_eq!(e.display(), "仮名");
         assert!(e.conversion().is_some());
-        // Shift+Space is previous candidate, not a raw commit.
+        // Up is the previous candidate.
         let n = e.conversion().unwrap().candidates().len();
         assert!(n >= 2);
         let last = e.conversion().unwrap().candidates()[n - 1].clone();
-        assert_eq!(
-            e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
-            converted(&last)
-        );
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Up)), converted(&last));
         assert_eq!(e.display(), last);
-        assert_eq!(e.preview_text(true), "hal");
+        assert_eq!(e.preview_text(true), e.display());
         assert_eq!(e.preview_text(false), last);
     }
 
     #[test]
-    fn ralt_converts_like_space() {
+    fn ctrl_j_converts_japanese() {
         let mut e = with_fixture();
         typed(&mut e, "hal");
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::RAlt)), converted("仮名"));
+        assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
     }
 
     #[test]
     fn escape_and_backspace_leave_conversion() {
         let mut e = with_fixture();
         typed(&mut e, "hal");
-        e.handle_key(&KeyEvent::plain(Key::Space));
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Escape)), update("かl"));
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Escape)), update("hal"));
+        e.handle_key(&ctrl('j'));
         assert_eq!(
             e.handle_key(&KeyEvent::plain(Key::Backspace)),
-            update("かl")
+            update("hal")
         );
         assert!(e.is_composing());
     }
@@ -977,7 +1025,7 @@ mod tests {
     fn typing_while_converting_commits() {
         let mut e = with_fixture();
         typed(&mut e, "hal");
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
         assert_eq!(
             e.handle_key(&KeyEvent::ch('h')),
             Response::CommitAndUpdate {
@@ -992,14 +1040,8 @@ mod tests {
     fn conversion_without_dictionary_offers_kana() {
         let mut e = Engine::default();
         typed(&mut e, "hala");
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted("かな")
-        );
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted("カナ")
-        );
+        assert_eq!(e.handle_key(&ctrl('j')), converted("かな"));
+        assert_eq!(e.handle_key(&ctrl('j')), converted("カナ"));
     }
 
     #[test]
@@ -1009,10 +1051,10 @@ mod tests {
         typed(&mut composing, "h");
         let mut converting = with_fixture();
         typed(&mut converting, "hal");
-        converting.handle_key(&KeyEvent::plain(Key::Space));
+        converting.handle_key(&ctrl('j'));
         let events = [
             KeyEvent::ch('a'),
-            KeyEvent::plain(Key::Space),
+            ctrl('j'),
             KeyEvent::plain(Key::Enter),
             KeyEvent::plain(Key::Tab),
             KeyEvent::new(Key::Enter, Modifiers::shift()),
@@ -1065,19 +1107,13 @@ mod tests {
     fn conversion_splits_into_phrases() {
         let mut e = romaji_fixture();
         typed(&mut e, "kanjinihenkansuru");
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted("漢字に変換する")
-        );
+        assert_eq!(e.handle_key(&ctrl('j')), converted("漢字に変換する"));
         assert_eq!(
             texts(&e),
             sv(&[("漢字に", true), ("変換", false), ("する", false)])
         );
         // Space cycles the focused phrase only.
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted("感じに変換する")
-        );
+        assert_eq!(e.handle_key(&ctrl('j')), converted("感じに変換する"));
         // Right moves the focus; Left moves it back (clamped).
         e.handle_key(&KeyEvent::plain(Key::Right));
         assert_eq!(
@@ -1099,7 +1135,7 @@ mod tests {
     fn shift_arrows_resize_focused_phrase() {
         let mut e = romaji_fixture();
         typed(&mut e, "kanjinihenkansuru");
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
         let shift_left = KeyEvent::new(Key::Left, Modifiers::shift());
         let shift_right = KeyEvent::new(Key::Right, Modifiers::shift());
         // かんじに -> かんじ; the rest is re-split.
@@ -1130,7 +1166,7 @@ mod tests {
     fn number_keys_select_and_advance() {
         let mut e = romaji_fixture();
         typed(&mut e, "kanjinihenkansuru");
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
         let page = e.candidate_page().unwrap();
         assert_eq!(page.items[0], ("1".to_string(), "漢字に".to_string()));
         assert_eq!(page.selected, 0);
@@ -1149,9 +1185,9 @@ mod tests {
         );
         // Not converting: digits are typed.
         typed(&mut e, "ka");
-        assert_eq!(typed(&mut e, "1"), update("か1"));
+        assert_eq!(typed(&mut e, "1"), update("ka1"));
         // Not converting: Left/Right are swallowed, not focus moves.
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Right)), update("か1"));
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Right)), update("ka1"));
     }
 
     #[test]
@@ -1164,7 +1200,7 @@ mod tests {
         let mut e = Engine::new(cfg);
         e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
         typed(&mut e, "kanji");
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
         let n = e.conversion().unwrap().candidates().len();
         assert!(n >= 3, "{:?}", e.conversion().unwrap().candidates());
         let p = e.candidate_page().unwrap();
@@ -1176,29 +1212,6 @@ mod tests {
         assert_eq!((p.page, p.selected), (1, 0));
         e.handle_key(&KeyEvent::plain(Key::PageUp));
         assert_eq!(e.candidate_page().unwrap().page, 0);
-    }
-
-    #[test]
-    fn shift_space_commits_raw_with_space() {
-        let mut e = with_fixture();
-        let shift_space = KeyEvent::new(Key::Space, Modifiers::shift());
-        // Empty composition: Shift+Space goes to the app.
-        assert!(!e.test_key(&shift_space));
-        assert_eq!(e.handle_key(&shift_space), Response::NotHandled);
-        typed(&mut e, "hello");
-        assert!(e.test_key(&shift_space));
-        assert_eq!(
-            e.handle_key(&shift_space),
-            Response::Commit {
-                text: "hello ".into()
-            }
-        );
-        assert!(!e.is_composing());
-        // While converting, Shift+Space is still the previous candidate.
-        typed(&mut e, "hal");
-        e.handle_key(&KeyEvent::plain(Key::Space));
-        let c = e.conversion().unwrap().candidates().to_vec();
-        assert_eq!(e.handle_key(&shift_space), converted(&c[c.len() - 1]));
     }
 
     #[test]
@@ -1227,7 +1240,7 @@ mod tests {
         );
         // While converting: only the focused phrase becomes katakana.
         typed(&mut e, "kanjinihenkansuru");
-        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&ctrl('j'));
         e.handle_key(&KeyEvent::plain(Key::Right));
         assert_eq!(
             e.handle_key(&ctrl('i')),
@@ -1251,20 +1264,14 @@ mod tests {
         assert!(e.test_key(&lalt));
         assert_eq!(e.handle_key(&lalt), converted("你好"));
         assert_eq!(e.conversion().unwrap().language, Language::Chinese);
-        // Space / Ctrl+K cycle, Shift+Space goes back.
+        // Ctrl+K again cycles, Up goes back.
         let first = e.conversion().unwrap().candidates().to_vec();
         assert!(first.len() >= 2, "{first:?}");
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
-            converted(&first[1])
-        );
-        e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift()));
+        assert_eq!(e.handle_key(&ctrl('k')), converted(&first[1]));
+        e.handle_key(&KeyEvent::plain(Key::Up));
         assert_eq!(e.display(), "你好");
-        // Esc goes back to the typed (Japanese) view; Enter commits.
-        assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Escape)),
-            update(&e.views().japanese.to_string())
-        );
+        // Esc goes back to the keys as typed; Enter commits.
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Escape)), update("nh"));
         assert!(e.conversion().is_none());
         e.handle_key(&lalt);
         assert_eq!(
@@ -1281,13 +1288,13 @@ mod tests {
         let mut e = zh_engine();
         e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
         typed(&mut e, "kanji");
-        e.handle_key(&KeyEvent::plain(Key::RAlt));
+        e.handle_key(&ctrl('j'));
         assert_eq!(e.conversion().unwrap().language, Language::Japanese);
         e.handle_key(&ctrl('k'));
         assert_eq!(e.conversion().unwrap().language, Language::Chinese);
         // `k` is no word of the zh fixture and passes through.
         assert_eq!(e.display(), "k安几");
-        e.handle_key(&KeyEvent::plain(Key::RAlt));
+        e.handle_key(&ctrl('j'));
         assert_eq!(e.conversion().unwrap().language, Language::Japanese);
         // Typing during a Chinese conversion commits it.
         let mut z = zh_engine();
@@ -1304,5 +1311,98 @@ mod tests {
         let mut n = romaji_fixture();
         typed(&mut n, "nihao");
         assert_eq!(n.handle_key(&ctrl('k')), converted("nihao"));
+    }
+
+    /// Feeds keys; returns everything committed, concatenated.
+    fn type_text(e: &mut Engine, s: &str) -> String {
+        let mut out = String::new();
+        for c in s.chars() {
+            let ev = if c == ' ' {
+                KeyEvent::plain(Key::Space)
+            } else {
+                KeyEvent::ch(c)
+            };
+            match e.handle_key(&ev) {
+                Response::Commit { text } => out.push_str(&text),
+                Response::CommitAndUpdate { text, .. } => out.push_str(&text),
+                Response::NotHandled if c == ' ' => out.push(' '),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn enter(e: &mut Engine) -> String {
+        match e.handle_key(&KeyEvent::plain(Key::Enter)) {
+            Response::Commit { text } => text,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn unbound_alt_passes_through() {
+        let mut e = with_fixture();
+        typed(&mut e, "ha");
+        for k in [Key::LAlt, Key::RAlt] {
+            assert!(!e.test_key(&KeyEvent::plain(k)));
+            assert_eq!(e.handle_key(&KeyEvent::plain(k)), Response::NotHandled);
+        }
+    }
+
+    #[test]
+    fn english_types_naturally() {
+        let mut e = with_fixture();
+        let mut out = type_text(&mut e, "hello world foo");
+        assert_eq!(e.display(), "foo");
+        out += &enter(&mut e);
+        assert_eq!(out, "hello world foo");
+        // Space with nothing composed goes to the application.
+        assert!(!e.test_key(&KeyEvent::plain(Key::Space)));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            Response::NotHandled
+        );
+        // Enter commits exactly the keys, even half-typed kana.
+        typed(&mut e, "hq");
+        assert_eq!(enter(&mut e), "hq");
+    }
+
+    #[test]
+    fn ctrl_j_converts_only_the_last_word() {
+        let mut e = with_fixture();
+        let mut out = type_text(&mut e, "see hal");
+        assert_eq!(out, "see ");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
+        // Space keeps the conversion as shown and types a space.
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            Response::Commit {
+                text: "仮名 ".into()
+            }
+        );
+        out += "仮名 ";
+        out += &type_text(&mut e, "ok");
+        out += &enter(&mut e);
+        assert_eq!(out, "see 仮名 ok");
+    }
+
+    #[test]
+    fn space_and_tab_while_converting() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        e.handle_key(&ctrl('j'));
+        let c = e.conversion().unwrap().candidates().to_vec();
+        // Tab / Shift+Tab cycle; Space never cycles.
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Tab)), converted(&c[1]));
+        assert_eq!(
+            e.handle_key(&KeyEvent::new(Key::Tab, Modifiers::shift())),
+            converted(&c[0])
+        );
+        // Not converting: Down / Tab do nothing (no conversion starts).
+        let mut f = with_fixture();
+        typed(&mut f, "hal");
+        assert_eq!(f.handle_key(&KeyEvent::plain(Key::Down)), update("hal"));
+        assert_eq!(f.handle_key(&KeyEvent::plain(Key::Tab)), update("hal"));
+        assert!(f.conversion().is_none());
     }
 }

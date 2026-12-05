@@ -6,32 +6,38 @@ A Windows 11 IME (TSF text input processor) written in Rust for writing Japanese
 
 ## Status
 
-Milestone 2: Japanese kana-kanji conversion with the Mozc OSS dictionary. Keystrokes become kana through a pluggable kana table; Space converts. Unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Milestone 4: Chinese conversion from toneless pinyin with Ctrl+K, including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list. English conversion is not there yet.
+Typing works like having no IME, and conversion is explicit. Japanese kana-kanji conversion uses the Mozc OSS dictionary; keystrokes are read through a pluggable kana table, and unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese conversion reads toneless pinyin, including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list. English conversion is not there yet.
 
 sanmi is **x64 (64-bit) only**.
 
-While sanmi is the selected input method, Latin letters go into the composition; they are not typed into the application as-is. Shift+Enter commits the raw keys. While Shift is held, the composition shows that raw preview (configurable, on by default).
+## How typing works
+
+- Letters show as typed, so English looks normal: `hello world foo` types exactly that.
+- Space is only a space. It never converts. It keeps what is shown (the letters as typed, or the conversion as shown) and types a space after it.
+- Enter commits what is shown (the letters as typed, or the conversion).
+- The word being typed (since the last space) is what a conversion key converts.
+- While Shift is held, the composition shows the kana reading instead (configurable: `display_default = "raw"` / `"kana"`, `shift_preview = true`).
 
 | Key (default) | While composing |
 |---|---|
-| Space / Right Alt | convert; again: next candidate of the focused phrase |
-| Down / Up, Shift+Space | while converting: next / previous candidate of the focused phrase |
+| Ctrl+J | convert the word as Japanese. Again: next candidate |
+| Ctrl+K | convert the word as Chinese (pinyin, 简拼). Again: next candidate |
+| Ctrl+I | commit as full-width katakana (while converting: the focused phrase only) |
+| Space | type a space (whatever is shown stays as is) |
+| Enter | commit what is shown |
+| Shift+Enter | commit the raw keys |
+| Shift (hold) | show the kana reading (display only) |
+| Down, Tab / Up, Shift+Tab | while converting: next / previous candidate of the focused phrase |
 | Left / Right | while converting: focus the previous / next phrase |
 | Shift+Left / Shift+Right | while converting: shrink / extend the focused phrase |
 | 1-9 | while converting: pick from the candidate window (then the next phrase; on the last phrase, commit) |
 | PageUp / PageDown | while converting: previous / next candidate page |
-| Ctrl+I | commit as full-width katakana (while converting: the focused phrase only) |
-| Enter | commit (kana, or all phrases) |
-| Shift+Enter | commit the raw keys as English |
-| Shift+Space | not converting: commit the raw keys followed by a space (hold Shift to see them, then Space). While converting: previous candidate |
-| Shift (hold) | preview the raw keys (release to show kana or the selected candidate again). While converting, Shift+Space is still previous candidate. |
-| Backspace | delete the last keystroke; while converting: back to kana |
-| Escape | cancel; while converting: back to kana |
-| Ctrl+K | Chinese conversion (pinyin, 简拼). Again: next candidate |
+| Backspace | delete the last keystroke; while converting: back to the keys as typed |
+| Escape | cancel; while converting: back to the keys as typed |
 
-Conversion splits the text into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing while converting commits and starts a new composition.
+Conversion splits Japanese into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing a letter while converting commits the conversion and starts a new word. Alt keys are not bound by default and always reach the application.
 
-All bindings are configurable in `config.toml`.
+All bindings are configurable in `config.toml`. Space has no binding by default.
 
 ## Planned
 
