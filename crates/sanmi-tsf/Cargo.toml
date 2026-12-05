@@ -10,8 +10,10 @@ repository.workspace = true
 name = "sanmi"
 crate-type = ["cdylib"]
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 sanmi-engine = { path = "../sanmi-engine" }
+
+[target.'cfg(windows)'.dependencies]
 windows-core = "0.101"
 windows = { version = "0.101", features = [
     "Win32_Foundation",

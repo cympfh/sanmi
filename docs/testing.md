@@ -1,0 +1,112 @@
+# テスト
+
+sanmi のテストは二段ある。
+
+- **A: キー操作のテスト（CI）。** プルリクエストごとに Linux と Windows で走る。TSF の層のロジックを、偽物の文書（モック）を相手に動かす。
+- **B: 実機のスモークテスト。** インストールの直後に、テスト用の PC で走る。本物の Windows に本物のキー入力を送り、入った文字を読み取る。
+
+A は速く、どの OS でも走るが、TSF の API そのもの（`ITfRange` の扱い、アプリごとの癖）は試せない。B はそこを試すが、テスト用の PC と数秒のフォーカスが要る。2026-12-05 の PR #13 の不具合（打つたびに `a (あ / 啊)` が括弧ごと確定された）は、A でも B でも見つかる。
+
+## A: キー操作のテスト
+
+`crates/sanmi-tsf/src/flow.rs` に、TSF に依存しない部分を置いている。
+
+- `flow::key_edit`: キーを一つ受けて、エンジンを動かし、文書への編集 (`Edit`) を返す。`None` はアプリに渡すキーである。
+- `flow::apply_edit`: 編集を `Document` トレイトの操作（合成の開始・文字の置き換え・終了など）に分けて実行する。
+
+`service.rs` は `Document` を TSF の上に実装し (`TsfDocument`)、テストはモックの上に実装する。どちらも同じ `key_edit` と `apply_edit` を通る。
+
+テストは `crates/sanmi-tsf/src/flow_tests.rs` にある。`Ime` が TSF の役をする。`OnTestKeyDown`（`Engine::test_key`）、`OnKeyDown`（`flow::key_edit`）、編集セッション（`flow::apply_edit`）の順に呼ぶのは、`service.rs` と同じである。`App` がアプリの役をする。文字・キャレット・合成の範囲を持ち、IME が食べなかったキーを受け取る。Ctrl の組み合わせは「ショートカット」として記録する（メモ帳の Ctrl+O にあたる）。
+
+キーを一つ押すたびに、次のことを確かめる。
+
+- 合成に出ている文字が、エンジンの表示と同じであること。ヒント（第1候補）が文書に入ったら、ここで落ちる。
+- エンジンと文書で、合成中かどうかが一致していること。
+- `test_key` と `handle_key` の答えが一致していること。食い違うと、キーが空振りするか、アプリに漏れる。
+- 合成中に変換キー（Ctrl+J/K/E/I/O）がアプリに届かないこと。
+
+場面ごとのテストは、打ち続けても合成が一つのままであること、Enter で打った文字だけが確定すること、変換キーは変換するだけで確定しないこと、Shift+Enter、次の入力での確定、Space がただの空白であること、日本語と中国語の文節の移動と伸び縮み、Backspace、Esc、フォーカスが外れたとき、アプリが合成を終わらせたとき、を扱う。`App::strict_caret` を立てると、メモ帳のように「キャレットが合成の末尾にないと、アプリが合成を終わらせる」動きになる。
+
+辞書は小さなものをテストの中で作る。本物の辞書は要らない。
+
+```sh
+cargo test -p sanmi-tsf
+```
+
+PR #13 の動き（ヒントを合成の文字列に書き込む）を `flow.rs` に戻すと、22 のテストのうち 21 が落ちる。
+
+キーの扱いを変えるときは、ここに場面を足す。`Ime` の `typ`・`ctrl`・`key`・`shift_key`・`focus_lost` で打ち、`assert_doc(確定した文字, 合成中の文字)` で確かめる。
+
+## B: 実機のスモークテスト
+
+`tools/smoke/smoke.ps1` が、インストールした sanmi を実際に打って確かめる。CI の成果物では、`install.ps1` と同じフォルダに入る。
+
+1. 新しいプロセスでテスト用のウィンドウを開く。すでに開いていたアプリは古い DLL を持ったままなので、新しいプロセスでないと意味がない。
+   - `richedit`（初期値）: 子の PowerShell が、RichEdit（msftedit、TSF を有効にしたもの）のウィンドウを開く。メモ帳と同じ系統の編集部品である。
+   - `notepad`: Windows 11 のメモ帳。メモ帳が一つも動いていないときだけ使う。メモ帳が開いていると、`notepad.exe` は新しいプロセスを作らず、そのウィンドウにタブを足す。古い DLL で動き、利用者のタブの隣で打つことになる。
+   - `-Target auto`（初期値）は、メモ帳が動いていなければ `notepad`、動いていれば `richedit` を選ぶ。
+2. そのウィンドウ（そのプロセスだけ）で sanmi を有効にする。セッション全体の入力方式が変わったら、終わったあとに元へ戻す。
+3. `SendInput` で本物のキーを送り、文字を読み取る（RichEdit は `WM_GETTEXT`、メモ帳は Ctrl+S で一時ファイルに保存して読む）。
+4. ウィンドウを閉じ、一時ファイルを消し、結果を JSON で出す。
+
+打つのは次の場面である。キーの割り当てと日本語のかなテーブルは `%APPDATA%\sanmi\config.toml` から読む。打てない割り当て（Alt や記号）の場面は飛ばす。
+
+| 場面 | 打つもの | 期待 |
+|---|---|---|
+| 英語 | `hello world nihao` Enter | `hello world nihao` |
+| 合成中の表示 | `hgnlsksma`（打ちかけで読む） | `hgnlsksma` だけ（括弧などが付かない） |
+| 日本語 | `hgnlsksma` Ctrl+J Enter | かな・漢字だけ |
+| 中国語 | `nihao` Ctrl+K Enter | 漢字二文字 |
+| 半角カタカナ | `hgnlsksma` Ctrl+O Enter | `ｺﾝﾆﾁﾜ` |
+| カタカナから英語 | `hgnlsksma` Ctrl+I Ctrl+E Enter | 打ちかけで `コンニチワ`、確定は `hgnlsksma` |
+| Shift+Enter | `nihao` Shift+Enter | `nihao` |
+| Backspace と Esc | `abcd` BS BS `x` Enter、`zzz` Esc `ok` Enter | `abx` と `ok` |
+
+ローマ字のテーブルなら `hgnlsksma` の代わりに `konnnichiwa` を打つ。変換の結果は学習で変わるので、日本語と中国語は文字の種類だけを見る。テスト用のウィンドウは、合成中に Ctrl+J/K/E/I/O が届いたら記録する（食べ損ねの検出）。メモ帳では、ほかのウィンドウ（Ctrl+O の「開く」など）が出ていないかを見る。
+
+結果は三通りである。
+
+- `PASS`: 全部期待どおり。
+- `FAIL`: sanmi が違う文字を出したか、キーがアプリに漏れた。ビルドが壊れている。
+- `ERROR`: テストを走らせられなかった（フォアグラウンドを取れない、sanmi が読み込まれない、など）。ビルドの良し悪しはわからない。
+
+終了コードは PASS が 0、FAIL が 1、ERROR が 2 である。所要時間はおよそ 10 秒で、そのうち打っているのは数秒である。そのあいだキーボードのフォーカスを取るので、テスト用のウィンドウから外れたら、すぐに打つのをやめて ERROR にする（ほかのウィンドウに打ち込まない）。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1             # 結果は標準出力
+powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit -OutFile smoke.json
+```
+
+### インストールの流れに組み込む
+
+`scripts/run-install.ps1` と `scripts/launch-install.cmd` が、インストール・スモークテスト・巻き戻しをまとめて行う。どちらも CI の成果物に入る。成果物を展開したフォルダで `launch-install.cmd` を実行すると、見えるウィンドウで次の順に動く。
+
+1. 今入っているビルド（`%ProgramFiles%\sanmi`）を `previous\` に写す。
+2. `install.ps1` でインストールする（UAC が一回）。
+3. `smoke.ps1` を走らせる。
+4. FAIL なら、`previous\` を入れ直す（UAC がもう一回）。ERROR なら新しいビルドのままにする。
+
+書き出すファイルは次のとおりである。
+
+- `install.log`: 全部の出力。
+- `smoke.json`: スモークテストの結果。巻き戻したあとの結果は `smoke-rollback.json` に書く。
+- `install.result.json`: まとめ（`source`、`install_exit`、`smoke`、`rolled_back` など）。
+- `installed.txt`: いま入っているビルドの `SOURCE.txt`。次のインストールで `previous\SOURCE.txt` になる。
+- `install.exit`: 最後に書く。0 はインストール済み（スモークは PASS か、飛ばしたか、ERROR）、1 はインストールの失敗、3 はスモークが FAIL で前のビルドに戻した、4 はスモークが FAIL で戻せなかった（前のビルドがない、`-NoRollback`、巻き戻しの失敗）。
+
+スモークテストは次のどれかで止められる。
+
+- `launch-install.cmd -NoSmoke`
+- フォルダに `no-smoke` という名前のファイルを置く
+- 環境変数 `SANMI_NO_SMOKE=1`
+
+`-NoRollback` を付けると、FAIL でも新しいビルドのままにする。
+
+### 自動でインストールする人へ
+
+テスト用の PC（mouse5080）にビルドを入れるときは、次のようにする。
+
+1. 成果物の zip をステージングのフォルダ（`C:\Users\cympf\Downloads\Tools\sanmi\`）に置いて展開し、`SOURCE.txt` に出どころ（例: `main 1234abc run 123456`）を書く。
+2. ほかのインストールが走っていないことを確かめる（`install.ps1` を含むコマンドラインの `powershell.exe` がないこと）。
+3. `launch-install.cmd` を実行し、`install.exit` ができるまで待つ。UAC は人がクリックする。
+4. `install.result.json` を読む。`smoke` が `PASS` なら完了である。`FAIL` なら前のビルドに戻っているので、`smoke.json` の `cases`（`actual` に入った文字）と `leaked` を見て直す。`ERROR` なら `smoke_report.error` を見る。たいていはフォアグラウンドを取れなかったときで、ビルドのせいではない。そのときは `smoke.ps1` を単独でもう一度走らせる。

@@ -69,7 +69,7 @@ docs/                 design notes, registration research
 ## Build
 
 ```sh
-cargo test --workspace                       # engine tests, any OS
+cargo test --workspace                       # engine tests and TSF key-sequence tests (mock document), any OS
 cargo build -p sanmi-tsf --release           # on Windows (MSVC): target/release/sanmi.dll
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # cross build from Linux (mingw-w64)
 cargo build -p sanmi-settings --release      # on Windows: target/release/sanmi-settings.exe
@@ -78,6 +78,8 @@ cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.di
 ```
 
 CI builds the DLL and `sanmi-settings.exe` on `windows-latest` and uploads them, the scripts and the default files as the `sanmi-windows-x64` artifact.
+
+Tests: [docs/testing.md](docs/testing.md) (Japanese). `crates/sanmi-tsf/src/flow_tests.rs` replays key sequences through the TSF-side logic against a mock document on every PR; `tools/smoke/smoke.ps1` types into a fresh window on a real Windows machine right after install.
 
 ## Install (Windows, x64)
 
@@ -94,6 +96,8 @@ Registering a TSF text service needs administrator rights once; there is no full
 3. Press Win+Space and pick sanmi (listed under Japanese). Restart apps that were already open.
 
 Uninstall with `.\uninstall.ps1` (add `-Purge` / `-p` to delete `%APPDATA%\sanmi`).
+
+On a test machine, `launch-install.cmd` (in the artifact) installs, runs the smoke test (types into a test window for a few seconds) and, if it fails, reinstalls the previous build. Skip the smoke test with `launch-install.cmd -NoSmoke`. See [docs/testing.md](docs/testing.md).
 
 ## Settings
 

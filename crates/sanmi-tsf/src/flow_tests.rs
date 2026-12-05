@@ -1,0 +1,742 @@
+//! Key-sequence tests of the text service logic ([`crate::flow`]) against a
+//! mock document, on any OS.
+//!
+//! [`Ime`] plays the TSF side the way `service.rs` does: `OnTestKeyDown`
+//! (`Engine::test_key`), then `OnKeyDown` (`flow::key_edit`), then an edit
+//! session (`flow::apply_edit`). [`App`] plays the application: it owns the
+//! text, the caret and the composition range, and receives every key the
+//! IME does not eat (Ctrl chords become "shortcuts", like Notepad's Ctrl+O).
+//!
+//! Every key press also checks invariants: the composition shows exactly
+//! what the engine says (never a hint), the engine and the document agree
+//! on whether a composition is open, and `test_key` agrees with
+//! `handle_key`.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use sanmi_engine::dict::{Builder, FLAG_ATTACH};
+use sanmi_engine::zh::ZhBuilder;
+use sanmi_engine::{
+    Config, Dictionary, Engine, Key, KeyEvent, Modifiers, Response, SegmentView, ZhDictionary,
+};
+
+use crate::flow::{self, Document, Style};
+
+// ---------------------------------------------------------------------------
+// Mock application
+// ---------------------------------------------------------------------------
+
+/// What an application such as Notepad holds: text, caret, composition.
+#[derive(Default)]
+struct App {
+    text: Vec<char>,
+    caret: usize,
+    /// `[start, end)` of the composition owned by the IME.
+    comp: Option<(usize, usize)>,
+    style: Option<Style>,
+    segments: Option<Vec<SegmentView>>,
+    hints_shown: bool,
+    candidates_shown: bool,
+    /// Ctrl/Alt chords the application received.
+    shortcuts: Vec<String>,
+    /// Compositions started (one per word typed, not one per letter).
+    compositions_started: usize,
+    /// Like Notepad: the application ends the composition itself when an
+    /// edit leaves the caret anywhere but at the end of the composition.
+    strict_caret: bool,
+}
+
+impl App {
+    fn committed(&self) -> String {
+        match self.comp {
+            Some((s, e)) => self.text[..s].iter().chain(&self.text[e..]).collect(),
+            None => self.text.iter().collect(),
+        }
+    }
+
+    fn composition(&self) -> Option<String> {
+        self.comp.map(|(s, e)| self.text[s..e].iter().collect())
+    }
+
+    /// A key the IME did not eat.
+    fn receive(&mut self, ev: &KeyEvent) {
+        if ev.mods.has_command() {
+            self.shortcuts.push(format!("{:?}", ev.key));
+            return;
+        }
+        let insert = match ev.key {
+            Key::Char(c) => Some(c),
+            Key::Space => Some(' '),
+            Key::Enter => Some('\n'),
+            Key::Tab => Some('\t'),
+            Key::Backspace => {
+                if self.caret > 0 {
+                    self.caret -= 1;
+                    self.text.remove(self.caret);
+                    self.shift_comp(self.caret, -1);
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(c) = insert {
+            self.text.insert(self.caret, c);
+            self.shift_comp(self.caret, 1);
+            self.caret += 1;
+        }
+    }
+
+    /// Keeps the composition range in place after an application edit at
+    /// `at` (only edits before it move it).
+    fn shift_comp(&mut self, at: usize, delta: isize) {
+        if let Some((s, e)) = self.comp.as_mut() {
+            if at < *s {
+                *s = s.saturating_add_signed(delta);
+                *e = e.saturating_add_signed(delta);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The TSF side
+// ---------------------------------------------------------------------------
+
+struct Ime {
+    engine: Engine,
+    app: App,
+    /// Broken invariants, as readable messages.
+    problems: Vec<String>,
+    /// Shift held for the next key (the Shift preview).
+    shift: bool,
+}
+
+/// [`Document`] over the mock application, as `TsfDocument` is over TSF.
+struct View<'a> {
+    app: &'a mut App,
+    engine: &'a mut Engine,
+}
+
+impl Document for View<'_> {
+    type Error = String;
+
+    fn has_composition(&self) -> bool {
+        self.app.comp.is_some()
+    }
+
+    fn start_composition(&mut self) -> Result<(), String> {
+        if self.app.comp.is_some() {
+            return Err("StartComposition while a composition is open".into());
+        }
+        self.app.comp = Some((self.app.caret, self.app.caret));
+        self.app.compositions_started += 1;
+        Ok(())
+    }
+
+    fn set_composition_text(&mut self, text: &str, style: Style) -> Result<(), String> {
+        let (s, e) = self.app.comp.ok_or("SetText without a composition")?;
+        let new: Vec<char> = text.chars().collect();
+        let n = new.len();
+        self.app.text.splice(s..e, new);
+        self.app.comp = Some((s, s + n));
+        self.app.caret = s + n;
+        self.app.style = Some(style);
+        Ok(())
+    }
+
+    fn mark_segments(&mut self, segments: &[SegmentView]) -> Result<(), String> {
+        let shown = self
+            .app
+            .composition()
+            .ok_or("segments without a composition")?;
+        let joined: String = segments.iter().map(|s| s.text.as_str()).collect();
+        if shown != joined {
+            return Err(format!("segments {joined:?} do not match {shown:?}"));
+        }
+        if segments.iter().filter(|s| s.focused).count() != 1 {
+            return Err(format!("not exactly one focused phrase: {segments:?}"));
+        }
+        self.app.segments = Some(segments.to_vec());
+        self.app.candidates_shown = true;
+        Ok(())
+    }
+
+    fn clear_composition(&mut self) -> Result<(), String> {
+        self.set_composition_text("", Style::Input)
+    }
+
+    fn end_composition(&mut self) -> Result<(), String> {
+        self.app
+            .comp
+            .take()
+            .ok_or("EndComposition without a composition")?;
+        self.app.style = None;
+        self.app.segments = None;
+        Ok(())
+    }
+
+    fn final_text(&self) -> Option<String> {
+        Some(self.engine.display())
+    }
+
+    fn reset_engine(&mut self) {
+        self.engine.reset();
+    }
+
+    fn show_hints(&mut self) {
+        self.app.hints_shown = !self.engine.hints(false).is_empty();
+    }
+
+    fn hide_hints(&mut self) {
+        self.app.hints_shown = false;
+    }
+
+    fn hide_candidates(&mut self) {
+        self.app.candidates_shown = false;
+        self.app.segments = None;
+    }
+}
+
+impl Ime {
+    fn new(engine: Engine) -> Self {
+        Ime {
+            engine,
+            app: App::default(),
+            problems: Vec::new(),
+            shift: false,
+        }
+    }
+
+    fn view(&mut self) -> View<'_> {
+        View {
+            app: &mut self.app,
+            engine: &mut self.engine,
+        }
+    }
+
+    /// One key press, as TSF delivers it.
+    fn press(&mut self, ev: KeyEvent) -> &mut Self {
+        let composing = self.engine.is_composing();
+        // OnTestKeyDown must agree with OnKeyDown, or a key is eaten without
+        // effect (or leaks to the application).
+        let tested = self.engine.test_key(&ev);
+        let probe = self.engine.clone().handle_key(&ev);
+        if tested != (probe != Response::NotHandled) {
+            self.problems.push(format!(
+                "{ev:?}: OnTestKeyDown says {tested}, OnKeyDown would answer {probe:?}"
+            ));
+        }
+        if !tested {
+            if composing && ev.mods.ctrl && is_conversion_chord(&ev) {
+                self.problems
+                    .push(format!("{ev:?} reached the application while composing"));
+            }
+            self.app.receive(&ev);
+            return self.after(ev);
+        }
+        // OnKeyDown
+        let Some(edit) = flow::key_edit(&mut self.engine, &ev, self.shift) else {
+            self.app.receive(&ev);
+            return self.after(ev);
+        };
+        // The edit session.
+        if let Err(e) = flow::apply_edit(&mut self.view(), edit) {
+            self.problems.push(format!("{ev:?}: edit failed: {e}"));
+            // service.rs: abandon_composition
+            self.engine.reset();
+            self.app.comp = None;
+        }
+        self.after(ev)
+    }
+
+    fn after(&mut self, ev: KeyEvent) -> &mut Self {
+        if self.app.strict_caret {
+            if let Some((_, e)) = self.app.comp {
+                if self.app.caret != e {
+                    self.app_terminates();
+                }
+            }
+        }
+        self.check(ev);
+        self
+    }
+
+    fn check(&mut self, ev: KeyEvent) {
+        if self.engine.is_composing() != self.app.comp.is_some() {
+            self.problems.push(format!(
+                "after {ev:?}: engine composing = {}, document composition = {:?}",
+                self.engine.is_composing(),
+                self.app.composition()
+            ));
+        }
+        if let Some(shown) = self.app.composition() {
+            let expected = match self.engine.segment_view() {
+                Some(s) => s.iter().map(|s| s.text.as_str()).collect(),
+                None => self.engine.preview_text(self.shift),
+            };
+            if shown != expected {
+                self.problems.push(format!(
+                    "after {ev:?}: composition shows {shown:?}, engine says {expected:?}"
+                ));
+            }
+        }
+    }
+
+    fn typ(&mut self, s: &str) -> &mut Self {
+        for c in s.chars() {
+            let ev = match c {
+                ' ' => KeyEvent::plain(Key::Space),
+                c if c.is_ascii_uppercase() => KeyEvent::new(Key::Char(c), Modifiers::shift()),
+                c => KeyEvent::ch(c),
+            };
+            self.press(ev);
+        }
+        self
+    }
+
+    fn key(&mut self, key: Key) -> &mut Self {
+        self.press(KeyEvent::plain(key))
+    }
+
+    /// Ctrl+letter as keyconv delivers it (the lowercase letter + Ctrl).
+    fn ctrl(&mut self, c: char) -> &mut Self {
+        self.press(ctrl(c))
+    }
+
+    fn shift_key(&mut self, key: Key) -> &mut Self {
+        self.press(KeyEvent::new(key, Modifiers::shift()))
+    }
+
+    /// Focus moves away: `OnSetFocus` -> `finish_composition`.
+    fn focus_lost(&mut self) -> &mut Self {
+        let mut view = self.view();
+        view.hide_candidates();
+        view.hide_hints();
+        if self.app.comp.is_none() {
+            self.engine.reset();
+        } else if let Err(e) = flow::apply_edit(&mut self.view(), flow::Edit::Terminate) {
+            self.problems.push(format!("focus lost: {e}"));
+            self.engine.reset();
+            self.app.comp = None;
+        }
+        self.check(KeyEvent::plain(Key::F(24)));
+        self
+    }
+
+    /// The application ends the composition: `OnCompositionTerminated`.
+    fn app_terminates(&mut self) {
+        self.app.comp = None;
+        self.app.style = None;
+        self.app.segments = None;
+        self.app.hints_shown = false;
+        self.app.candidates_shown = false;
+        self.engine.reset();
+    }
+
+    #[track_caller]
+    fn assert_ok(&self) {
+        assert!(self.problems.is_empty(), "{:#?}", self.problems);
+    }
+
+    #[track_caller]
+    fn assert_doc(&self, committed: &str, composition: Option<&str>) {
+        self.assert_ok();
+        assert_eq!(self.app.committed(), committed, "committed text");
+        assert_eq!(
+            self.app.composition().as_deref(),
+            composition,
+            "composition"
+        );
+    }
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    let mods = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+    KeyEvent::new(Key::Char(c), mods)
+}
+
+fn is_conversion_chord(ev: &KeyEvent) -> bool {
+    matches!(ev.key, Key::Char('j' | 'k' | 'e' | 'i' | 'o'))
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+/// A tiny Japanese dictionary (same shape as the engine's test fixture).
+/// POS ids: 0 BOS/EOS, 1 noun, 2 particle, 3 verb, 4 unknown.
+fn ja_dict() -> Arc<Dictionary> {
+    let n = 5;
+    let mut m = vec![1000i16; n * n];
+    let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+    set(0, 1, 0);
+    set(0, 3, 100);
+    set(1, 2, 0);
+    set(2, 1, 50);
+    set(2, 3, 0);
+    set(1, 0, 0);
+    set(3, 0, 0);
+    set(1, 3, 500);
+    let mut b = Builder::new(n, m, 4);
+    b.set_flags(2, FLAG_ATTACH);
+    b.add("かんじ", 1, 1, 1000, "漢字");
+    b.add("かんじ", 1, 1, 1500, "感じ");
+    b.add("に", 2, 2, 100, "に");
+    b.add("へんかん", 1, 1, 1000, "変換");
+    b.add("する", 3, 3, 500, "する");
+    b.add("こんにちわ", 1, 1, 1000, "今日わ");
+    Arc::new(Dictionary::from_bytes(b.build().unwrap()).unwrap())
+}
+
+fn zh_dict() -> Arc<ZhDictionary> {
+    let mut b = ZhBuilder::new();
+    for (r, c, s) in [
+        ("ni hao", 1100, "你好"),
+        ("ni", 700, "你"),
+        ("hao", 700, "好"),
+        ("wo", 500, "我"),
+        ("ai", 900, "爱"),
+        ("bei jing", 800, "北京"),
+        ("bei", 800, "被"),
+        ("jing", 900, "经"),
+        ("a", 300, "啊"),
+    ] {
+        let syl: Vec<&str> = r.split(' ').collect();
+        b.add(&syl, c, s);
+    }
+    Arc::new(ZhDictionary::from_bytes(b.build().unwrap()).unwrap())
+}
+
+/// Settings from `toml` over the defaults (`raw` display, `ja+zh` hints,
+/// gogyo), with both dictionaries.
+fn ime_with(toml: &str) -> Ime {
+    let mut e = Engine::new(Config::from_toml_str(toml, Path::new(".")).unwrap());
+    e.set_dictionary(Some(ja_dict()));
+    e.set_chinese_dictionary(Some(zh_dict()));
+    Ime::new(e)
+}
+
+fn ime() -> Ime {
+    ime_with("")
+}
+
+/// こんにちわ in gogyo.
+const KONNICHIWA: &str = "hgnlsksma";
+/// かんじにへんかんする in gogyo.
+const KANJI_NI_HENKAN_SURU: &str = "hanusls;fnhanjdbd";
+
+// ---------------------------------------------------------------------------
+// Scenarios
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fixtures_read_as_expected() {
+    let mut i = ime();
+    i.typ(KONNICHIWA);
+    assert_eq!(i.engine.kana_text(), "こんにちわ");
+    let mut i = ime();
+    i.typ(KANJI_NI_HENKAN_SURU);
+    assert_eq!(i.engine.kana_text(), "かんじにへんかんする");
+}
+
+#[test]
+fn raw_typing_is_one_composition() {
+    let mut i = ime();
+    i.typ("hello");
+    i.assert_doc("", Some("hello"));
+    assert_eq!(
+        i.app.compositions_started, 1,
+        "one composition, not one per letter"
+    );
+    assert_eq!(i.app.style, Some(Style::Input));
+    i.key(Key::Enter);
+    i.assert_doc("hello", None);
+}
+
+/// The PR #13 (a1bcc22) bug: the first candidates were written into the
+/// composition as `a (あ / 啊)`, and Notepad committed them with every
+/// keystroke. Hints are display-only (floating windows); the document must
+/// only ever hold the typed keys.
+#[test]
+fn hints_never_reach_the_document() {
+    for hint in ["ja+zh", "ja", "zh", "kana"] {
+        let mut i = ime_with(&format!("[display]\nhint = \"{hint}\"\n"));
+        i.app.strict_caret = true;
+        for (n, c) in "ahao".chars().enumerate() {
+            i.typ(&c.to_string());
+            let typed: String = "ahao".chars().take(n + 1).collect();
+            i.assert_doc("", Some(&typed));
+        }
+        assert!(i.app.hints_shown, "{hint}: hints are shown (floating)");
+        assert_eq!(i.app.compositions_started, 1, "{hint}");
+        i.key(Key::Enter);
+        i.assert_doc("ahao", None);
+        assert!(!i.app.hints_shown, "{hint}: hints hidden after commit");
+        let text: String = i.app.text.iter().collect();
+        assert!(!text.contains('('), "{hint}: {text:?}");
+    }
+}
+
+#[test]
+fn space_is_a_literal_space() {
+    let mut i = ime();
+    i.typ("hello world nihao");
+    i.assert_doc("hello world ", Some("nihao"));
+    i.key(Key::Enter);
+    i.assert_doc("hello world nihao", None);
+    // Space with nothing composed: the application types it.
+    i.key(Key::Space);
+    i.assert_doc("hello world nihao ", None);
+}
+
+#[test]
+fn enter_commits_only_the_typed_keys() {
+    let mut i = ime();
+    i.typ("nihao");
+    assert!(i.app.hints_shown);
+    i.key(Key::Enter);
+    i.assert_doc("nihao", None);
+    // Enter with nothing composed is the application's (a new line).
+    i.key(Key::Enter);
+    i.assert_doc("nihao\n", None);
+}
+
+#[test]
+fn ctrl_j_converts_without_committing() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('j');
+    i.assert_doc("", Some("今日わ"));
+    assert_eq!(i.app.style, Some(Style::Segment));
+    assert!(i.app.candidates_shown);
+    assert!(!i.app.hints_shown);
+    i.key(Key::Enter);
+    i.assert_doc("今日わ", None);
+    assert!(!i.app.candidates_shown);
+}
+
+#[test]
+fn ctrl_k_converts_without_committing() {
+    let mut i = ime();
+    i.typ("nihao").ctrl('k');
+    i.assert_doc("", Some("你好"));
+    i.key(Key::Enter);
+    i.assert_doc("你好", None);
+}
+
+#[test]
+fn katakana_chords_convert_without_committing() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('i');
+    i.assert_doc("", Some("コンニチワ"));
+    i.key(Key::Enter);
+    i.assert_doc("コンニチワ", None);
+
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('o');
+    i.assert_doc("", Some("ｺﾝﾆﾁﾜ"));
+    i.key(Key::Enter);
+    i.assert_doc("ｺﾝﾆﾁﾜ", None);
+}
+
+#[test]
+fn ctrl_e_goes_back_to_the_keys() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('j').ctrl('e');
+    i.assert_doc("", Some(KONNICHIWA));
+    i.key(Key::Enter);
+    i.assert_doc(KONNICHIWA, None);
+}
+
+#[test]
+fn conversion_chords_are_eaten_while_composing() {
+    for c in ['j', 'k', 'e', 'i', 'o'] {
+        let mut i = ime();
+        i.typ("nihao").ctrl(c);
+        i.assert_ok();
+        assert!(
+            i.app.shortcuts.is_empty(),
+            "Ctrl+{c}: {:?}",
+            i.app.shortcuts
+        );
+        assert!(i.app.comp.is_some(), "Ctrl+{c} must not commit");
+        assert_eq!(i.app.committed(), "", "Ctrl+{c} must not commit");
+    }
+}
+
+#[test]
+fn chords_go_to_the_application_when_not_composing() {
+    let mut i = ime();
+    i.ctrl('o').ctrl('s').ctrl('j');
+    i.assert_doc("", None);
+    assert_eq!(i.app.shortcuts, ["Char('o')", "Char('s')", "Char('j')"]);
+    // Chords that are not sanmi's go to the application while composing too.
+    let mut i = ime();
+    i.typ("abc").ctrl('s');
+    i.assert_ok();
+    assert_eq!(i.app.shortcuts, ["Char('s')"]);
+}
+
+#[test]
+fn shift_enter_commits_the_keys() {
+    let mut i = ime();
+    i.typ("nihao").ctrl('k');
+    i.shift_key(Key::Enter);
+    i.assert_doc("nihao", None);
+}
+
+#[test]
+fn typing_after_a_conversion_commits_it() {
+    let mut i = ime();
+    i.typ("nihao").ctrl('k').typ("a");
+    i.assert_doc("你好", Some("a"));
+    assert_eq!(i.app.compositions_started, 2);
+    i.key(Key::Enter);
+    i.assert_doc("你好a", None);
+}
+
+#[test]
+fn japanese_segments_move_and_resize() {
+    let mut i = ime();
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j');
+    i.assert_doc("", Some("漢字に変換する"));
+    let segs = i.app.segments.clone().unwrap();
+    assert!(segs.len() >= 2, "{segs:?}");
+    assert!(segs[0].focused);
+    i.key(Key::Right);
+    i.assert_ok();
+    let segs = i.app.segments.clone().unwrap();
+    assert!(!segs[0].focused && segs[1].focused, "{segs:?}");
+    i.key(Key::Left);
+    i.shift_key(Key::Right);
+    i.assert_ok();
+    assert_ne!(i.app.segments.clone().unwrap()[0].text, "漢字");
+    i.shift_key(Key::Left);
+    i.assert_ok();
+    assert_eq!(
+        i.app.committed(),
+        "",
+        "moving between phrases commits nothing"
+    );
+    i.key(Key::Down);
+    i.assert_ok();
+    assert_eq!(i.app.committed(), "");
+    i.key(Key::Enter);
+    i.assert_ok();
+    assert!(i.app.comp.is_none());
+    assert!(
+        i.app.committed().ends_with("に変換する"),
+        "{}",
+        i.app.committed()
+    );
+}
+
+#[test]
+fn chinese_segments_move_and_resize() {
+    let mut i = ime();
+    i.typ("woaibeijing").ctrl('k');
+    i.assert_doc("", Some("我爱北京"));
+    let segs = i.app.segments.clone().unwrap();
+    assert!(segs.len() >= 2, "{segs:?}");
+    i.key(Key::Right).key(Key::Right);
+    i.assert_ok();
+    let segs = i.app.segments.clone().unwrap();
+    assert!(!segs[0].focused, "{segs:?}");
+    i.shift_key(Key::Left);
+    i.assert_ok();
+    i.shift_key(Key::Right);
+    i.assert_ok();
+    assert_eq!(i.app.committed(), "");
+    i.key(Key::Enter);
+    i.assert_doc("我爱北京", None);
+}
+
+#[test]
+fn backspace_edits_then_cancels_then_goes_to_the_app() {
+    let mut i = ime();
+    i.typ("x").key(Key::Enter);
+    i.typ("abc").key(Key::Backspace);
+    i.assert_doc("x", Some("ab"));
+    i.key(Key::Backspace).key(Key::Backspace);
+    i.assert_doc("x", None);
+    // Nothing composed: the application deletes the previous character.
+    i.key(Key::Backspace);
+    i.assert_doc("", None);
+}
+
+#[test]
+fn backspace_in_a_conversion_goes_back_to_the_keys() {
+    let mut i = ime();
+    i.typ("nihao").ctrl('k').key(Key::Backspace);
+    i.assert_doc("", Some("nihao"));
+}
+
+#[test]
+fn escape_discards_the_composition() {
+    let mut i = ime();
+    i.typ("zzz").key(Key::Escape);
+    i.assert_doc("", None);
+    i.typ("ok").key(Key::Enter);
+    i.assert_doc("ok", None);
+}
+
+#[test]
+fn focus_loss_keeps_what_is_shown() {
+    let mut i = ime();
+    i.typ("abc").focus_lost();
+    i.assert_doc("abc", None);
+    assert!(!i.engine.is_composing());
+
+    let mut i = ime();
+    i.typ("nihao").ctrl('k').focus_lost();
+    i.assert_doc("你好", None);
+    assert!(!i.app.candidates_shown);
+
+    // Nothing composed: nothing happens.
+    let mut i = ime();
+    i.focus_lost();
+    i.assert_doc("", None);
+}
+
+#[test]
+fn application_ending_the_composition() {
+    let mut i = ime();
+    i.typ("abc");
+    i.app_terminates();
+    i.typ("de").key(Key::Enter);
+    i.assert_doc("abcde", None);
+    assert_eq!(i.app.compositions_started, 2);
+}
+
+#[test]
+fn shift_preview_is_display_only() {
+    let mut i = ime();
+    i.typ(KONNICHIWA);
+    // Shift held: the kana reading is shown; nothing changes underneath.
+    i.shift = true;
+    let shown = flow::preview_edit(Some(&i.engine), true);
+    flow::apply_edit(&mut i.view(), shown).unwrap();
+    i.check(KeyEvent::plain(Key::F(24)));
+    i.assert_doc("", Some("こんにちわ"));
+    // Focus lost with Shift held: the typed keys stay, not the preview.
+    i.focus_lost();
+    i.shift = false;
+    i.assert_doc(KONNICHIWA, None);
+}
+
+#[test]
+fn a_whole_line_in_a_strict_application() {
+    let mut i = ime();
+    i.app.strict_caret = true;
+    i.typ("hello ")
+        .typ(KONNICHIWA)
+        .ctrl('j')
+        .typ(" ")
+        .typ("nihao")
+        .ctrl('k');
+    i.key(Key::Enter);
+    i.assert_doc("hello 今日わ 你好", None);
+}

@@ -1,8 +1,9 @@
 //! sanmi: a Windows TSF text input processor (IME).
 //!
-//! This crate is a thin Windows-only shell around `sanmi-engine`. On other
-//! platforms it compiles to an empty library so that `cargo test` works on
-//! Linux.
+//! This crate is a thin Windows shell around `sanmi-engine`. On other
+//! platforms only the platform-neutral key/edit logic ([`flow`]) is built,
+//! so that `cargo test` exercises it on Linux against a mock document
+//! (`flow_tests.rs`).
 
 #[cfg(windows)]
 mod candwin;
@@ -14,6 +15,9 @@ mod dll;
 mod edit;
 #[cfg(windows)]
 mod factory;
+pub mod flow;
+#[cfg(test)]
+mod flow_tests;
 #[cfg(windows)]
 mod globals;
 #[cfg(windows)]
