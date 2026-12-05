@@ -89,11 +89,6 @@ pub fn is_shift_key(wparam: WPARAM) -> bool {
     )
 }
 
-/// Left, right or generic Alt virtual key.
-pub fn is_alt_key(wparam: WPARAM) -> bool {
-    matches!(VIRTUAL_KEY(wparam.0 as u16), VK_MENU | VK_LMENU | VK_RMENU)
-}
-
 /// Key identity used in the "eaten key-down" set. Left, right and generic
 /// Shift are the same key, so a key-up of VK_SHIFT still matches a key-down
 /// of VK_LSHIFT or VK_RSHIFT (and the other way around).

@@ -56,7 +56,7 @@ base = "qwerty"
 [keys]
 convert_auto     = ["Space"]        # convert (all languages mixed; Japanese only for now). Again: next candidate
 convert_japanese = ["RAlt"]         # convert as Japanese. Again: next candidate
-convert_chinese  = ["LAlt", "Ctrl+Space"]  # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
+convert_chinese  = ["Ctrl+K"]      # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
 commit           = ["Enter"]        # commit the current text / selected candidate
 commit_english   = ["Shift+Enter"]  # commit the raw keys as English
 backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to kana
