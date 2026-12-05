@@ -624,18 +624,16 @@ impl App {
             "Shift を押している間だけ反対の表示にする (アルファベットならかなを見せる)",
         );
         ui.add_space(8.0);
-        ui.label(RichText::new("未確定のあいだ、後ろに括弧で見せる").strong());
-        ui.label("確定はしません. キャレットは本文の末尾（括弧の前）に置きます.");
+        ui.label(RichText::new("未確定のあいだ、小さな窓で第1候補を見せる").strong());
+        ui.label("上に中国語 (Ctrl+K), 下に日本語 (Ctrl+J). 表示だけで, 確定はしません.");
         ui.radio_value(
             &mut self.model.hint,
             HintMode::JaZh,
-            "日本語と中国語の第1候補  (にはお / 你好)",
+            "上に中国語, 下に日本語",
         );
-        ui.radio_value(
-            &mut self.model.hint,
-            HintMode::Kana,
-            "かな読みだけ  (こんにちわ)",
-        );
+        ui.radio_value(&mut self.model.hint, HintMode::Ja, "日本語だけ (下)");
+        ui.radio_value(&mut self.model.hint, HintMode::Zh, "中国語だけ (上)");
+        ui.radio_value(&mut self.model.hint, HintMode::Kana, "かな読み (下)");
         ui.radio_value(&mut self.model.hint, HintMode::Off, "見せない");
         ui.add_space(10.0);
         ui.label(RichText::new("候補ウィンドウ").strong());

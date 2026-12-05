@@ -4,13 +4,11 @@ use windows::core::{implement, Result, BOOL, BSTR, GUID};
 use windows::Win32::Foundation::{E_INVALIDARG, S_FALSE};
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeInfo_Impl, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_OTHER,
-    TF_ATTR_TARGET_CONVERTED, TF_CT_NONE, TF_DA_COLOR, TF_DISPLAYATTRIBUTE, TF_LS_DOT, TF_LS_SOLID,
+    ITfDisplayAttributeInfo_Impl, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED,
+    TF_CT_NONE, TF_DA_COLOR, TF_DISPLAYATTRIBUTE, TF_LS_SOLID,
 };
 
-use crate::globals::{
-    DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_HINT, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT,
-};
+use crate::globals::{DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT};
 use crate::sta::StaCell;
 
 /// Attribute for `guid`: thin underline while typing, bold underline for the
@@ -29,19 +27,12 @@ pub fn attribute(guid: &GUID) -> Option<TF_DISPLAYATTRIBUTE> {
             bAttr: TF_ATTR_CONVERTED,
             ..input_attribute()
         })
-    } else if *guid == GUID_ATTR_HINT {
-        Some(hint_attribute())
     } else {
         None
     }
 }
 
-pub const ATTRIBUTES: [GUID; 4] = [
-    GUID_ATTR_INPUT,
-    GUID_ATTR_CONVERTED,
-    GUID_ATTR_SEGMENT,
-    GUID_ATTR_HINT,
-];
+pub const ATTRIBUTES: [GUID; 3] = [GUID_ATTR_INPUT, GUID_ATTR_CONVERTED, GUID_ATTR_SEGMENT];
 
 pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
     let none = TF_DA_COLOR {
@@ -55,16 +46,6 @@ pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
         fBoldLine: BOOL::from(false),
         crLine: none,
         bAttr: TF_ATTR_INPUT,
-    }
-}
-
-/// Dotted underline, no color override (so it stays readable on a dark
-/// background). The preview is not part of the committed text.
-pub fn hint_attribute() -> TF_DISPLAYATTRIBUTE {
-    TF_DISPLAYATTRIBUTE {
-        lsStyle: TF_LS_DOT,
-        bAttr: TF_ATTR_OTHER,
-        ..input_attribute()
     }
 }
 
@@ -93,8 +74,6 @@ impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
             "sanmi focused phrase"
         } else if self.guid == GUID_ATTR_SEGMENT {
             "sanmi phrase"
-        } else if self.guid == GUID_ATTR_HINT {
-            "sanmi hint"
         } else {
             "sanmi input"
         }))

@@ -12,10 +12,10 @@ sanmi is **x64 (64-bit) only**.
 
 ## How typing works
 
-- Letters show as typed, so English looks normal: `hello world foo` types exactly that. While uncommitted, a parenthetical preview shows the first Japanese and Chinese candidates (`nihao (にはお / 你好)`). That preview is display only: Enter and typing the next text never commit it. Set `[display] hint` to `"kana"` or `"off"` to change it.
+- Letters show as typed, so English looks normal: `hello world foo` types exactly that. While uncommitted, small floating windows show the first candidates: Chinese (Ctrl+K) above the text, Japanese (Ctrl+J) below, like vim's k/j. They are display only and never committed. `[display] hint` = `"ja+zh"` / `"ja"` / `"zh"` / `"kana"` / `"off"`.
 - `'` is an explicit syllable boundary (configurable as `syllable_separator`). Japanese `b'in` is ぼ + いん, not びん; Chinese `xi'an` is 西安, not 先. The apostrophe itself never appears in kana or in a conversion result.
 - Space is only a space. It never converts. It keeps the letters as typed (or the conversion) and types a space after them.
-- Enter commits the letters as typed (or the conversion), not the parenthetical preview.
+- Enter commits the letters as typed (or the conversion).
 - The word being typed (since the last space) is what a conversion key converts.
 - While Shift is held, the composition shows the kana reading instead (configurable: `display_default = "raw"` / `"kana"`, `shift_preview = true`).
 

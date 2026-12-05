@@ -10,21 +10,12 @@
 # is explicit: Ctrl+J (Japanese), Ctrl+K (Chinese), Ctrl+I (katakana).
 #
 # What the composition shows while typing: "raw" (the keys as typed) or
-# "kana" (the Japanese kana reading). Enter/Space commit the typed keys
-# (or the conversion). The parenthetical hint is display only and is
-# never committed.
+# "kana" (the Japanese kana reading). Enter/Space commit what is shown.
 display_default = "raw"
 # While Shift is held, show the other view (with "raw": the kana reading).
 # Display only.
 shift_preview = true
 
-# Preview in parentheses after the typed keys, so you can check the
-# reading without converting. Hidden when a side has no candidate or
-# equals the typed keys, and while Shift already shows kana.
-#   "ja+zh"  first Ctrl+J candidate / first Ctrl+K candidate
-#            e.g. nihao (にはお / 你好)
-#   "kana"   the Japanese kana reading, e.g. hgnlsksma (こんにちわ)
-#   "off"    no preview
 # Explicit syllable boundary, like Chinese `xi'an` (西安, not 先) or
 # Japanese `b'in` (ぼ + いん, not びん). The character itself never
 # appears in kana or in a conversion result; the raw letter display
@@ -32,6 +23,15 @@ shift_preview = true
 # (romaji `n'`, gogyo `x'` for っ) still fires first. Empty = off.
 syllable_separator = "'"
 
+# Small floating windows next to the text being typed, to check the
+# reading without converting (display only; never committed). Like vim's
+# k/j: the Chinese first candidate (Ctrl+K) above, the Japanese first
+# candidate (Ctrl+J) below. Hidden while converting.
+#   "ja+zh"  both (default)
+#   "ja"     Japanese only (below)
+#   "zh"     Chinese only (above)
+#   "kana"   the kana reading below
+#   "off"    none
 [display]
 hint = "ja+zh"
 

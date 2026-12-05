@@ -16,8 +16,7 @@ pub use config::{Action, Bindings, Config, ConfigError, DisplayMode, HintMode};
 pub use convert::Candidate;
 pub use dict::Dictionary;
 pub use engine::{
-    CandidatePage, Composition, CompositionDisplay, Conversion, Engine, Response, Segment,
-    SegmentView, Views,
+    CandidatePage, Composition, Conversion, Engine, Hints, Response, Segment, SegmentView, Views,
 };
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};

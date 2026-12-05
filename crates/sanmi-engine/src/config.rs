@@ -88,17 +88,23 @@ impl DisplayMode {
     }
 }
 
-/// What appears in parentheses after the typed keys (display only).
+/// Floating hints next to the composition (display only).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub enum HintMode {
-    /// First Japanese candidate, then first Chinese candidate.
+    /// Chinese first candidate above, Japanese first candidate below.
     #[default]
     #[serde(rename = "ja+zh")]
     JaZh,
+    /// Japanese first candidate below only.
+    #[serde(rename = "ja")]
+    Ja,
+    /// Chinese first candidate above only.
+    #[serde(rename = "zh")]
+    Zh,
     /// The Japanese kana reading.
     #[serde(rename = "kana")]
     Kana,
-    /// No parenthetical preview.
+    /// No hints.
     #[serde(rename = "off")]
     Off,
 }
@@ -107,6 +113,8 @@ impl HintMode {
     pub fn as_toml(self) -> &'static str {
         match self {
             HintMode::JaZh => "ja+zh",
+            HintMode::Ja => "ja",
+            HintMode::Zh => "zh",
             HintMode::Kana => "kana",
             HintMode::Off => "off",
         }
@@ -117,7 +125,7 @@ impl HintMode {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplaySection {
-    /// Preview in parentheses while unconverted text is shown.
+    /// Floating hints while unconverted text is shown.
     #[serde(default)]
     pub hint: HintMode,
 }
@@ -900,6 +908,8 @@ mod tests {
         for (toml, mode) in [
             ("[display]\nhint = \"ja+zh\"\n", HintMode::JaZh),
             ("[display]\nhint = \"kana\"\n", HintMode::Kana),
+            ("[display]\nhint = \"ja\"\n", HintMode::Ja),
+            ("[display]\nhint = \"zh\"\n", HintMode::Zh),
             ("[display]\nhint = \"off\"\n", HintMode::Off),
         ] {
             assert_eq!(

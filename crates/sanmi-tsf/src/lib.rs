@@ -17,6 +17,8 @@ mod factory;
 #[cfg(windows)]
 mod globals;
 #[cfg(windows)]
+mod hintwin;
+#[cfg(windows)]
 mod keyconv;
 #[cfg(windows)]
 mod langbar;
