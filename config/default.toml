@@ -1,0 +1,57 @@
+# sanmi settings.
+#
+# Installed as %APPDATA%\sanmi\config.toml. Every key binding and every
+# per-language layout is configured here; nothing is hard-coded.
+# Restart the app (or switch the IME off and on) after editing.
+
+# ---------------------------------------------------------------------------
+# Per-language layouts
+#
+# Input is modeless: every composition is read as Japanese, Chinese and
+# English at the same time. Each language applies its own key layout to the
+# same raw keystrokes.
+#
+#   base  = "qwerty"          base key layout (only "qwerty" for now)
+#   [layout.<lang>.remap]     single-character remaps on top of base,
+#                             e.g.  q = "'"
+#   table = "..."             Japanese only: kana table in Google IME romaji
+#                             TSV format (input<TAB>output[<TAB>next]).
+#                             A path relative to this file, or
+#                             "builtin:gogyo" / "builtin:romaji".
+#                             If gogyo.txt / romaji.txt is missing, the
+#                             bundled copy is used.
+# ---------------------------------------------------------------------------
+
+[layout.japanese]
+base = "qwerty"
+table = "gogyo.txt"        # standard romaji: table = "romaji.txt"
+
+[layout.japanese.remap]
+
+[layout.chinese]           # toneless pinyin
+base = "qwerty"
+
+[layout.chinese.remap]
+
+[layout.english]
+base = "qwerty"
+
+[layout.english.remap]
+
+# ---------------------------------------------------------------------------
+# Key bindings (active while a composition is shown)
+#
+# Each action takes a list of keys. Syntax: [Ctrl+][Alt+][Win+][Shift+]Key
+# Keys: a single character, Space, Enter, Backspace, Delete, Escape, Tab,
+#       Left, Right, Up, Down, Home, End, LAlt, RAlt, F1..F24, Plus.
+# An empty list disables an action.
+# ---------------------------------------------------------------------------
+
+[keys]
+convert_auto     = ["Space"]        # convert, all languages mixed (not yet implemented)
+convert_japanese = ["RAlt"]         # convert as Japanese (not yet implemented)
+convert_chinese  = ["LAlt"]         # convert as Chinese (not yet implemented)
+commit           = ["Enter"]        # commit the current text
+commit_english   = ["Shift+Enter"]  # commit the raw keys as English
+backspace        = ["Backspace"]    # delete the last keystroke
+cancel           = ["Escape"]       # discard the composition
