@@ -1,0 +1,797 @@
+//! The model behind the sanmi settings screen.
+//!
+//! Platform independent (tested on Linux): reading the settings file into a
+//! [`Model`], writing only what changed back with `toml_edit` (comments and
+//! layout of the file are kept), key-spec formatting and capture, and binding
+//! conflicts. The window itself is in `main.rs` (Windows only).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use sanmi_engine::config::{ConfigFile, KeysSection, DEFAULT_TOML};
+use sanmi_engine::{Config, DisplayMode, KeySpec};
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
+
+/// One configurable action, with its Japanese label for the screen.
+pub struct ActionInfo {
+    /// Key in `[keys]`.
+    pub name: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+}
+
+/// Every action in `[keys]`, in screen order.
+pub const ACTIONS: &[ActionInfo] = &[
+    ActionInfo {
+        name: "convert_japanese",
+        label: "日本語に変換",
+        help: "直前のスペースより後を日本語に. もう一度押すと次の候補",
+    },
+    ActionInfo {
+        name: "convert_chinese",
+        label: "中国語に変換",
+        help: "声調なしピンイン, 简拼も可. もう一度押すと次の候補",
+    },
+    ActionInfo {
+        name: "convert_english",
+        label: "英語に変換",
+        help: "打ったアルファベットに戻す (確定はしない)",
+    },
+    ActionInfo {
+        name: "convert_katakana",
+        label: "全角カタカナに変換",
+        help: "変換中は選んでいる文節だけ",
+    },
+    ActionInfo {
+        name: "convert_halfwidth_katakana",
+        label: "半角カタカナに変換",
+        help: "変換中は選んでいる文節だけ",
+    },
+    ActionInfo {
+        name: "commit",
+        label: "確定",
+        help: "表示しているとおりに確定",
+    },
+    ActionInfo {
+        name: "commit_english",
+        label: "英語で確定",
+        help: "英語に変換して確定 (打ったキーのまま)",
+    },
+    ActionInfo {
+        name: "backspace",
+        label: "一打鍵消す",
+        help: "変換中は打ったキーに戻す",
+    },
+    ActionInfo {
+        name: "cancel",
+        label: "取り消し",
+        help: "入力を捨てる. 変換中は打ったキーに戻す",
+    },
+    ActionInfo {
+        name: "next_candidate",
+        label: "次の候補",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "prev_candidate",
+        label: "前の候補",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "focus_next",
+        label: "次の文節へ",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "focus_prev",
+        label: "前の文節へ",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "extend_segment",
+        label: "文節を伸ばす",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "shrink_segment",
+        label: "文節を縮める",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "select_candidate",
+        label: "候補を番号で選ぶ",
+        help: "並び順が 1 番目, 2 番目, ... に対応. キーの数が 1 ページの候補数",
+    },
+    ActionInfo {
+        name: "next_page",
+        label: "次のページ",
+        help: "変換中だけ",
+    },
+    ActionInfo {
+        name: "prev_page",
+        label: "前のページ",
+        help: "変換中だけ",
+    },
+];
+
+/// The label of an action name.
+pub fn action_label(name: &str) -> &'static str {
+    ACTIONS
+        .iter()
+        .find(|a| a.name == name)
+        .map(|a| a.label)
+        .unwrap_or("?")
+}
+
+/// Languages with a `[layout.<lang>]` section.
+pub const LANGS: [(&str, &str); 3] = [
+    ("japanese", "日本語"),
+    ("chinese", "中国語"),
+    ("english", "英語"),
+];
+
+/// Error while reading or saving settings.
+#[derive(Debug)]
+pub enum Error {
+    Io(PathBuf, std::io::Error),
+    Parse(String),
+    Invalid(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(p, e) => write!(f, "{}: {e}", p.display()),
+            Error::Parse(e) => write!(f, "config.toml を読めません: {e}"),
+            Error::Invalid(e) => write!(f, "保存できない設定です: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Everything the screen edits, as currently in effect (the file overlaid
+/// on the built-in defaults).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    /// Action name -> key specs, for every name in [`ACTIONS`].
+    pub keys: BTreeMap<String, Vec<String>>,
+    /// `[layout.japanese] table`.
+    pub japanese_table: String,
+    /// Language (`japanese`/`chinese`/`english`) -> remaps (from, to).
+    pub remap: BTreeMap<String, BTreeMap<String, String>>,
+    pub display_default: DisplayMode,
+    pub shift_preview: bool,
+}
+
+/// Default kana table spec (as written in `default.toml`).
+pub const TABLE_GOGYO: &str = "gogyo.txt";
+pub const TABLE_ROMAJI: &str = "romaji.txt";
+
+/// Which kana table a `table` value means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableKind {
+    Gogyo,
+    Romaji,
+    Custom,
+}
+
+pub fn table_kind(spec: &str) -> TableKind {
+    match spec {
+        "gogyo.txt" | "builtin:gogyo" => TableKind::Gogyo,
+        "romaji.txt" | "builtin:romaji" => TableKind::Romaji,
+        _ => TableKind::Custom,
+    }
+}
+
+impl Model {
+    /// Reads the settings in effect from the text of a settings file.
+    pub fn from_toml(text: &str) -> Result<Model, Error> {
+        let file: ConfigFile = toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+        let keys_sec = file.keys.migrated();
+        let mut keys = BTreeMap::new();
+        for a in ACTIONS {
+            let v = keys_sec.get(a.name).cloned().unwrap_or_default();
+            keys.insert(
+                a.name.to_string(),
+                v.iter().map(|s| normalize_or_keep(s)).collect(),
+            );
+        }
+        let mut remap = BTreeMap::new();
+        for (lang, sec) in [
+            ("japanese", &file.layout.japanese),
+            ("chinese", &file.layout.chinese),
+            ("english", &file.layout.english),
+        ] {
+            remap.insert(lang.to_string(), sec.remap.clone());
+        }
+        Ok(Model {
+            keys,
+            japanese_table: file
+                .layout
+                .japanese
+                .table
+                .clone()
+                .unwrap_or_else(|| TABLE_GOGYO.to_string()),
+            remap,
+            display_default: file.display_default,
+            shift_preview: file
+                .shift_preview
+                .or(file.shift_preview_raw)
+                .unwrap_or(true),
+        })
+    }
+
+    /// The built-in defaults.
+    pub fn defaults() -> Model {
+        Model::from_toml(DEFAULT_TOML).expect("bundled default.toml is valid")
+    }
+
+    /// Bindings of `name` (empty if unknown).
+    pub fn bindings(&self, name: &str) -> &[String] {
+        self.keys.get(name).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Candidates per page (= number of `select_candidate` keys).
+    pub fn page_size(&self) -> usize {
+        self.bindings("select_candidate").len()
+    }
+
+    /// Sets the page size: `select_candidate` becomes `1`..`n`.
+    pub fn set_page_size(&mut self, n: usize) {
+        let n = n.clamp(1, 9);
+        let v = (1..=n).map(|i| i.to_string()).collect();
+        self.keys.insert("select_candidate".into(), v);
+    }
+
+    /// Keys bound to more than one action: (spec, action names).
+    pub fn conflicts(&self) -> Vec<(String, Vec<String>)> {
+        let mut by_spec: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for a in ACTIONS {
+            for s in self.bindings(a.name) {
+                let names = by_spec.entry(normalize_or_keep(s)).or_default();
+                if !names.iter().any(|n| n == a.name) {
+                    names.push(a.name.to_string());
+                }
+            }
+        }
+        by_spec.into_iter().filter(|(_, v)| v.len() > 1).collect()
+    }
+
+    /// Checks the model as the IME would load it (`base_dir`: folder of
+    /// the settings file, for a custom kana table).
+    pub fn validate(&self, base_dir: &Path) -> Result<(), Error> {
+        let text = apply("", &Model::defaults(), self)?;
+        Config::from_toml_str(&text, base_dir).map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok(())
+    }
+}
+
+/// `s` in the canonical form (`"ctrl+j"` -> `"Ctrl+J"`), or unchanged if it
+/// does not parse.
+pub fn normalize_or_keep(s: &str) -> String {
+    normalize_spec(s).unwrap_or_else(|| s.to_string())
+}
+
+/// Canonical form of a key spec: modifiers in a fixed order, and with
+/// Ctrl/Alt/Win an upper-case letter.
+pub fn normalize_spec(s: &str) -> Option<String> {
+    let mut spec: KeySpec = s.parse().ok()?;
+    if spec.mods.has_command() {
+        if let sanmi_engine::Key::Char(c) = spec.key {
+            spec.key = sanmi_engine::Key::Char(c.to_ascii_uppercase());
+        }
+    }
+    Some(spec.to_string())
+}
+
+/// Modifier state of a captured key press.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+/// US-layout character of a key with Shift.
+fn us_shifted(c: char) -> char {
+    match c {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '`' => '~',
+        c => c.to_ascii_uppercase(),
+    }
+}
+
+/// Builds a key spec from a captured key press. `name` is the key name as
+/// egui reports it (`"A"`, `"5"`, `"Enter"`, `"Down"`, `"Minus"`, `"F2"`
+/// ...). Returns `None` for keys sanmi cannot bind. US layout is assumed.
+pub fn spec_from_capture(name: &str, mods: Mods) -> Option<String> {
+    let punct = match name {
+        "Minus" => Some('-'),
+        "Equals" => Some('='),
+        "Plus" => Some('+'),
+        "OpenBracket" => Some('['),
+        "CloseBracket" => Some(']'),
+        "Backslash" => Some('\\'),
+        "Semicolon" => Some(';'),
+        "Quote" => Some('\''),
+        "Comma" => Some(','),
+        "Period" => Some('.'),
+        "Slash" => Some('/'),
+        "Backtick" => Some('`'),
+        "Colon" => Some(':'),
+        "Pipe" => Some('|'),
+        "Questionmark" => Some('?'),
+        "Exclamationmark" => Some('!'),
+        "OpenCurlyBracket" => Some('{'),
+        "CloseCurlyBracket" => Some('}'),
+        _ => None,
+    };
+    let mut chars = name.chars();
+    let single = match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+        _ => None,
+    };
+    let command = mods.ctrl || mods.alt;
+    let mut prefix = String::new();
+    if mods.ctrl {
+        prefix.push_str("Ctrl+");
+    }
+    if mods.alt {
+        prefix.push_str("Alt+");
+    }
+    if let Some(c) = single.or(punct) {
+        let c = if command {
+            if mods.shift {
+                prefix.push_str("Shift+");
+            }
+            c.to_ascii_uppercase()
+        } else if mods.shift {
+            us_shifted(c)
+        } else {
+            c
+        };
+        let key = if c == '+' {
+            "Plus".to_string()
+        } else {
+            c.to_string()
+        };
+        return normalize_spec(&format!("{prefix}{key}"));
+    }
+    let key = match name {
+        "Copy" => return Some("Ctrl+C".into()),
+        "Cut" => return Some("Ctrl+X".into()),
+        "Paste" => return Some("Ctrl+V".into()),
+        "Up" | "Down" | "Left" | "Right" | "Enter" | "Tab" | "Space" | "Backspace" | "Delete"
+        | "Escape" | "Home" | "End" | "PageUp" | "PageDown" => name.to_string(),
+        "ArrowUp" => "Up".into(),
+        "ArrowDown" => "Down".into(),
+        "ArrowLeft" => "Left".into(),
+        "ArrowRight" => "Right".into(),
+        n if n.starts_with('F') => n.to_string(),
+        _ => return None,
+    };
+    if mods.shift {
+        prefix.push_str("Shift+");
+    }
+    normalize_spec(&format!("{prefix}{key}"))
+}
+
+fn str_array(v: &[String]) -> Value {
+    let mut a = Array::new();
+    for s in v {
+        a.push(s.as_str());
+    }
+    Value::Array(a)
+}
+
+/// Sets `table[key] = value`, keeping the comments around an existing value.
+fn set_value(table: &mut Table, key: &str, mut value: Value) {
+    if let Some(item) = table.get_mut(key) {
+        if let Some(old) = item.as_value() {
+            *value.decor_mut() = old.decor().clone();
+        } else {
+            value.decor_mut().set_prefix(" ");
+        }
+        // Assign in place so the key (and the comments above it) stay.
+        *item = Item::Value(value);
+    } else {
+        value.decor_mut().set_prefix(" ");
+        table.insert(key, Item::Value(value));
+    }
+}
+
+/// The table at `path`, created (as `[a.b]`) if missing.
+fn table_at<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Result<&'a mut Table, Error> {
+    let mut t = doc.as_table_mut();
+    for (i, k) in path.iter().enumerate() {
+        if !t.contains_key(k) {
+            let mut nt = Table::new();
+            // Parents of the table we write stay implicit (no `[layout]`).
+            nt.set_implicit(i + 1 < path.len());
+            t.insert(k, Item::Table(nt));
+        }
+        t = t[k]
+            .as_table_mut()
+            .ok_or_else(|| Error::Invalid(format!("{} is not a table", path[..=i].join("."))))?;
+    }
+    Ok(t)
+}
+
+/// Writes into `doc_text` (the current settings file; may be empty) every
+/// setting that differs between `old` and `new`, and nothing else.
+pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> {
+    let mut doc: DocumentMut = doc_text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| Error::Parse(e.to_string()))?;
+    if old.display_default != new.display_default {
+        let v = match new.display_default {
+            DisplayMode::Raw => "raw",
+            DisplayMode::Kana => "kana",
+        };
+        set_value(doc.as_table_mut(), "display_default", Value::from(v));
+    }
+    if old.shift_preview != new.shift_preview {
+        let t = doc.as_table_mut();
+        set_value(t, "shift_preview", Value::from(new.shift_preview));
+        t.remove("shift_preview_raw");
+    }
+    if old.japanese_table != new.japanese_table {
+        let t = table_at(&mut doc, &["layout", "japanese"])?;
+        set_value(t, "table", Value::from(new.japanese_table.as_str()));
+    }
+    for (lang, _) in LANGS {
+        let empty = BTreeMap::new();
+        let o = old.remap.get(lang).unwrap_or(&empty);
+        let n = new.remap.get(lang).unwrap_or(&empty);
+        if o == n {
+            continue;
+        }
+        let t = table_at(&mut doc, &["layout", lang, "remap"])?;
+        let stale: Vec<String> = t
+            .iter()
+            .map(|(k, _)| k.to_string())
+            .filter(|k| !n.contains_key(k))
+            .collect();
+        for k in stale {
+            t.remove(&k);
+        }
+        for (from, to) in n {
+            if t.get(from).and_then(Item::as_str) != Some(to.as_str()) {
+                set_value(t, from, Value::from(to.as_str()));
+            }
+        }
+    }
+    let changed: Vec<&ActionInfo> = ACTIONS
+        .iter()
+        .filter(|a| old.bindings(a.name) != new.bindings(a.name))
+        .collect();
+    if !changed.is_empty() {
+        let t = table_at(&mut doc, &["keys"])?;
+        for a in changed {
+            set_value(t, a.name, str_array(new.bindings(a.name)));
+            if a.name == "convert_katakana" {
+                // The old name would otherwise take over again.
+                t.remove("commit_katakana");
+            }
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// Reads the settings file; a missing file means "all defaults".
+pub fn read(path: &Path) -> Result<(String, Model), Error> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(Error::Io(path.to_path_buf(), e)),
+    };
+    let model = Model::from_toml(&text)?;
+    Ok((text, model))
+}
+
+/// Result of [`save`].
+#[derive(Debug)]
+pub struct Saved {
+    /// Copy of the previous file, if there was one.
+    pub backup: Option<PathBuf>,
+    /// The new file text.
+    pub text: String,
+}
+
+/// Backup path of a settings file (`config.toml.bak`).
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".bak");
+    PathBuf::from(s)
+}
+
+/// Writes the changes between `old` and `new` into the settings file at
+/// `path` (re-read now, so edits made meanwhile in an editor are kept),
+/// after checking that the IME can load the result. The previous file is
+/// kept as `config.toml.bak`.
+pub fn save(path: &Path, old: &Model, new: &Model) -> Result<Saved, Error> {
+    let current = match std::fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(Error::Io(path.to_path_buf(), e)),
+    };
+    let text = apply(current.as_deref().unwrap_or(""), old, new)?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    Config::from_toml_str(&text, dir).map_err(|e| Error::Invalid(e.to_string()))?;
+    std::fs::create_dir_all(dir).map_err(|e| Error::Io(dir.to_path_buf(), e))?;
+    let mut backup = None;
+    if current.is_some() {
+        let b = backup_path(path);
+        std::fs::copy(path, &b).map_err(|e| Error::Io(b.clone(), e))?;
+        backup = Some(b);
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, &text).map_err(|e| Error::Io(tmp.clone(), e))?;
+    std::fs::rename(&tmp, path).map_err(|e| Error::Io(path.to_path_buf(), e))?;
+    Ok(Saved { backup, text })
+}
+
+/// `%APPDATA%\sanmi\config.toml`.
+pub fn default_config_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("sanmi").join("config.toml"))
+}
+
+/// Defaults of `[keys]` (for "reset to default").
+pub fn default_bindings(name: &str) -> Vec<String> {
+    KeysSection::default()
+        .get(name)
+        .map(|v| v.iter().map(|s| normalize_or_keep(s)).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_match_engine() {
+        assert_eq!(ACTIONS.len(), KeysSection::ACTION_NAMES.len());
+        for name in KeysSection::ACTION_NAMES {
+            assert!(ACTIONS.iter().any(|a| a.name == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn defaults_from_bundled_file() {
+        let m = Model::defaults();
+        assert_eq!(m.bindings("convert_japanese"), ["Ctrl+J"]);
+        assert_eq!(m.bindings("commit_english"), ["Shift+Enter"]);
+        assert_eq!(m.page_size(), 9);
+        assert_eq!(m.japanese_table, "gogyo.txt");
+        assert!(m.shift_preview);
+        assert!(m.conflicts().is_empty(), "{:?}", m.conflicts());
+        // An empty file is the same as the defaults.
+        assert_eq!(Model::from_toml("").unwrap(), m);
+    }
+
+    #[test]
+    fn unchanged_model_writes_nothing() {
+        let m = Model::from_toml(DEFAULT_TOML).unwrap();
+        assert_eq!(apply(DEFAULT_TOML, &m, &m).unwrap(), DEFAULT_TOML);
+    }
+
+    #[test]
+    fn writes_only_changes_and_keeps_comments() {
+        let old = Model::from_toml(DEFAULT_TOML).unwrap();
+        let mut new = old.clone();
+        new.keys.insert(
+            "convert_japanese".into(),
+            vec!["Ctrl+J".into(), "F7".into()],
+        );
+        new.display_default = DisplayMode::Kana;
+        new.japanese_table = TABLE_ROMAJI.into();
+        new.remap
+            .get_mut("english")
+            .unwrap()
+            .insert("'".into(), "q".into());
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        // Comments survive.
+        assert!(out.contains("# convert the current word as Japanese. Again: next candidate"));
+        assert!(out.contains("convert_japanese = [\"Ctrl+J\", \"F7\"]"));
+        assert!(out.contains("display_default = \"kana\""));
+        assert!(out.contains("table = \"romaji.txt\""));
+        // Round trip: reading the result gives the new model.
+        assert_eq!(Model::from_toml(&out).unwrap(), new);
+        // Other lines are untouched.
+        let before: Vec<&str> = DEFAULT_TOML.lines().collect();
+        let added: Vec<&str> = out.lines().filter(|l| !before.contains(l)).collect();
+        assert_eq!(added.len(), 4, "{added:?}");
+        assert_eq!(out.lines().count(), before.len() + 1);
+        Config::from_toml_str(&out, Path::new(".")).unwrap();
+    }
+
+    #[test]
+    fn writes_into_empty_and_partial_files() {
+        let old = Model::from_toml("").unwrap();
+        let mut new = old.clone();
+        new.keys
+            .insert("cancel".into(), vec!["Escape".into(), "Ctrl+G".into()]);
+        new.remap
+            .get_mut("japanese")
+            .unwrap()
+            .insert("q".into(), "-".into());
+        new.shift_preview = false;
+        let out = apply(
+            "# mine\ndisplay_default = \"raw\"\nshift_preview_raw = true\n",
+            &old,
+            &new,
+        )
+        .unwrap();
+        assert!(out.starts_with("# mine\n"));
+        assert!(!out.contains("shift_preview_raw"));
+        assert!(!out.contains("[layout]\n"), "{out}");
+        assert_eq!(Model::from_toml(&out).unwrap(), new);
+        // Removing a remap removes the line.
+        let mut newer = new.clone();
+        newer.remap.get_mut("japanese").unwrap().clear();
+        let out2 = apply(&out, &new, &newer).unwrap();
+        assert!(!out2.contains("q = "), "{out2}");
+        assert_eq!(Model::from_toml(&out2).unwrap(), newer);
+    }
+
+    #[test]
+    fn stale_defaults_stay_unwritten() {
+        // A file with an earlier default: the screen shows the current
+        // default and saving another change leaves that line alone.
+        let text = "[keys]\nconvert_japanese = [\"RAlt\"]\n";
+        let old = Model::from_toml(text).unwrap();
+        assert_eq!(old.bindings("convert_japanese"), ["Ctrl+J"]);
+        let mut new = old.clone();
+        new.keys
+            .insert("commit".into(), vec!["Enter".into(), "Ctrl+M".into()]);
+        let out = apply(text, &old, &new).unwrap();
+        assert!(out.contains("convert_japanese = [\"RAlt\"]"));
+        assert_eq!(Model::from_toml(&out).unwrap(), new);
+    }
+
+    #[test]
+    fn katakana_old_name_is_removed() {
+        let text = "[keys]\ncommit_katakana = [\"F7\"]\n";
+        let old = Model::from_toml(text).unwrap();
+        assert_eq!(old.bindings("convert_katakana"), ["F7"]);
+        let mut new = old.clone();
+        new.keys
+            .insert("convert_katakana".into(), vec!["Ctrl+I".into()]);
+        let out = apply(text, &old, &new).unwrap();
+        assert!(!out.contains("commit_katakana"));
+        assert_eq!(Model::from_toml(&out).unwrap(), new);
+    }
+
+    #[test]
+    fn save_keeps_backup() {
+        let dir = std::env::temp_dir().join(format!("sanmi-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        // Missing file: written fresh, no backup.
+        let (_, old) = read(&path).unwrap();
+        let mut new = old.clone();
+        new.set_page_size(5);
+        let s = save(&path, &old, &new).unwrap();
+        assert!(s.backup.is_none());
+        assert_eq!(read(&path).unwrap().1.page_size(), 5);
+        // Existing file: backup holds the previous text.
+        let (before, old) = read(&path).unwrap();
+        let mut new = old.clone();
+        new.display_default = DisplayMode::Kana;
+        let s = save(&path, &old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(s.backup.unwrap()).unwrap(), before);
+        assert_eq!(read(&path).unwrap().1, new);
+        // Invalid settings are refused and the file is left alone.
+        let mut bad = new.clone();
+        bad.japanese_table = "no-such-table.txt".into();
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(save(&path, &new, &bad).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn spec_normalize_and_format() {
+        assert_eq!(normalize_spec("ctrl+j").as_deref(), Some("Ctrl+J"));
+        assert_eq!(
+            normalize_spec("shift+ctrl+tab").as_deref(),
+            Some("Ctrl+Shift+Tab")
+        );
+        assert_eq!(normalize_spec("pgdn").as_deref(), Some("PageDown"));
+        assert_eq!(normalize_spec("ralt").as_deref(), Some("RAlt"));
+        assert_eq!(normalize_spec("Plus").as_deref(), Some("Plus"));
+        assert_eq!(normalize_spec("a").as_deref(), Some("a"));
+        assert_eq!(normalize_spec("Hyper+x"), None);
+        for a in ACTIONS {
+            for s in Model::defaults().bindings(a.name) {
+                assert_eq!(normalize_spec(s).as_deref(), Some(s.as_str()));
+                s.parse::<KeySpec>().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn capture() {
+        let none = Mods::default();
+        let ctrl = Mods { ctrl: true, ..none };
+        let shift = Mods {
+            shift: true,
+            ..none
+        };
+        assert_eq!(spec_from_capture("J", ctrl).as_deref(), Some("Ctrl+J"));
+        assert_eq!(spec_from_capture("J", none).as_deref(), Some("j"));
+        assert_eq!(spec_from_capture("J", shift).as_deref(), Some("J"));
+        assert_eq!(spec_from_capture("1", shift).as_deref(), Some("!"));
+        assert_eq!(spec_from_capture("Equals", shift).as_deref(), Some("Plus"));
+        assert_eq!(spec_from_capture("Minus", none).as_deref(), Some("-"));
+        assert_eq!(spec_from_capture("Backtick", none).as_deref(), Some("`"));
+        assert_eq!(
+            spec_from_capture("Enter", shift).as_deref(),
+            Some("Shift+Enter")
+        );
+        assert_eq!(
+            spec_from_capture("Tab", shift).as_deref(),
+            Some("Shift+Tab")
+        );
+        assert_eq!(spec_from_capture("Down", none).as_deref(), Some("Down"));
+        assert_eq!(spec_from_capture("F7", none).as_deref(), Some("F7"));
+        assert_eq!(
+            spec_from_capture(
+                "K",
+                Mods {
+                    ctrl: true,
+                    shift: true,
+                    alt: false
+                }
+            )
+            .as_deref(),
+            Some("Ctrl+Shift+K")
+        );
+        assert_eq!(spec_from_capture("Copy", none).as_deref(), Some("Ctrl+C"));
+        assert_eq!(spec_from_capture("Insert", none), None);
+        assert_eq!(spec_from_capture("F30", none), None);
+    }
+
+    #[test]
+    fn conflicts_found() {
+        let mut m = Model::defaults();
+        m.keys
+            .insert("convert_chinese".into(), vec!["ctrl+j".into()]);
+        let c = m.conflicts();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].0, "Ctrl+J");
+        assert_eq!(c[0].1, ["convert_japanese", "convert_chinese"]);
+    }
+
+    #[test]
+    fn table_kinds() {
+        assert_eq!(table_kind("gogyo.txt"), TableKind::Gogyo);
+        assert_eq!(table_kind("builtin:romaji"), TableKind::Romaji);
+        assert_eq!(table_kind("my.txt"), TableKind::Custom);
+    }
+}

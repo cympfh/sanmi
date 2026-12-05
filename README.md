@@ -59,6 +59,7 @@ See [docs/design.md](docs/design.md) (Japanese) for details.
 ```
 crates/sanmi-engine   platform-independent engine (kana tables, keymaps, composition); tested on any OS
 crates/sanmi-tsf      Windows-only TSF text service, builds sanmi.dll
+crates/sanmi-settings settings screen (sanmi-settings.exe, egui); its file editing is tested on any OS
 config/default.toml   default settings, documents every option
 scripts/              install.ps1 / uninstall.ps1
 docs/                 design notes, registration research
@@ -70,11 +71,12 @@ docs/                 design notes, registration research
 cargo test --workspace                       # engine tests, any OS
 cargo build -p sanmi-tsf --release           # on Windows (MSVC): target/release/sanmi.dll
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # cross build from Linux (mingw-w64)
+cargo build -p sanmi-settings --release      # on Windows: target/release/sanmi-settings.exe
 tools/build_dict.sh                          # fetch Mozc OSS dictionary, build target/dict/sanmi.dict (~49 MB)
 cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.dict hh makajs
 ```
 
-CI builds the DLL on `windows-latest` and uploads it, the scripts and the default files as the `sanmi-windows-x64` artifact.
+CI builds the DLL and `sanmi-settings.exe` on `windows-latest` and uploads them, the scripts and the default files as the `sanmi-windows-x64` artifact.
 
 ## Install (Windows, x64)
 
@@ -94,7 +96,9 @@ Uninstall with `.\uninstall.ps1` (add `-Purge` / `-p` to delete `%APPDATA%\sanmi
 
 ## Settings
 
-`%APPDATA%\sanmi\config.toml`. To type Japanese with ordinary romaji:
+Right-click the sanmi icon in the taskbar (the input indicator next to the clock) and pick **設定...**. The settings screen (`sanmi-settings.exe`) edits key bindings (press a key to record it), the kana table and key remaps per language, and display options. Saving writes only what you changed into `%APPDATA%\sanmi\config.toml` (comments are kept; the previous file is kept as `config.toml.bak`). The IME reads the file again when it changes, at the start of the next input; apps need no restart.
+
+The file can also be edited by hand: `%APPDATA%\sanmi\config.toml`. To type Japanese with ordinary romaji:
 
 ```toml
 [layout.japanese]

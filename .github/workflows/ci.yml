@@ -30,9 +30,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy -p sanmi-tsf --release -- -D warnings
+      - run: cargo clippy -p sanmi-tsf -p sanmi-settings --release -- -D warnings
       - run: cargo test -p sanmi-engine
-      - run: cargo build -p sanmi-tsf --release
+      - run: cargo build -p sanmi-tsf -p sanmi-settings --release
       - name: Build dictionary (Mozc OSS)
         shell: bash
         run: tools/build_dict.sh
@@ -55,6 +55,7 @@ jobs:
           $out = "dist/sanmi"
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item target/release/sanmi.dll $out
+          Copy-Item target/release/sanmi-settings.exe $out
           Copy-Item scripts/*.ps1 $out
           Copy-Item config/default.toml $out
           Copy-Item crates/sanmi-engine/data/gogyo.txt, crates/sanmi-engine/data/romaji.txt $out

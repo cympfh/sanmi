@@ -5,9 +5,13 @@
 //!    grants read access to sandboxed apps)
 //! 2. `config.toml` next to the DLL
 //! 3. the bundled defaults
+//!
+//! The file is read again when it changes (see [`stamp`]), so edits from the
+//! settings screen apply without restarting apps.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use sanmi_engine::{Config, Dictionary, ZhDictionary};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -32,6 +36,22 @@ pub fn candidates() -> Vec<PathBuf> {
         v.push(dir.join("config.toml"));
     }
     v
+}
+
+/// Identifies the settings file in use: path, modification time and size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp(Option<(PathBuf, Option<SystemTime>, u64)>);
+
+/// The current [`Stamp`] (one `stat` per candidate until one exists).
+pub fn stamp() -> Stamp {
+    for path in candidates() {
+        if let Ok(m) = std::fs::metadata(&path) {
+            if m.is_file() {
+                return Stamp(Some((path, m.modified().ok(), m.len())));
+            }
+        }
+    }
+    Stamp(None)
 }
 
 /// Loads the first readable settings file. A broken file is skipped (and

@@ -3,7 +3,8 @@
     Installs the sanmi IME for the current user.
 
 .DESCRIPTION
-    1. (one UAC prompt) copies sanmi.dll to "%ProgramFiles%\sanmi" and runs
+    1. (one UAC prompt) copies sanmi.dll and the settings screen
+       (sanmi-settings.exe) to "%ProgramFiles%\sanmi" and runs
        regsvr32, which registers the COM class and the TSF profile under HKLM.
        Windows only loads text services registered there.
     2. (no elevation) creates %APPDATA%\sanmi\config.toml and the kana tables,
@@ -52,6 +53,8 @@ $confDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'config'))
 
 $dll     = Find-File 'sanmi.dll' $dllDirs
 $config  = Find-File 'default.toml' $confDirs
+$settingsExe = $null
+try { $settingsExe = Find-File 'sanmi-settings.exe' $dllDirs } catch { }
 $tables  = @((Find-File 'gogyo.txt' $dataDirs), (Find-File 'romaji.txt' $dataDirs))
 # Kana-kanji dictionary (optional: without it, conversion offers kana only).
 $dictDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'target\dict'))
@@ -79,6 +82,21 @@ function Install-Machine {
             Write-Note 'copy failed; previous DLL restored'
         }
         throw
+    }
+    # Settings screen (optional; opened from the taskbar icon's menu).
+    if ($settingsExe) {
+        $exeTarget = Join-Path $InstallDir 'sanmi-settings.exe'
+        if (Test-Path -LiteralPath $exeTarget) {
+            # A running exe cannot be overwritten, but it can be renamed.
+            try {
+                Move-Item -LiteralPath $exeTarget -Destination "$exeTarget.old-$(Get-Date -Format yyyyMMddHHmmss)" -Force
+            } catch {
+                Write-Note "could not move aside sanmi-settings.exe: $_"
+            }
+        }
+        Copy-Item -LiteralPath $settingsExe -Destination $exeTarget -Force
+    } else {
+        Write-Note 'sanmi-settings.exe not found; the settings screen is not installed'
     }
     # Fallback settings for apps that cannot read %APPDATA%.
     Copy-Item -LiteralPath $config -Destination (Join-Path $InstallDir 'config.toml') -Force
