@@ -144,6 +144,7 @@ pub struct Engine {
     display_default: DisplayMode,
     shift_preview: bool,
     hint: HintMode,
+    syllable_separator: Option<char>,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
@@ -240,6 +241,7 @@ impl Engine {
             display_default: config.display_default,
             shift_preview: config.shift_preview,
             hint: config.hint,
+            syllable_separator: config.syllable_separator,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
@@ -282,6 +284,7 @@ impl Engine {
         self.display_default = config.display_default;
         self.shift_preview = config.shift_preview;
         self.hint = config.hint;
+        self.syllable_separator = config.syllable_separator;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -308,7 +311,7 @@ impl Engine {
         let raw = self.comp.raw();
         let jkeys = self.layouts.japanese.keymap.apply(raw);
         let japanese = match &self.layouts.japanese.table {
-            Some(t) => t.convert(&jkeys),
+            Some(t) => t.convert_ex(&jkeys, false, self.syllable_separator),
             None => KanaView {
                 pieces: jkeys.chars().map(crate::kana::KanaPiece::Literal).collect(),
             },
@@ -540,7 +543,7 @@ impl Engine {
         // the real 1-best (that is how the candidate list keeps a raw
         // fallback). Ask for 2 and keep the first; `useful` drops it if it
         // is the raw letters.
-        crate::zh::convert(self.zh_dict.as_deref(), &pinyin, 2)
+        crate::zh::convert_with(self.zh_dict.as_deref(), &pinyin, 2, self.syllable_separator)
             .into_iter()
             .next()
     }
@@ -562,7 +565,9 @@ impl Engine {
     pub fn kana_text(&self) -> String {
         let jkeys = self.layouts.japanese.keymap.apply(self.comp.raw());
         match &self.layouts.japanese.table {
-            Some(t) => t.convert_finished(&jkeys).to_string(),
+            Some(t) => t
+                .convert_ex(&jkeys, true, self.syllable_separator)
+                .to_string(),
             None => jkeys,
         }
     }
@@ -665,7 +670,9 @@ impl Engine {
     /// ←/→ move between them, Shift+←/→ resize, each offers the N best.
     fn start_chinese_conversion(&mut self) {
         let pinyin = self.views().chinese;
-        let Some(zh) = ZhLattice::new(self.zh_dict.as_deref(), &pinyin) else {
+        let Some(zh) =
+            ZhLattice::with_separator(self.zh_dict.as_deref(), &pinyin, self.syllable_separator)
+        else {
             return;
         };
         let segments = zh_segments(&zh, 0, zh.len());
@@ -1992,5 +1999,40 @@ mod tests {
                 text: "hal ".into()
             }
         );
+    }
+
+    fn romaji_engine() -> Engine {
+        let cfg = Config::from_toml_str(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        let mut e = Engine::new(cfg);
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        e
+    }
+
+    #[test]
+    fn romaji_separator_convert_and_raw_display() {
+        let mut e = romaji_engine();
+        typed(&mut e, "bin");
+        assert_eq!(e.views().japanese.to_string(), "びn");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("瓶"));
+        e.reset();
+        typed(&mut e, "b'in");
+        // Raw composition keeps the apostrophe; the kana view does not.
+        assert_eq!(e.composition().raw_string(), "b'in");
+        assert_eq!(e.views().japanese.to_string(), "bいn");
+        assert!(!e.views().japanese.to_string().contains('\''));
+        assert_eq!(e.handle_key(&ctrl('j')), converted("母音"));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "母音".into()
+            }
+        );
+        e.reset();
+        typed(&mut e, "boin");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("母音"));
     }
 }

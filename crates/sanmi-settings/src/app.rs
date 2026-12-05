@@ -421,6 +421,36 @@ impl App {
     fn layout_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("キー配列");
         ui.label("同じ打鍵を, 言語ごとに別のキー配列で読みます. 置き換えは一文字ずつで, QWERTY の上に重ねます.");
+        ui.add_space(8.0);
+        ui.label(RichText::new("音節の区切り").strong());
+        ui.label(
+            "この文字で音節を切る. 例: 日本語の b'in は ぼ＋いん（bin だと びん）. 中国語の xi'an は 西安（xian だと 先）. この文字自体はかなや変換結果には出ない. 打っている途中のアルファベット表示には残る. 空欄でオフ.",
+        );
+        ui.horizontal(|ui| {
+            ui.label("区切り:");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.model.syllable_separator)
+                    .desired_width(40.0)
+                    .hint_text("'"),
+            );
+            if r.changed() {
+                // At most one character (empty disables). A newly typed
+                // character replaces the previous one.
+                let s: String = self
+                    .model
+                    .syllable_separator
+                    .chars()
+                    .rev()
+                    .take(1)
+                    .collect();
+                self.model.syllable_separator = s;
+            }
+        });
+        ui.label(
+            "かなテーブルの規則（ローマ字の n'、gogyo の x' でっ）は、区切りより先に適用されます.",
+        );
+        ui.add_space(8.0);
+        ui.separator();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (i, (_, label)) in LANGS.iter().enumerate() {

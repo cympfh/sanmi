@@ -503,6 +503,8 @@ pub(crate) mod tests {
         b.add("ま", 1, 1, 4000, "間");
         b.add("たな", 1, 1, 3000, "棚");
         b.add("かな", 1, 1, 1000, "仮名");
+        b.add("ぼいん", 1, 1, 1000, "母音");
+        b.add("びん", 1, 1, 800, "瓶");
         Dictionary::from_bytes(b.build().unwrap()).unwrap()
     }
 
@@ -622,5 +624,23 @@ pub(crate) mod tests {
     fn kana_and_katakana_candidates_without_dictionary() {
         let c = candidates(None, &kana_view("かな"), None, 10);
         assert_eq!(c, vec!["かな".to_string(), "カナ".to_string()]);
+    }
+
+    #[test]
+    fn romaji_separator_keeps_consonant_as_wildcard() {
+        let d = fixture();
+        let t = KanaTable::romaji();
+        // Without a separator the vowel glues: `bin` is びん.
+        let c = candidates(Some(&d), &t.convert("bin"), Some(&t), 10);
+        assert_eq!(c[0], "瓶", "{c:?}");
+        assert!(!c.iter().any(|s| s == "母音"), "{c:?}");
+        // `b'in` is ば行 + いん -> 母音. The apostrophe is not in the result.
+        let v = t.convert("b'in");
+        let c = candidates(Some(&d), &v, Some(&t), 10);
+        assert_eq!(c[0], "母音", "{c:?}");
+        assert!(!c.iter().any(|s| s.contains('\'')), "{c:?}");
+        // Full spelling still works.
+        let c = candidates(Some(&d), &t.convert("boin"), Some(&t), 10);
+        assert_eq!(c[0], "母音", "{c:?}");
     }
 }

@@ -25,6 +25,13 @@ shift_preview = true
 #            e.g. nihao (にはお / 你好)
 #   "kana"   the Japanese kana reading, e.g. hgnlsksma (こんにちわ)
 #   "off"    no preview
+# Explicit syllable boundary, like Chinese `xi'an` (西安, not 先) or
+# Japanese `b'in` (ぼ + いん, not びん). The character itself never
+# appears in kana or in a conversion result; the raw letter display
+# still shows it while composing. A kana-table rule that includes it
+# (romaji `n'`, gogyo `x'` for っ) still fires first. Empty = off.
+syllable_separator = "'"
+
 [display]
 hint = "ja+zh"
 

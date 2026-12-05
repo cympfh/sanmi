@@ -59,6 +59,9 @@ pub struct ConfigFile {
     /// Parenthetical preview while typing. See [`DisplaySection`].
     #[serde(default)]
     pub display: DisplaySection,
+    /// Explicit syllable boundary (`'` by default). Empty disables it.
+    #[serde(default = "default_syllable_separator")]
+    pub syllable_separator: String,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -126,6 +129,7 @@ impl Default for ConfigFile {
             shift_preview: None,
             shift_preview_raw: None,
             display: DisplaySection::default(),
+            syllable_separator: default_syllable_separator(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
         }
@@ -550,11 +554,29 @@ pub struct Config {
     pub shift_preview: bool,
     /// Parenthetical preview while typing raw letters.
     pub hint: HintMode,
+    /// Explicit syllable boundary. `None` disables it.
+    pub syllable_separator: Option<char>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config::from_toml_str(DEFAULT_TOML, Path::new(".")).expect("bundled default.toml is valid")
+    }
+}
+
+fn default_syllable_separator() -> String {
+    crate::kana::KanaTable::DEFAULT_SEPARATOR.to_string()
+}
+
+/// Parses `syllable_separator`: one character, or empty to disable.
+pub fn parse_syllable_separator(s: &str) -> Result<Option<char>, ConfigError> {
+    let mut it = s.chars();
+    match (it.next(), it.next()) {
+        (None, _) => Ok(None),
+        (Some(c), None) => Ok(Some(c)),
+        _ => Err(ConfigError::Toml(format!(
+            "syllable_separator must be one character or empty, got {s:?}"
+        ))),
     }
 }
 
@@ -651,6 +673,7 @@ impl Config {
                 .or(file.shift_preview_raw)
                 .unwrap_or(true),
             hint: file.display.hint,
+            syllable_separator: parse_syllable_separator(&file.syllable_separator)?,
         })
     }
 
@@ -674,6 +697,7 @@ mod tests {
         assert!(c.shift_preview);
         assert_eq!(c.display_default, DisplayMode::Raw);
         assert_eq!(c.hint, HintMode::JaZh);
+        assert_eq!(c.syllable_separator, Some('\''));
         // Space has no binding: it always types a space.
         assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
         assert_eq!(
@@ -853,6 +877,17 @@ mod tests {
             Path::new(".")
         )
         .is_err());
+    }
+
+    #[test]
+    fn syllable_separator_parses() {
+        let c = Config::from_toml_str("", Path::new(".")).unwrap();
+        assert_eq!(c.syllable_separator, Some('\''));
+        let c = Config::from_toml_str("syllable_separator = \"\"\n", Path::new(".")).unwrap();
+        assert_eq!(c.syllable_separator, None);
+        let c = Config::from_toml_str("syllable_separator = \"*\"\n", Path::new(".")).unwrap();
+        assert_eq!(c.syllable_separator, Some('*'));
+        assert!(Config::from_toml_str("syllable_separator = \"ab\"\n", Path::new(".")).is_err());
     }
 
     #[test]
