@@ -127,6 +127,34 @@ impl History {
         true
     }
 
+    /// Records a deliberate choice of `surface` over what was offered first:
+    /// it ends up used more than every other surface of the reading, so it
+    /// leads next time however often the others were accepted before.
+    /// Returns the count added (what to merge into other processes' files),
+    /// or `None` if the pair cannot be stored.
+    pub fn add_chosen(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        now: u64,
+    ) -> Option<u32> {
+        let most_other = self
+            .map
+            .iter()
+            .filter(|((l, r, s), _)| *l == lang && r == reading && s != surface)
+            .map(|(_, st)| st.count)
+            .max()
+            .unwrap_or(0);
+        let before = self.get(lang, reading, surface).map_or(0, |s| s.count);
+        let add = (most_other + 1).saturating_sub(before).max(1);
+        if !self.add(lang, reading, surface, add, now) {
+            return None;
+        }
+        let after = self.get(lang, reading, surface).map_or(0, |s| s.count);
+        Some(after.saturating_sub(before).max(1))
+    }
+
     /// Adds every entry of `other` (counts add up, the later time wins).
     pub fn merge(&mut self, other: &History) {
         for ((l, r, s), st) in &other.map {
@@ -542,13 +570,28 @@ impl Learner {
         if !self.merged.add(lang, reading, surface, 1, now) {
             return false;
         }
-        self.pending.add(lang, reading, surface, 1, now);
+        self.recorded(lang, reading, surface, 1, now);
+        true
+    }
+
+    /// Records that the user deliberately picked `surface` over the first
+    /// candidate (see [`History::add_chosen`]).
+    pub fn learn_chosen(&mut self, lang: Language, reading: &str, surface: &str) -> bool {
+        let now = (self.clock)();
+        let Some(added) = self.merged.add_chosen(lang, reading, surface, now) else {
+            return false;
+        };
+        self.recorded(lang, reading, surface, added, now);
+        true
+    }
+
+    fn recorded(&mut self, lang: Language, reading: &str, surface: &str, count: u32, now: u64) {
+        self.pending.add(lang, reading, surface, count, now);
         // The unsaved part never needs to outgrow the file.
         self.pending.trim(MAX_ENTRIES);
         self.merged.trim(MAX_ENTRIES);
         self.snapshot = None;
         self.dirty_since.get_or_insert_with(Instant::now);
-        true
     }
 
     /// The current entries for conversion. Rebuilt after any change.
@@ -696,6 +739,46 @@ mod tests {
         let mut c = vec!["x".to_string()];
         l.snapshot().chinese.promote("かんじ", &mut c);
         assert_eq!(c, ["x"]);
+    }
+
+    #[test]
+    fn a_deliberate_pick_beats_any_number_of_accepted_defaults() {
+        let mut l = Learner::in_memory().with_clock(|| 5_000);
+        for t in 0..6 {
+            l.learn_at(J, "しかん", "士官", 1_000 + t);
+        }
+        assert!(l.learn_chosen(J, "しかん", "史観"));
+        let mut c = vec!["士官".to_string(), "史観".into()];
+        l.snapshot().japanese.promote("しかん", &mut c);
+        assert_eq!(c[0], "史観");
+        // Choosing the old one back flips it again, and it persists as such.
+        assert!(l.learn_chosen(J, "しかん", "士官"));
+        let mut c = vec!["史観".to_string(), "士官".into()];
+        l.snapshot().japanese.promote("しかん", &mut c);
+        assert_eq!(c[0], "士官");
+        // A lone pick is just a count of one.
+        assert!(l.learn_chosen(J, "あ", "亜"));
+        assert_eq!(l.history().get(J, "あ", "亜").unwrap().count, 1);
+    }
+
+    #[test]
+    fn deliberate_pick_merges_across_processes() {
+        let dir = temp_dir("chosen");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        let mut b = Learner::open(&path);
+        for t in 0..4 {
+            a.learn_at(J, "r", "x", 10 + t);
+        }
+        assert!(a.save());
+        b.learn_at(J, "r", "y", 20);
+        assert!(b.learn_chosen(J, "r", "y"));
+        assert!(b.save());
+        let c = Learner::open(&path);
+        // b never saw a's four uses of x when it picked y, but the merge
+        // keeps both and the later pick still leads by recency.
+        assert!(c.history().get(J, "r", "x").unwrap().count >= 4);
+        assert!(c.history().get(J, "r", "y").is_some());
     }
 
     #[test]

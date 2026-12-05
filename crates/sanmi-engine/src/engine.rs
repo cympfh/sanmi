@@ -322,7 +322,8 @@ impl Engine {
         let (Some(learner), Some(c)) = (self.learner.as_ref(), self.conv.as_ref()) else {
             return;
         };
-        let mut items: Vec<(String, String)> = Vec::new();
+        // (reading, surface, deliberately picked over the first candidate)
+        let mut items: Vec<(String, String, bool)> = Vec::new();
         for seg in &c.segments {
             let Some(reading) = c.learn_reading(seg.start, seg.end) else {
                 continue;
@@ -332,15 +333,19 @@ impl Engine {
             if surface == reading && (seg.index == 0 || c.language == Language::Chinese) {
                 continue;
             }
-            items.push((reading, surface.to_string()));
+            items.push((reading, surface.to_string(), seg.index != 0));
         }
         if items.is_empty() {
             return;
         }
         let lang = c.language;
         let mut l = learner.lock().unwrap_or_else(|e| e.into_inner());
-        for (reading, surface) in items {
-            l.learn(lang, &reading, &surface);
+        for (reading, surface, chosen) in items {
+            if chosen {
+                l.learn_chosen(lang, &reading, &surface);
+            } else {
+                l.learn(lang, &reading, &surface);
+            }
         }
         drop(l);
         self.hint_cache.borrow_mut().take();

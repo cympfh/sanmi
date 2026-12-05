@@ -110,6 +110,23 @@ fn japanese_choice_is_first_next_time() {
 }
 
 #[test]
+fn a_new_choice_wins_over_a_habit_at_once() {
+    let l = learner();
+    let mut e = engine(&l);
+    // 漢字 (the default) accepted many times...
+    for _ in 0..5 {
+        type_str(&mut e, "kanji");
+        e.handle_key(&ctrl('j'));
+        commit(&mut e);
+    }
+    // ...then 幹事 picked once.
+    assert_eq!(pick_japanese(&mut e, "kanji", 2), "幹事");
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事"]);
+}
+
+#[test]
 fn another_engine_sharing_the_learner_sees_it() {
     let l = learner();
     let mut a = engine(&l);
