@@ -227,12 +227,14 @@ mod tests {
 
     #[test]
     fn ctrl_char_spec_ignores_case() {
-        let spec: KeySpec = "Ctrl+I".parse().unwrap();
         let mut ctrl = Modifiers::NONE;
         ctrl.ctrl = true;
-        assert!(spec.matches(&KeyEvent::new(Key::Char('i'), ctrl)));
-        assert!(spec.matches(&KeyEvent::new(Key::Char('I'), ctrl)));
-        assert!(!spec.matches(&KeyEvent::ch('i')));
+        for (spec, ch) in [("Ctrl+I", 'i'), ("Ctrl+O", 'o')] {
+            let spec: KeySpec = spec.parse().unwrap();
+            assert!(spec.matches(&KeyEvent::new(Key::Char(ch), ctrl)));
+            assert!(spec.matches(&KeyEvent::new(Key::Char(ch.to_ascii_uppercase()), ctrl)));
+            assert!(!spec.matches(&KeyEvent::ch(ch)));
+        }
         let plain: KeySpec = "I".parse().unwrap();
         assert!(!plain.matches(&KeyEvent::ch('i')));
         let pg: KeySpec = "PageDown".parse().unwrap();

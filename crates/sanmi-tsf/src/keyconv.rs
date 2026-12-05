@@ -56,9 +56,33 @@ pub fn translate(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
     Some(KeyEvent::new(key, mods))
 }
 
-/// The character the current keyboard layout produces for `vk`, with Shift
-/// applied and Ctrl/Alt ignored (so `Ctrl+j` still reads as `j`).
+/// The character produced for `vk`.
+///
+/// While Ctrl/Alt/Win is held, `ToUnicode` is not used. With an IME active
+/// it often returns a control character (Ctrl+O → U+000F) or nothing, even
+/// when Ctrl is cleared in the state array, so `translate` would return
+/// `None`, OnTestKeyDown would not eat the key, and the application would
+/// see the chord (Notepad's Open dialog for Ctrl+O). Letter keys are mapped
+/// from the virtual key instead (`VK_A`..`VK_Z`); KeySpec matching already
+/// ignores ASCII case for Ctrl/Alt/Win chords.
 fn to_char(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
+    if !mods.has_command() {
+        if let Some(c) = to_unicode(vk, scan, mods) {
+            if !c.is_control() {
+                return Some(c);
+            }
+        }
+    }
+    letter_from_vk(vk, shift_effectively_upper(mods.shift))
+}
+
+/// Shift xor CapsLock, for alphabetic virtual keys.
+fn shift_effectively_upper(shift: bool) -> bool {
+    let caps = unsafe { (GetKeyState(VK_CAPITAL.0 as i32) as u16 & 1) != 0 };
+    shift ^ caps
+}
+
+fn to_unicode(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
     let mut state = [0u8; 256];
     if mods.shift {
         state[VK_SHIFT.0 as usize] = 0x80;
@@ -73,12 +97,22 @@ fn to_char(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
     if n != 1 {
         return None;
     }
-    let c = char::from_u32(buf[0] as u32)?;
-    if c.is_control() {
-        None
+    char::from_u32(buf[0] as u32)
+}
+
+/// `VK_A`..`VK_Z` (and Ctrl+A..Ctrl+Z as U+0001..U+001A, if we ever see them).
+fn letter_from_vk(vk: VIRTUAL_KEY, upper: bool) -> Option<char> {
+    let code = vk.0;
+    let lower = if (VK_A.0..=VK_Z.0).contains(&code) {
+        char::from_u32(b'a' as u32 + (code - VK_A.0) as u32)?
     } else {
-        Some(c)
-    }
+        return None;
+    };
+    Some(if upper {
+        lower.to_ascii_uppercase()
+    } else {
+        lower
+    })
 }
 
 /// Left, right or generic Shift virtual key.
