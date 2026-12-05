@@ -235,6 +235,7 @@ SHA-256. No GPL/LGPL data (no rime, no SKK, no CC-CEDICT).
 | Per-character readings (`kMandarin.txt`, `kTGHZ2013.txt`, `kXHC1983.txt`, `kHanyuPinyin.txt`) | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) @ 056e333e26926c3f532519264ec32a6c71aafed2, from the Unicode Unihan database | MIT; Unihan data under the Unicode License V3 |
 | Phrase readings (`pinyin.txt`) | [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) @ 99b9fa87503f6598c94dd7c083c170b71675410b | MIT |
 | Frequency additions (`tools/zh_extra.txt`) | sanmi | MIT, as part of this repository |
+| Word bigram counts for ranking (`tools/zh_bigram.tsv`, committed; statistics only, no sentences) | counted by `tools/build_zh_bigram.sh` from [Mozilla Common Voice](https://github.com/common-voice/common-voice) zh-CN sentences @ dd431302324c3b8e11ffcfa99bcb1714a188eaab and [Tatoeba](https://tatoeba.org) Mandarin sentences (export of 2026-12-05) by the Tatoeba contributors; see `tools/zh_bigram_sources.txt` | Common Voice sentences: CC0 1.0; Tatoeba sentences: [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/) |
 
 The full license texts:
 
@@ -246,6 +247,11 @@ sanmi-zh.dict is derived from:
   - pinyin-data kMandarin.txt, kTGHZ2013.txt, kXHC1983.txt, kHanyuPinyin.txt, https://github.com/mozillazg/pinyin-data, commit 056e333e26926c3f532519264ec32a6c71aafed2: MIT; the readings come from the Unicode Unihan database (Unicode License V3)
   - phrase-pinyin-data pinyin.txt, https://github.com/mozillazg/phrase-pinyin-data, commit 99b9fa87503f6598c94dd7c083c170b71675410b: MIT
   - tools/zh_extra.txt: part of sanmi (MIT)
+  - tools/zh_bigram.tsv (word bigram counts for ranking; statistics only, no
+    sentences): counted from Mozilla Common Voice zh-CN sentences (CC0 1.0,
+    https://github.com/common-voice/common-voice) and Tatoeba Mandarin
+    sentences (CC BY 2.0 FR, https://tatoeba.org, by the Tatoeba
+    contributors). See tools/zh_bigram_sources.txt in the sanmi repository.
 
 ================================================================
 jieba
@@ -363,6 +369,21 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
+
+================================================================
+Mozilla Common Voice sentences (used for tools/zh_bigram.tsv)
+================================================================
+The zh-CN sentences in server/data of https://github.com/common-voice/common-voice
+are released under the CC0 1.0 Universal public domain dedication,
+https://creativecommons.org/publicdomain/zero/1.0/
+
+================================================================
+Tatoeba sentences (used for tools/zh_bigram.tsv)
+================================================================
+Mandarin Chinese sentences from Tatoeba (https://tatoeba.org), by the Tatoeba
+contributors, licensed under the Creative Commons Attribution 2.0 France
+license (CC BY 2.0 FR), https://creativecommons.org/licenses/by/2.0/fr/
+sanmi uses only word pair counts derived from them; no sentence is included.
 ```
 
 ## Planned data sources (not bundled yet)

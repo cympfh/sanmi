@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use sanmi_engine::zh::{strip_tones, ZhBuilder};
+use sanmi_engine::zh::{strip_tones, ZhBuilder, BOS};
 
 /// Extra cost of a non-primary reading of a character.
 const SECONDARY_READING_COST: u32 = 300;
@@ -14,6 +14,10 @@ const ARCHAIC_READING_COST: u32 = 900;
 const PHRASE_ONLY_FACTOR: f64 = 0.85;
 /// Most readings generated for one word from per-character readings.
 const MAX_COMBOS: usize = 16;
+/// Absolute discount of the bigram model (interpolated with the word costs).
+const DISCOUNT: f64 = 0.75;
+/// Bigrams whose cost is within this of the backoff are not stored.
+const MIN_BIGRAM_GAIN: f64 = 20.0;
 
 type Err = Box<dyn std::error::Error>;
 
@@ -186,6 +190,14 @@ pub fn run(dir: &Path, output: &Path) -> Result<(), Err> {
     }
 
     let mut b = ZhBuilder::new();
+    let bigram_path = dir.join("zh_bigram.tsv");
+    if bigram_path.is_file() {
+        let mut uni: HashMap<&str, u32> = known.clone();
+        for (w, c) in &phrase_only {
+            uni.entry(w.as_str()).or_insert(*c);
+        }
+        add_bigrams(&mut b, &std::fs::read_to_string(&bigram_path)?, &uni);
+    }
     let mut skipped = 0;
     let all = words
         .iter()
@@ -206,16 +218,66 @@ pub fn run(dir: &Path, output: &Path) -> Result<(), Err> {
         }
     }
     let n = b.len();
+    let nb = b.bigram_len();
     let bytes = b.build()?;
     std::fs::write(output, &bytes)?;
     println!(
-        "wrote {} ({} jieba/extra words, {} phrase-only, {} readings, {} skipped, {:.1} MB)",
+        "wrote {} ({} jieba/extra words, {} phrase-only, {} readings, {} bigrams+backoffs, {} skipped, {:.1} MB)",
         output.display(),
         words.len(),
         phrase_only.len(),
         n,
+        nb,
         skipped,
         bytes.len() as f64 / 1e6
     );
     Ok(())
+}
+
+/// The bigram model from `zh_bigram.tsv` counts (see `zh_count.rs`):
+/// absolute discounting interpolated with the word (unigram) probabilities
+/// `p(w) = e^(-cost/100)`:
+///
+/// `p(b|a) = max(c(a,b) - D, 0) / c(a) + λ(a) p(b)`, `λ(a) = D n(a) / c(a)`
+///
+/// with `n(a)` distinct followers of `a`. `a` may be [`BOS`], the start of
+/// a clause. Stored relative to the word cost:
+/// backoff `-100 ln λ(a)` and, for counted pairs, `-100 ln (p(b|a) / p(b))`.
+fn add_bigrams(b: &mut ZhBuilder, tsv: &str, uni: &HashMap<&str, u32>) {
+    let mut left: HashMap<&str, (f64, f64)> = HashMap::new();
+    for line in tsv.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if let ["U", w, c, n] = f[..] {
+            if let (Ok(c), Ok(n)) = (c.parse::<f64>(), n.parse::<f64>()) {
+                if c > 0.0 && (uni.contains_key(w) || w == BOS) {
+                    left.insert(w, (c, n));
+                }
+            }
+        }
+    }
+    let clamp = |x: f64| x.round().clamp(-30000.0, 30000.0) as i16;
+    let mut lambda: HashMap<&str, f64> = HashMap::new();
+    for (w, (c, n)) in &left {
+        let l = (DISCOUNT * n / c).min(1.0);
+        lambda.insert(w, l);
+        b.add_backoff(w, clamp(-100.0 * l.ln()));
+    }
+    for line in tsv.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let ["B", w1, w2, c] = f[..] else {
+            continue;
+        };
+        let (Ok(c), Some(&(c1, _)), Some(&l), Some(&u2)) =
+            (c.parse::<f64>(), left.get(w1), lambda.get(w1), uni.get(w2))
+        else {
+            continue;
+        };
+        let p2 = (-(u2 as f64) / 100.0).exp();
+        let ratio = (c - DISCOUNT).max(0.0) / (c1 * p2) + l;
+        let cost = -100.0 * ratio.ln();
+        let backoff = -100.0 * l.ln();
+        if backoff - cost >= MIN_BIGRAM_GAIN {
+            b.add_bigram(w1, w2, clamp(cost));
+        }
+    }
 }

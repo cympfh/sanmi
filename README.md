@@ -6,7 +6,7 @@ A Windows 11 IME (TSF text input processor) written in Rust for writing Japanese
 
 ## Status
 
-Typing works like having no IME, and conversion is explicit. Japanese kana-kanji conversion uses the Mozc OSS dictionary; keystrokes are read through a pluggable kana table, and unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese conversion reads toneless pinyin, including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list. English conversion is not there yet.
+Typing works like having no IME, and conversion is explicit. Japanese kana-kanji conversion uses the Mozc OSS dictionary; keystrokes are read through a pluggable kana table, and unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese conversion reads toneless pinyin, including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list, ranked with a word bigram model counted from Common Voice (CC0) and Tatoeba (CC BY 2.0 FR) sentences. English conversion is not there yet.
 
 sanmi is **x64 (64-bit) only**.
 

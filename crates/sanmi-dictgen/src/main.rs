@@ -6,7 +6,12 @@
 //! With `--zh`, builds `sanmi-zh.dict` instead, from a directory holding the
 //! jieba word list (`dict.txt`), pinyin-data per-character readings
 //! (`kMandarin.txt`, `kTGHZ2013.txt`, `kXHC1983.txt`, `kHanyuPinyin.txt`) and
-//! phrase-pinyin-data (`phrase_pinyin.txt`). See `zh.rs`.
+//! phrase-pinyin-data (`phrase_pinyin.txt`), plus the word bigram counts
+//! `zh_bigram.tsv` if present. See `zh.rs`.
+//!
+//! With `--zh-count`, writes those bigram counts from plain-text corpora
+//! (`corpus/*.txt` beside `dict.txt` and OpenCC `TSCharacters.txt`). See
+//! `zh_count.rs`.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -15,9 +20,10 @@ use std::process::ExitCode;
 use sanmi_engine::dict::Builder;
 
 mod zh;
+mod zh_count;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: sanmi-dictgen [--zh] -i <source dir> -o <output dict>");
+    eprintln!("usage: sanmi-dictgen [--zh | --zh-count] -i <source dir> -o <output dict>");
     ExitCode::from(2)
 }
 
@@ -25,12 +31,14 @@ fn main() -> ExitCode {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut zh = false;
+    let mut zh_count = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-i" | "--input" => input = args.next().map(PathBuf::from),
             "-o" | "--output" => output = args.next().map(PathBuf::from),
             "--zh" => zh = true,
+            "--zh-count" => zh_count = true,
             "-h" | "--help" => return usage(),
             _ => return usage(),
         }
@@ -38,7 +46,9 @@ fn main() -> ExitCode {
     let (Some(input), Some(output)) = (input, output) else {
         return usage();
     };
-    let result = if zh {
+    let result = if zh_count {
+        zh_count::run(&input, &output)
+    } else if zh {
         zh::run(&input, &output)
     } else {
         run(&input, &output)
