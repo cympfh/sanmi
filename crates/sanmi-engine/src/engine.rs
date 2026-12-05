@@ -14,6 +14,7 @@ use crate::dict::Dictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
+use crate::learn::{SharedLearner, Snapshot, WordIndex};
 use crate::zh::{ZhDictionary, ZhLattice};
 
 /// The raw keystrokes of the current composition.
@@ -134,6 +135,9 @@ pub struct Engine {
     zh_dict: Option<Arc<ZhDictionary>>,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
+    learner: Option<SharedLearner>,
+    learning: bool,
+    private: bool,
 }
 
 /// One phrase (文節) of an active conversion: input units `start..end`.
@@ -163,9 +167,53 @@ pub struct Conversion {
     zh: Option<ZhLattice>,
     pub segments: Vec<Segment>,
     pub focus: usize,
+    /// The user's learned words as of the start of this conversion.
+    user: Option<Arc<Snapshot>>,
+    /// Japanese: the reading with a pending tail resolved (`n` -> `ん`), one
+    /// char per input unit (empty if that does not line up).
+    finished: Vec<char>,
 }
 
 impl Conversion {
+    /// The learned words of this conversion's language.
+    fn user_words(&self) -> Option<&WordIndex> {
+        self.user.as_deref().and_then(|u| u.get(self.language))
+    }
+
+    /// What the user typed for `start..end`, in the form learned words are
+    /// keyed by: Japanese kana (none if letters remain), Chinese lowercase
+    /// pinyin letters.
+    fn learn_reading(&self, start: usize, end: usize) -> Option<String> {
+        match self.language {
+            Language::Japanese => {
+                let chars = self.finished.get(start..end)?;
+                if chars.is_empty() || !chars.iter().all(|c| !c.is_ascii()) {
+                    return None;
+                }
+                Some(chars.iter().collect())
+            }
+            Language::Chinese => {
+                let r = self.zh.as_ref()?.reading(start, end);
+                (!r.is_empty() && r.chars().all(|c| c.is_ascii_lowercase())).then_some(r)
+            }
+            Language::English => None,
+        }
+    }
+
+    /// Puts what the user learned for this phrase's reading first.
+    fn promote(&self, seg: &mut Segment) {
+        let Some(user) = self.user_words() else {
+            return;
+        };
+        if user.is_empty() {
+            return;
+        }
+        if let Some(r) = self.learn_reading(seg.start, seg.end) {
+            user.promote(&r, &mut seg.candidates);
+            seg.index = 0;
+        }
+    }
+
     /// The whole converted text.
     pub fn text(&self) -> String {
         self.segments.iter().map(|s| s.current()).collect()
@@ -231,7 +279,76 @@ impl Engine {
             zh_dict: None,
             conv: None,
             hint_cache: RefCell::new(None),
+            learner: None,
+            learning: config.learning,
+            private: false,
         }
+    }
+
+    /// Shares a learning history with this engine. Without one nothing is
+    /// learned and conversions use only the dictionaries.
+    pub fn set_learner(&mut self, learner: Option<SharedLearner>) {
+        self.learner = learner;
+        self.hint_cache.borrow_mut().take();
+    }
+
+    pub fn learner(&self) -> Option<&SharedLearner> {
+        self.learner.as_ref()
+    }
+
+    /// Marks the focused field as private (a password): nothing typed in it
+    /// is learned.
+    pub fn set_private(&mut self, private: bool) {
+        self.private = private;
+    }
+
+    /// The learned words to convert with (none if learning is off).
+    fn user_snapshot(&self) -> Option<Arc<Snapshot>> {
+        if !self.learning {
+            return None;
+        }
+        let l = self.learner.as_ref()?;
+        let mut l = l.lock().unwrap_or_else(|e| e.into_inner());
+        Some(l.snapshot())
+    }
+
+    /// Remembers the choices of the active conversion (reading -> chosen
+    /// surface, per phrase) as the user commits it. Call just before the
+    /// conversion is committed; the key handlers do this themselves.
+    pub fn learn_conversion(&mut self) {
+        if !self.learning || self.private {
+            return;
+        }
+        let (Some(learner), Some(c)) = (self.learner.as_ref(), self.conv.as_ref()) else {
+            return;
+        };
+        // (reading, surface, deliberately picked over the first candidate)
+        let mut items: Vec<(String, String, bool)> = Vec::new();
+        for seg in &c.segments {
+            let Some(reading) = c.learn_reading(seg.start, seg.end) else {
+                continue;
+            };
+            let surface = seg.current();
+            // Taking the default unchanged as plain text says nothing.
+            if surface == reading && (seg.index == 0 || c.language == Language::Chinese) {
+                continue;
+            }
+            items.push((reading, surface.to_string(), seg.index != 0));
+        }
+        if items.is_empty() {
+            return;
+        }
+        let lang = c.language;
+        let mut l = learner.lock().unwrap_or_else(|e| e.into_inner());
+        for (reading, surface, chosen) in items {
+            if chosen {
+                l.learn_chosen(lang, &reading, &surface);
+            } else {
+                l.learn(lang, &reading, &surface);
+            }
+        }
+        drop(l);
+        self.hint_cache.borrow_mut().take();
     }
 
     /// Sets the kana-kanji dictionary. Without one, conversion offers only
@@ -269,6 +386,7 @@ impl Engine {
         self.shift_preview = config.shift_preview;
         self.hint = config.hint;
         self.syllable_separator = config.syllable_separator;
+        self.learning = config.learning;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -486,11 +604,13 @@ impl Engine {
         if graph.is_empty() {
             return None;
         }
-        crate::convert::candidates(
+        let user = self.user_snapshot();
+        crate::convert::candidates_with(
             self.dict.as_deref(),
             &view,
             self.layouts.japanese.table.as_ref(),
             1,
+            user.as_deref().map(|u| &u.japanese),
         )
         .into_iter()
         .next()
@@ -506,9 +626,16 @@ impl Engine {
         // the real 1-best (that is how the candidate list keeps a raw
         // fallback). Ask for 2 and keep the first; `useful` drops it if it
         // is the raw letters.
-        crate::zh::convert_with(self.zh_dict.as_deref(), &pinyin, 2, self.syllable_separator)
-            .into_iter()
-            .next()
+        let user = self.user_snapshot();
+        crate::zh::convert_user(
+            self.zh_dict.as_deref(),
+            &pinyin,
+            2,
+            self.syllable_separator,
+            user.as_deref().map(|u| &u.chinese),
+        )
+        .into_iter()
+        .next()
     }
 
     /// The text that ends up in the document when the composition is
@@ -578,6 +705,9 @@ impl Engine {
             Step::Insert(c) => {
                 if let Some(conv) = self.conv.take() {
                     // Typing while a candidate is selected commits it.
+                    self.conv = Some(conv);
+                    self.learn_conversion();
+                    let conv = self.conv.take().expect("conversion was just put back");
                     let text = conv.text();
                     self.comp.clear();
                     self.comp.push(c);
@@ -590,6 +720,7 @@ impl Engine {
                 self.update()
             }
             Step::Space(shift) => {
+                self.learn_conversion();
                 let text = self.finish_text(shift) + " ";
                 self.reset();
                 Response::Commit { text }
@@ -613,7 +744,16 @@ impl Engine {
             return;
         }
         let dict = self.dict.clone();
-        let lattice = dict.as_deref().map(|d| Lattice::new(d, &graph));
+        let user = self.user_snapshot();
+        let finished: Vec<char> = self.kana_text().chars().collect();
+        let finished = if finished.len() == graph.len() {
+            finished
+        } else {
+            Vec::new()
+        };
+        let lattice = dict
+            .as_deref()
+            .map(|d| Lattice::new_with(d, &graph, user.as_deref().map(|u| &u.japanese)));
         let mut conv = Conversion {
             language: Language::Japanese,
             graph,
@@ -621,6 +761,8 @@ impl Engine {
             zh: None,
             segments: Vec::new(),
             focus: 0,
+            user,
+            finished,
         };
         let n = conv.graph.len();
         conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
@@ -633,24 +775,30 @@ impl Engine {
     /// ←/→ move between them, Shift+←/→ resize, each offers the N best.
     fn start_chinese_conversion(&mut self) {
         let pinyin = self.views().chinese;
-        let Some(zh) =
-            ZhLattice::with_separator(self.zh_dict.as_deref(), &pinyin, self.syllable_separator)
-        else {
+        let user = self.user_snapshot();
+        let Some(zh) = ZhLattice::with_user(
+            self.zh_dict.as_deref(),
+            &pinyin,
+            self.syllable_separator,
+            user.as_deref().map(|u| &u.chinese),
+        ) else {
             return;
         };
-        let segments = zh_segments(&zh, 0, zh.len());
-        if segments.is_empty() {
-            return;
-        }
         let graph = InputGraph::new(&KanaView { pieces: Vec::new() }, None);
-        self.conv = Some(Conversion {
+        let mut conv = Conversion {
             language: Language::Chinese,
             graph,
             lattice: None,
             zh: Some(zh),
-            segments,
+            segments: Vec::new(),
             focus: 0,
-        });
+            user,
+            finished: Vec::new(),
+        };
+        conv.segments = zh_segments(&conv, 0, conv.zh.as_ref().map_or(0, |z| z.len()));
+        if !conv.segments.is_empty() {
+            self.conv = Some(conv);
+        }
     }
 
     /// English: one phrase whose only candidate (for now) is the raw keys.
@@ -672,6 +820,8 @@ impl Engine {
                 index: 0,
             }],
             focus: 0,
+            user: None,
+            finished: Vec::new(),
         });
     }
 
@@ -756,13 +906,19 @@ impl Engine {
             };
             // The focused phrase is exactly `start..new_end`, even if its
             // best conversion would be several words.
-            let mut segments = vec![Segment {
+            let mut focused = Segment {
                 start,
                 end: new_end,
                 candidates: zh.candidates(start, new_end, CANDIDATE_LIMIT),
                 index: 0,
-            }];
-            segments.extend(zh_segments(zh, new_end, zh.len()));
+            };
+            c.promote(&mut focused);
+            let mut segments = vec![focused];
+            segments.extend(zh_segments(
+                c,
+                new_end,
+                c.zh.as_ref().map_or(0, |z| z.len()),
+            ));
             c.segments.truncate(c.focus);
             c.segments.extend(segments);
             return;
@@ -784,7 +940,7 @@ impl Engine {
             }
             end - 1
         };
-        let focused = Segment {
+        let mut focused = Segment {
             start,
             end: new_end,
             candidates: span_candidates(
@@ -798,6 +954,7 @@ impl Engine {
             ),
             index: 0,
         };
+        c.promote(&mut focused);
         let rest = segment_range(dict.as_deref(), c, new_end, n);
         c.segments.truncate(c.focus);
         c.segments.push(focused);
@@ -898,6 +1055,7 @@ impl Engine {
                 self.update()
             }
             Action::Commit => {
+                self.learn_conversion();
                 let text = self.finish_text(false);
                 self.reset();
                 Response::Commit { text }
@@ -963,33 +1121,44 @@ fn segment_range(
     };
     spans
         .into_iter()
-        .map(|(s, e, first)| Segment {
-            start: s,
-            end: e,
-            candidates: span_candidates(
-                dict,
-                c.lattice.as_ref(),
-                &c.graph,
-                s,
-                e,
-                first.as_deref(),
-                CANDIDATE_LIMIT,
-            ),
-            index: 0,
+        .map(|(s, e, first)| {
+            let mut seg = Segment {
+                start: s,
+                end: e,
+                candidates: span_candidates(
+                    dict,
+                    c.lattice.as_ref(),
+                    &c.graph,
+                    s,
+                    e,
+                    first.as_deref(),
+                    CANDIDATE_LIMIT,
+                ),
+                index: 0,
+            };
+            c.promote(&mut seg);
+            seg
         })
         .filter(|s| !s.candidates.is_empty())
         .collect()
 }
 
 /// Splits pinyin letters `start..end` into words with their candidates.
-fn zh_segments(zh: &ZhLattice, start: usize, end: usize) -> Vec<Segment> {
+fn zh_segments(c: &Conversion, start: usize, end: usize) -> Vec<Segment> {
+    let Some(zh) = c.zh.as_ref() else {
+        return Vec::new();
+    };
     zh.phrases(start, end)
         .into_iter()
-        .map(|(s, e)| Segment {
-            start: s,
-            end: e,
-            candidates: zh.candidates(s, e, CANDIDATE_LIMIT),
-            index: 0,
+        .map(|(s, e)| {
+            let mut seg = Segment {
+                start: s,
+                end: e,
+                candidates: zh.candidates(s, e, CANDIDATE_LIMIT),
+                index: 0,
+            };
+            c.promote(&mut seg);
+            seg
         })
         .filter(|s| !s.candidates.is_empty())
         .collect()

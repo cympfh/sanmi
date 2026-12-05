@@ -42,6 +42,10 @@ Conversion splits Japanese into phrases (文節). The focused phrase has a bold 
 
 All bindings are configurable in `config.toml`. Space has no binding by default.
 
+### Learning
+
+What you commit from a conversion is remembered per phrase, reading and language (Japanese and Chinese; English stays raw). The chosen surface becomes the first candidate next time (more uses and more recent use rank higher), and a phrase you chose also acts as a dictionary entry, so it shapes whole sentences and their segmentation. The history (at most 10,000 entries, least recently used dropped first) is `%APPDATA%\sanmi\history`, a plain TSV file. Every app shares it: saves merge under a lock file and other processes reload it when it changes. Nothing is learned in password fields. `[learning] enabled = false` turns learning off (the history is kept); the settings screen has the toggle and a button that erases the history.
+
 ## Planned
 
 - A merged candidate list across Japanese, Chinese and English, with segments that may mix languages

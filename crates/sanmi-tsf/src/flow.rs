@@ -52,8 +52,9 @@ pub trait Document {
     /// What [`Edit::Terminate`] leaves in the document (the engine's
     /// display text), or `None` without an engine.
     fn final_text(&self) -> Option<String>;
-    /// Drops the engine's composition state.
-    fn reset_engine(&mut self);
+    /// The composition was committed as shown: learn the conversion (if
+    /// any), then drop the engine's composition state.
+    fn learn_and_reset_engine(&mut self);
     /// The floating hints (first candidates) next to the composition.
     fn show_hints(&mut self);
     fn hide_hints(&mut self);
@@ -163,7 +164,7 @@ pub fn apply_edit<D: Document>(doc: &mut D, edit: Edit) -> Result<(), D::Error> 
                 let _ = doc.set_composition_text(&text, Style::Committed);
             }
             doc.end_composition()?;
-            doc.reset_engine();
+            doc.learn_and_reset_engine();
             Ok(())
         }
     }

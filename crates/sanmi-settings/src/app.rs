@@ -52,6 +52,9 @@ struct App {
     status: Option<(String, bool)>,
     confirm_close: bool,
     allow_close: bool,
+    /// Learned entries in the history file (None: unknown).
+    history_count: Option<usize>,
+    confirm_clear: bool,
 }
 
 fn usage() -> ! {
@@ -166,6 +169,8 @@ impl App {
             status: None,
             confirm_close: false,
             allow_close: false,
+            history_count: None,
+            confirm_clear: false,
         }
     }
 
@@ -648,6 +653,72 @@ impl App {
             "候補は {} で選びます (キー割り当ての「候補を番号で選ぶ」と同じ設定です).",
             self.model.bindings("select_candidate").join(" ")
         ));
+        ui.add_space(10.0);
+        self.learning_ui(ui);
+    }
+
+    /// The history file next to the settings file.
+    fn history_path(&self) -> PathBuf {
+        sanmi_engine::learn::history_path(self.path.parent().unwrap_or(std::path::Path::new(".")))
+    }
+
+    fn refresh_history_count(&mut self) {
+        let path = self.history_path();
+        self.history_count = path
+            .is_file()
+            .then(|| sanmi_engine::Learner::open(&path).len())
+            .or(Some(0));
+    }
+
+    fn learning_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("学習").strong());
+        ui.checkbox(
+            &mut self.model.learning,
+            "変換で選んだ候補を覚えて、次から先頭に出す",
+        );
+        ui.label(
+            "読みごと・言語ごとに覚えます. 選んだ文節は辞書の単語としても使われます. \
+             パスワード欄では覚えません. オフにしても履歴は消えません.",
+        );
+        if self.history_count.is_none() {
+            self.refresh_history_count();
+        }
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "学習済み: {} 件 (最大 {} 件)",
+                self.history_count.unwrap_or(0),
+                sanmi_engine::learn::MAX_ENTRIES
+            ));
+            if ui.button("件数を更新").clicked() {
+                self.refresh_history_count();
+            }
+        });
+        if self.confirm_clear {
+            ui.horizontal(|ui| {
+                ui.colored_label(WARN, "学習履歴をすべて消します. 元に戻せません.");
+                if ui
+                    .button(RichText::new("消す").color(WARN).strong())
+                    .clicked()
+                {
+                    self.confirm_clear = false;
+                    let ok = sanmi_engine::learn::clear_file(&self.history_path());
+                    self.refresh_history_count();
+                    self.status = Some(if ok {
+                        ("学習履歴を消去しました".to_string(), false)
+                    } else {
+                        (
+                            "学習履歴を消去できませんでした (他のアプリが使用中かも)".to_string(),
+                            true,
+                        )
+                    });
+                }
+                if ui.button("やめる").clicked() {
+                    self.confirm_clear = false;
+                }
+            });
+        } else if ui.button("学習履歴を消去...").clicked() {
+            self.confirm_clear = true;
+        }
     }
 
     fn close_modal(&mut self, ctx: &egui::Context) {

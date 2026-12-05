@@ -1,0 +1,439 @@
+//! Engine-level tests of learning: choices come back first, persist, and
+//! stay out of private fields and English.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::config::Config;
+use crate::engine::{Engine, Response};
+use crate::keys::{Key, KeyEvent, Modifiers};
+use crate::layout::Language;
+use crate::learn::{history_path, Learner, SharedLearner};
+
+fn ctrl(c: char) -> KeyEvent {
+    let mut m = Modifiers::NONE;
+    m.ctrl = true;
+    KeyEvent::new(Key::Char(c), m)
+}
+
+fn key(k: Key) -> KeyEvent {
+    KeyEvent::plain(k)
+}
+
+fn engine_with(toml: &str, learner: Option<SharedLearner>) -> Engine {
+    let cfg = Config::from_toml_str(
+        &format!("[layout.japanese]\ntable = \"builtin:romaji\"\n{toml}"),
+        Path::new("."),
+    )
+    .unwrap();
+    let mut e = Engine::new(cfg);
+    e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+    e.set_chinese_dictionary(Some(Arc::new(crate::zh::tests::fixture())));
+    e.set_learner(learner);
+    e
+}
+
+fn engine(learner: &SharedLearner) -> Engine {
+    engine_with("", Some(learner.clone()))
+}
+
+fn type_str(e: &mut Engine, s: &str) {
+    for c in s.chars() {
+        e.handle_key(&KeyEvent::ch(c));
+    }
+}
+
+fn texts(e: &Engine) -> Vec<String> {
+    e.conversion()
+        .unwrap()
+        .segments
+        .iter()
+        .map(|s| s.current().to_string())
+        .collect()
+}
+
+fn commit(e: &mut Engine) -> String {
+    match e.handle_key(&key(Key::Enter)) {
+        Response::Commit { text } => text,
+        r => panic!("{r:?}"),
+    }
+}
+
+fn learner() -> SharedLearner {
+    Learner::in_memory().shared()
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sanmi-learning-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Types `reading`, Ctrl+J, moves to candidate `n`, commits.
+fn pick_japanese(e: &mut Engine, reading: &str, n: usize) -> String {
+    type_str(e, reading);
+    e.handle_key(&ctrl('j'));
+    for _ in 0..n {
+        e.handle_key(&key(Key::Down));
+    }
+    commit(e)
+}
+
+#[test]
+fn japanese_choice_is_first_next_time() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(
+        &e.conversion().unwrap().candidates()[..3],
+        ["漢字", "感じ", "幹事"]
+    );
+    e.reset();
+
+    // The user picks 幹事 (third candidate).
+    assert_eq!(pick_japanese(&mut e, "kanji", 2), "幹事");
+
+    // Next time it leads, and the others follow in the old order.
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(
+        &e.conversion().unwrap().candidates()[..3],
+        ["幹事", "漢字", "感じ"]
+    );
+    assert_eq!(texts(&e), ["幹事"]);
+    // The hint (first Ctrl+J candidate) agrees.
+    e.reset();
+    type_str(&mut e, "kanji");
+    assert_eq!(e.hints(false).below.as_deref(), Some("幹事"));
+}
+
+#[test]
+fn a_new_choice_wins_over_a_habit_at_once() {
+    let l = learner();
+    let mut e = engine(&l);
+    // 漢字 (the default) accepted many times...
+    for _ in 0..5 {
+        type_str(&mut e, "kanji");
+        e.handle_key(&ctrl('j'));
+        commit(&mut e);
+    }
+    // ...then 幹事 picked once.
+    assert_eq!(pick_japanese(&mut e, "kanji", 2), "幹事");
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事"]);
+}
+
+#[test]
+fn another_engine_sharing_the_learner_sees_it() {
+    let l = learner();
+    let mut a = engine(&l);
+    let mut b = engine(&l);
+    pick_japanese(&mut a, "kanji", 1);
+    type_str(&mut b, "kanji");
+    b.handle_key(&ctrl('j'));
+    assert_eq!(texts(&b), ["感じ"]);
+}
+
+#[test]
+fn most_recent_and_most_frequent_win() {
+    let l = learner();
+    let mut e = engine(&l);
+    pick_japanese(&mut e, "kanji", 1); // 感じ
+    pick_japanese(&mut e, "kanji", 2); // then 幹事 (list is now 感じ, 漢字, 幹事)
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事"], "same count: most recent leads");
+    e.reset();
+    // 感じ twice more beats one 幹事.
+    for _ in 0..2 {
+        type_str(&mut e, "kanji");
+        e.handle_key(&ctrl('j'));
+        let i = e
+            .conversion()
+            .unwrap()
+            .candidates()
+            .iter()
+            .position(|c| c == "感じ")
+            .unwrap();
+        for _ in 0..i {
+            e.handle_key(&key(Key::Down));
+        }
+        commit(&mut e);
+    }
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["感じ"]);
+}
+
+#[test]
+fn each_phrase_is_learned_separately() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanjinihenkan");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["漢字に", "変換"]);
+    // Pick 幹事 for the first phrase, leave the second as it is.
+    e.handle_key(&key(Key::Down));
+    e.handle_key(&key(Key::Down));
+    let first = texts(&e)[0].clone();
+    assert_ne!(first, "漢字に");
+    commit(&mut e);
+    let l = l.lock().unwrap();
+    assert!(l
+        .history()
+        .get(Language::Japanese, "かんじに", &first)
+        .is_some());
+    assert!(l
+        .history()
+        .get(Language::Japanese, "へんかん", "変換")
+        .is_some());
+}
+
+#[test]
+fn learned_phrase_acts_as_a_dictionary_entry() {
+    let l = learner();
+    // A phrase the dictionary does not have, as one unit: it also fixes the
+    // segmentation (one phrase instead of 漢字に|変換).
+    l.lock()
+        .unwrap()
+        .learn(Language::Japanese, "かんじにへんかん", "幹事に返還");
+    let mut e = engine(&l);
+    type_str(&mut e, "kanjinihenkan");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事に返還"]);
+    // Part of it is not affected.
+    e.reset();
+    type_str(&mut e, "henkan");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["変換"]);
+}
+
+#[test]
+fn learned_word_shapes_the_sentence() {
+    let l = learner();
+    l.lock()
+        .unwrap()
+        .learn(Language::Japanese, "へんかん", "返還");
+    let mut e = engine(&l);
+    type_str(&mut e, "kanjinihenkan");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["漢字に", "返還"]);
+}
+
+#[test]
+fn katakana_choice_is_learned() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('i'));
+    assert_eq!(commit(&mut e), "カンジ");
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["カンジ"]);
+}
+
+#[test]
+fn typing_on_and_space_commit_learn_too() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
+    // Typing the next word commits the candidate.
+    assert!(matches!(
+        e.handle_key(&KeyEvent::ch('k')),
+        Response::CommitAndUpdate { .. }
+    ));
+    e.reset();
+    // Space commits too.
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
+    e.handle_key(&key(Key::Down));
+    e.handle_key(&key(Key::Space));
+    let l2 = l.lock().unwrap();
+    assert!(l2
+        .history()
+        .get(Language::Japanese, "かんじ", "感じ")
+        .is_some());
+    assert!(l2
+        .history()
+        .get(Language::Japanese, "かんじ", "幹事")
+        .is_some());
+}
+
+#[test]
+fn defaults_taken_as_plain_text_and_english_are_not_learned() {
+    let l = learner();
+    let mut e = engine(&l);
+    // Raw letters committed without conversion.
+    type_str(&mut e, "kanji");
+    commit(&mut e);
+    // English conversion.
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('e'));
+    commit(&mut e);
+    // A particle left as the default plain text.
+    type_str(&mut e, "ni");
+    e.handle_key(&ctrl('j'));
+    commit(&mut e);
+    assert!(
+        l.lock().unwrap().is_empty(),
+        "{:?}",
+        l.lock().unwrap().history()
+    );
+}
+
+#[test]
+fn escape_does_not_learn() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
+    e.handle_key(&key(Key::Escape));
+    e.handle_key(&key(Key::Escape));
+    assert!(l.lock().unwrap().is_empty());
+}
+
+#[test]
+fn private_fields_are_not_learned() {
+    let l = learner();
+    let mut e = engine(&l);
+    e.set_private(true);
+    assert_eq!(pick_japanese(&mut e, "kanji", 1), "感じ");
+    assert!(l.lock().unwrap().is_empty());
+    e.set_private(false);
+    pick_japanese(&mut e, "kanji", 1);
+    assert!(!l.lock().unwrap().is_empty());
+}
+
+#[test]
+fn learning_can_be_turned_off() {
+    let l = learner();
+    let mut off = engine_with("[learning]\nenabled = false\n", Some(l.clone()));
+    pick_japanese(&mut off, "kanji", 1);
+    assert!(l.lock().unwrap().is_empty());
+    // Existing history is neither used nor lost while off.
+    l.lock()
+        .unwrap()
+        .learn(Language::Japanese, "かんじ", "幹事");
+    type_str(&mut off, "kanji");
+    off.handle_key(&ctrl('j'));
+    assert_eq!(texts(&off), ["漢字"]);
+    off.reset();
+    // Back on at runtime, through the config.
+    off.set_config(Config::default());
+    off.set_config(
+        Config::from_toml_str(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n[learning]\nenabled = true\n",
+            Path::new("."),
+        )
+        .unwrap(),
+    );
+    type_str(&mut off, "kanji");
+    off.handle_key(&ctrl('j'));
+    assert_eq!(texts(&off), ["幹事"]);
+}
+
+#[test]
+fn without_a_learner_nothing_changes() {
+    let mut e = engine_with("", None);
+    assert_eq!(pick_japanese(&mut e, "kanji", 1), "感じ");
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["漢字"]);
+}
+
+#[test]
+fn history_survives_a_restart() {
+    let dir = temp_dir("restart");
+    let path = history_path(&dir);
+    {
+        let l = Learner::open(&path).shared();
+        let mut e = engine(&l);
+        pick_japanese(&mut e, "kanji", 2);
+        type_str(&mut e, "beijing");
+        e.handle_key(&ctrl('k'));
+        e.handle_key(&key(Key::Down));
+        commit(&mut e);
+        assert!(l.lock().unwrap().save());
+    }
+    let l = Learner::open(&path).shared();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事"]);
+    e.reset();
+    type_str(&mut e, "beijing");
+    e.handle_key(&ctrl('k'));
+    assert_ne!(texts(&e), ["北京"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn chinese_choice_is_first_next_time() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "beijing");
+    e.handle_key(&ctrl('k'));
+    assert_eq!(texts(&e), ["北京"]);
+    let alt = e.conversion().unwrap().candidates()[1].clone();
+    e.handle_key(&key(Key::Down));
+    assert_eq!(texts(&e), [alt.as_str()]);
+    commit(&mut e);
+
+    type_str(&mut e, "beijing");
+    e.handle_key(&ctrl('k'));
+    assert_eq!(texts(&e), [alt.as_str()]);
+    // The Ctrl+K hint agrees.
+    e.reset();
+    type_str(&mut e, "beijing");
+    assert_eq!(e.hints(false).above.as_deref(), Some(alt.as_str()));
+}
+
+#[test]
+fn chinese_learned_word_is_a_dictionary_entry() {
+    let l = learner();
+    // A word the dictionary lacks, typed with jianpin.
+    l.lock().unwrap().learn(Language::Chinese, "wobj", "我北京");
+    let mut e = engine(&l);
+    type_str(&mut e, "wobj");
+    e.handle_key(&ctrl('k'));
+    assert_eq!(texts(&e), ["我北京"]);
+    // The syllables can still be resized.
+    e.reset();
+    type_str(&mut e, "woaibeijing");
+    e.handle_key(&ctrl('k'));
+    assert_eq!(texts(&e), ["我", "爱", "北京"]);
+}
+
+#[test]
+fn chinese_raw_letters_are_not_learned() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "qvq");
+    e.handle_key(&ctrl('k'));
+    commit(&mut e);
+    assert!(l.lock().unwrap().is_empty());
+}
+
+#[test]
+fn chinese_shift_resize_keeps_working_with_learned_words() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "woaibeijing");
+    e.handle_key(&ctrl('k'));
+    commit(&mut e);
+    type_str(&mut e, "woaibeijing");
+    e.handle_key(&ctrl('k'));
+    e.handle_key(&key(Key::Right));
+    let before = texts(&e);
+    let mut shift = Modifiers::NONE;
+    shift.shift = true;
+    e.handle_key(&KeyEvent::new(Key::Right, shift));
+    assert_ne!(texts(&e), before);
+}

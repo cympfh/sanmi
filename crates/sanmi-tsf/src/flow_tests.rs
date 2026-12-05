@@ -18,7 +18,8 @@ use std::sync::Arc;
 use sanmi_engine::dict::{Builder, FLAG_ATTACH};
 use sanmi_engine::zh::ZhBuilder;
 use sanmi_engine::{
-    Config, Dictionary, Engine, Key, KeyEvent, Modifiers, Response, SegmentView, ZhDictionary,
+    Config, Dictionary, Engine, Key, KeyEvent, Learner, Modifiers, Response, SegmentView,
+    ZhDictionary,
 };
 
 use crate::flow::{self, Document, Style};
@@ -180,7 +181,8 @@ impl Document for View<'_> {
         Some(self.engine.display())
     }
 
-    fn reset_engine(&mut self) {
+    fn learn_and_reset_engine(&mut self) {
+        self.engine.learn_conversion();
         self.engine.reset();
     }
 
@@ -331,6 +333,8 @@ impl Ime {
         self.app.segments = None;
         self.app.hints_shown = false;
         self.app.candidates_shown = false;
+        // service.rs: the shown conversion stays in the document; learn it.
+        self.engine.learn_conversion();
         self.engine.reset();
     }
 
@@ -739,4 +743,37 @@ fn a_whole_line_in_a_strict_application() {
         .ctrl('k');
     i.key(Key::Enter);
     i.assert_doc("hello 今日わ 你好", None);
+}
+
+/// Picking the second candidate and committing it (Enter, focus loss, or
+/// the application ending the composition) makes it the first next time.
+#[test]
+fn chosen_candidates_are_learned_however_the_conversion_ends() {
+    type End = fn(&mut Ime);
+    let ends: [(&str, End); 3] = [
+        ("Enter", |i| {
+            i.key(Key::Enter);
+        }),
+        ("focus lost", |i| {
+            i.focus_lost();
+        }),
+        ("application", |i| i.app_terminates()),
+    ];
+    for (name, end) in ends {
+        let learner = Learner::in_memory().shared();
+        let mut i = ime();
+        i.engine.set_learner(Some(learner.clone()));
+        i.typ("hanus").ctrl('j');
+        i.assert_doc("", Some("漢字"));
+        i.key(Key::Down);
+        i.assert_doc("", Some("感じ"));
+        end(&mut i);
+        i.assert_doc("感じ", None);
+
+        let mut i = ime();
+        i.engine.set_learner(Some(learner));
+        i.typ("hanus").ctrl('j');
+        i.assert_ok();
+        assert_eq!(i.app.composition().as_deref(), Some("感じ"), "{name}");
+    }
 }

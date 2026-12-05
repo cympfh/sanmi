@@ -87,6 +87,7 @@ impl TextService_Impl {
             let mut engine = Engine::new(settings::load());
             engine.set_dictionary(settings::dictionary());
             engine.set_chinese_dictionary(settings::chinese_dictionary());
+            engine.set_learner(settings::learner());
             st.engine = Some(engine);
             st.eaten.clear();
         }
@@ -121,6 +122,9 @@ impl TextService_Impl {
         if self.is_composing() {
             return;
         }
+        // The learning history: save new choices (debounced) and pick up
+        // other processes' (cheap; rate limited inside).
+        settings::learner_tick();
         let now = Instant::now();
         {
             let st = self.state.borrow();
@@ -148,6 +152,7 @@ impl TextService_Impl {
 
     fn deactivate(&self) -> Result<()> {
         self.finish_composition();
+        settings::learner_flush();
         let (thread_mgr, tid, window) = {
             let mut st = self.state.borrow_mut();
             st.eaten.clear();
@@ -368,6 +373,11 @@ impl TextService_Impl {
         let comp = unsafe {
             let insert: ITfInsertAtSelection = ctx.cast()?;
             let range = insert.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[])?;
+            // Nothing typed into a password field is learned.
+            let private = is_password(ec, ctx, &range);
+            if let Some(e) = self.state.borrow_mut().engine.as_mut() {
+                e.set_private(private);
+            }
             let contexts: ITfContextComposition = ctx.cast()?;
             let sink: ITfCompositionSink = self.to_interface();
             contexts.StartComposition(ec, &range, &sink)?
@@ -620,8 +630,10 @@ impl Document for TsfDocument<'_> {
         self.svc.state.borrow().engine.as_ref().map(|e| e.display())
     }
 
-    fn reset_engine(&mut self) {
+    fn learn_and_reset_engine(&mut self) {
         if let Some(e) = self.svc.state.borrow_mut().engine.as_mut() {
+            // What was written is what the user got: learn it.
+            e.learn_conversion();
             e.reset();
         }
     }
@@ -661,6 +673,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, _foreground: BOOL) -> Result<()> {
         self.state.borrow_mut().eaten.clear();
         self.finish_composition();
+        // Leaving a window is a good moment to save new history.
+        settings::learner_flush();
         Ok(())
     }
 
@@ -711,6 +725,8 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         st.composition = None;
         st.composition_ctx = None;
         if let Some(e) = st.engine.as_mut() {
+            // The shown conversion stays in the document: learn it.
+            e.learn_conversion();
             e.reset();
         }
         Ok(())
@@ -732,5 +748,31 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
         } else {
             Err(E_INVALIDARG.into())
         }
+    }
+}
+
+/// Whether the field at `range` declares the password input scope.
+fn is_password(ec: u32, ctx: &ITfContext, range: &ITfRange) -> bool {
+    unsafe {
+        let Ok(prop) = ctx.GetProperty(&GUID_PROP_INPUTSCOPE) else {
+            return false;
+        };
+        let Ok(value) = prop.GetValue(ec, range) else {
+            return false;
+        };
+        let Ok(unknown) = windows::core::IUnknown::try_from(&value) else {
+            return false;
+        };
+        let Ok(scope) = unknown.cast::<ITfInputScope>() else {
+            return false;
+        };
+        let mut scopes: *mut InputScope = std::ptr::null_mut();
+        let mut count = 0u32;
+        if scope.GetInputScopes(&mut scopes, &mut count).is_err() || scopes.is_null() {
+            return false;
+        }
+        let found = std::slice::from_raw_parts(scopes, count as usize).contains(&IS_PASSWORD);
+        windows::Win32::System::Com::CoTaskMemFree(Some(scopes as *const _));
+        found
     }
 }

@@ -166,6 +166,8 @@ pub struct Model {
     pub hint: HintMode,
     /// `syllable_separator` (one character, or empty to disable).
     pub syllable_separator: String,
+    /// `[learning] enabled`.
+    pub learning: bool,
 }
 
 /// Default kana table spec (as written in `default.toml`).
@@ -225,6 +227,7 @@ impl Model {
                 .unwrap_or(true),
             hint: file.display.hint,
             syllable_separator: file.syllable_separator,
+            learning: file.learning.enabled,
         })
     }
 
@@ -471,6 +474,10 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
             "syllable_separator",
             Value::from(new.syllable_separator.as_str()),
         );
+    }
+    if old.learning != new.learning {
+        let t = table_at(&mut doc, &["learning"])?;
+        set_value(t, "enabled", Value::from(new.learning));
     }
     if old.japanese_table != new.japanese_table {
         let t = table_at(&mut doc, &["layout", "japanese"])?;
@@ -810,6 +817,23 @@ mod tests {
         assert_eq!(table_kind("gogyo.txt"), TableKind::Gogyo);
         assert_eq!(table_kind("builtin:romaji"), TableKind::Romaji);
         assert_eq!(table_kind("my.txt"), TableKind::Custom);
+    }
+
+    #[test]
+    fn writes_learning_toggle() {
+        let old = Model::defaults();
+        assert!(old.learning);
+        let mut new = old.clone();
+        new.learning = false;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        let loaded = Model::from_toml(&out).unwrap();
+        assert!(!loaded.learning);
+        assert!(out.contains("enabled = false"), "{out}");
+        // From an empty file too, and back on.
+        let out = apply("", &old, &new).unwrap();
+        assert!(!Model::from_toml(&out).unwrap().learning);
+        let back = apply(&out, &loaded, &old).unwrap();
+        assert!(Model::from_toml(&back).unwrap().learning);
     }
 
     #[test]
