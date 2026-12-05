@@ -43,7 +43,8 @@ function Uninstall-Machine {
         Get-ChildItem -LiteralPath $InstallDir -File | ForEach-Object {
             try { Remove-Item -LiteralPath $_.FullName -Force }
             catch {
-                $tmp = Join-Path $env:TEMP ("sanmi-" + [guid]::NewGuid() + ".dll")
+                $ext = if ($_.Extension) { $_.Extension } else { '.bin' }
+                $tmp = Join-Path $env:TEMP ("sanmi-" + [guid]::NewGuid() + $ext)
                 Move-Item -LiteralPath $_.FullName -Destination $tmp -Force
                 Write-Note "$($_.Name) is in use; moved to $tmp (delete it after a reboot)"
             }

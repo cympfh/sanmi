@@ -7,8 +7,9 @@
 //! 3. the bundled defaults
 
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
-use sanmi_engine::Config;
+use sanmi_engine::{Config, Dictionary};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
@@ -55,4 +56,29 @@ pub fn debug_log(msg: &str) {
             w.as_ptr(),
         ))
     };
+}
+
+/// The kana-kanji dictionary (`sanmi.dict`), memory-mapped once per process.
+/// Loaded from next to the DLL (`%ProgramFiles%\sanmi` after a normal
+/// install), not from `%APPDATA%`.
+pub fn dictionary() -> Option<Arc<Dictionary>> {
+    static DICT: OnceLock<Option<Arc<Dictionary>>> = OnceLock::new();
+    DICT.get_or_init(|| {
+        let mut paths = Vec::new();
+        if let Some(dir) = PathBuf::from(crate::globals::module_path()).parent() {
+            paths.push(dir.join("sanmi.dict"));
+        }
+        for p in paths {
+            if !p.is_file() {
+                continue;
+            }
+            match Dictionary::open(&p) {
+                Ok(d) => return Some(Arc::new(d)),
+                Err(e) => debug_log(&format!("sanmi: {e}")),
+            }
+        }
+        debug_log("sanmi: no sanmi.dict; conversion offers kana only");
+        None
+    })
+    .clone()
 }

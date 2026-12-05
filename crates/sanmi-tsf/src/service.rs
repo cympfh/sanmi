@@ -13,7 +13,7 @@ use windows::Win32::UI::TextServices::*;
 
 use crate::display_attr::{DisplayAttributeInfo, EnumDisplayAttributeInfo};
 use crate::edit::EditSession;
-use crate::globals::{wide, DllRef, GUID_ATTR_INPUT};
+use crate::globals::{wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT};
 use crate::sta::StaCell;
 use crate::{keyconv, settings};
 
@@ -22,8 +22,13 @@ struct State {
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
     composition: Option<ITfComposition>,
-    /// Atom of [`GUID_ATTR_INPUT`] for `GUID_PROP_ATTRIBUTE`.
+    /// The context in which [`State::composition`] was started. Used to end
+    /// it after focus has already moved away.
+    composition_ctx: Option<ITfContext>,
+    /// Atoms of [`GUID_ATTR_INPUT`] / [`GUID_ATTR_CONVERTED`] for
+    /// `GUID_PROP_ATTRIBUTE`.
     attr_atom: Option<u32>,
+    converted_atom: Option<u32>,
     engine: Option<Engine>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
@@ -43,11 +48,22 @@ pub struct TextService {
 
 /// What an edit session should do with the composition.
 enum Edit {
-    Update(String),
+    /// Show text; `true` if it is a selected conversion candidate.
+    Update(String, bool),
     Commit(String),
+    /// Commit the first text, then start a new composition with the second.
+    CommitAndStart(String, String),
     Cancel,
     /// End the composition, leaving the current text in the document.
     Terminate,
+}
+
+/// How composition text is decorated.
+#[derive(Clone, Copy)]
+enum Style {
+    Input,
+    Converted,
+    Committed,
 }
 
 impl TextService {
@@ -66,7 +82,9 @@ impl TextService_Impl {
             let mut st = self.state.borrow_mut();
             st.thread_mgr = Some(thread_mgr.clone());
             st.client_id = tid;
-            st.engine = Some(Engine::new(settings::load()));
+            let mut engine = Engine::new(settings::load());
+            engine.set_dictionary(settings::dictionary());
+            st.engine = Some(engine);
             st.eaten.clear();
         }
         let sink: ITfKeyEventSink = self.to_interface();
@@ -76,7 +94,10 @@ impl TextService_Impl {
             let categories: ITfCategoryMgr =
                 CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
             let atom = categories.RegisterGUID(&GUID_ATTR_INPUT)?;
-            self.state.borrow_mut().attr_atom = Some(atom);
+            let converted = categories.RegisterGUID(&GUID_ATTR_CONVERTED)?;
+            let mut st = self.state.borrow_mut();
+            st.attr_atom = Some(atom);
+            st.converted_atom = Some(converted);
         }
         Ok(())
     }
@@ -87,6 +108,7 @@ impl TextService_Impl {
             let mut st = self.state.borrow_mut();
             st.eaten.clear();
             st.composition = None;
+            st.composition_ctx = None;
             st.engine = None;
             (st.thread_mgr.take(), st.client_id)
         };
@@ -127,11 +149,24 @@ impl TextService_Impl {
         };
         let edit = match response {
             Response::NotHandled => return Ok(false),
-            Response::Update { .. } => Edit::Update(self.current_preview()),
+            // A conversion/candidate Update keeps its text even if Shift is
+            // held (Shift+Space = previous candidate). Other updates use the
+            // Shift raw-key preview when it is on.
+            Response::Update { display, converted } => {
+                if converted {
+                    Edit::Update(display, true)
+                } else {
+                    self.preview_edit()
+                }
+            }
             Response::Commit { text } => Edit::Commit(text),
+            Response::CommitAndUpdate { text, display } => Edit::CommitAndStart(text, display),
             Response::Cancel => Edit::Cancel,
         };
-        self.state.borrow_mut().eaten.insert(wparam.0);
+        self.state
+            .borrow_mut()
+            .eaten
+            .insert(keyconv::eaten_key(wparam));
         let context = pic.ok()?.clone();
         self.request_edit(context, edit)?;
         Ok(true)
@@ -173,14 +208,6 @@ impl TextService_Impl {
                 .is_some_and(|e| e.shift_preview_raw())
     }
 
-    fn current_preview(&self) -> String {
-        let st = self.state.borrow();
-        match st.engine.as_ref() {
-            Some(e) => e.preview_text(keyconv::modifiers().shift),
-            None => String::new(),
-        }
-    }
-
     /// Shift down/up only updates the displayed text; engine state is unchanged.
     /// Shift is eaten only while a composition is active (and the option is on).
     fn on_shift_preview(&self, pic: Ref<ITfContext>, wparam: WPARAM, down: bool) -> Result<bool> {
@@ -188,16 +215,37 @@ impl TextService_Impl {
             return Ok(false);
         }
         if down {
-            self.state.borrow_mut().eaten.insert(wparam.0);
+            self.state
+                .borrow_mut()
+                .eaten
+                .insert(keyconv::eaten_key(wparam));
         }
-        let text = self.current_preview();
+        let edit = self.preview_edit();
         let context = pic.ok()?.clone();
-        self.request_edit(context, Edit::Update(text))?;
+        self.request_edit(context, edit)?;
         Ok(true)
     }
 
-    /// Ends an open composition, leaving the text in the document. If an edit
-    /// session cannot be started, the local state is still dropped.
+    /// Composition text to show right now, including the Shift raw preview.
+    /// While Shift is held the raw keys are shown with the input (not
+    /// converted) underline, even if a candidate is selected.
+    fn preview_edit(&self) -> Edit {
+        let st = self.state.borrow();
+        let shift = keyconv::modifiers().shift;
+        match st.engine.as_ref() {
+            Some(e) => {
+                let text = e.preview_text(shift);
+                let converted = e.conversion().is_some() && !(shift && e.shift_preview_raw());
+                Edit::Update(text, converted)
+            }
+            None => Edit::Update(String::new(), false),
+        }
+    }
+
+    /// Ends an open composition, leaving the non-preview text in the document.
+    /// Prefers the context the composition was created in, because focus may
+    /// already have moved. If an edit session cannot be started, the local
+    /// state is still dropped.
     fn finish_composition(&self) {
         if self.state.borrow().composition.is_none() {
             if let Some(e) = self.state.borrow_mut().engine.as_mut() {
@@ -205,7 +253,12 @@ impl TextService_Impl {
             }
             return;
         }
-        let ctx = self.focus_context();
+        let ctx = self
+            .state
+            .borrow()
+            .composition_ctx
+            .clone()
+            .or_else(|| self.focus_context());
         if let Some(ctx) = ctx {
             if self
                 .request_edit_flags(ctx, Edit::Terminate, TF_ES_SYNC | TF_ES_READWRITE)
@@ -214,7 +267,7 @@ impl TextService_Impl {
                 return;
             }
         }
-        self.abandon_composition();
+        self.abandon_composition(None);
     }
 
     fn focus_context(&self) -> Option<ITfContext> {
@@ -222,35 +275,59 @@ impl TextService_Impl {
         unsafe { tm.GetFocus().and_then(|doc| doc.GetTop()) }.ok()
     }
 
-    fn abandon_composition(&self) {
-        let mut st = self.state.borrow_mut();
-        st.composition = None;
-        if let Some(e) = st.engine.as_mut() {
-            e.reset();
+    /// Drops the local composition and resets the engine. When `ec` is
+    /// present (the [`apply_edit`] error path, including
+    /// [`Edit::CommitAndStart`]), also ends the TSF composition so it is
+    /// not left open in the document.
+    fn abandon_composition(&self, ec: Option<u32>) {
+        let comp = {
+            let mut st = self.state.borrow_mut();
+            st.composition_ctx = None;
+            if let Some(e) = st.engine.as_mut() {
+                e.reset();
+            }
+            st.composition.take()
+        };
+        if let (Some(comp), Some(ec)) = (comp, ec) {
+            let _ = unsafe { comp.EndComposition(ec) };
         }
     }
 }
 
 impl TextService_Impl {
-    /// Runs inside an edit session.
+    /// Runs inside an edit session. On any error (including mid-way through
+    /// [`Edit::CommitAndStart`]), drop the composition pointer and reset the
+    /// engine so a half-applied edit cannot leave a dangling composition.
     fn apply_edit(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
         let result = self.apply_edit_inner(ec, ctx, edit);
         if result.is_err() {
-            self.abandon_composition();
+            self.abandon_composition(Some(ec));
         }
         result
     }
 
     fn apply_edit_inner(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
         match edit {
-            Edit::Update(text) => {
+            Edit::Update(text, converted) => {
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, true)
+                let style = if converted {
+                    Style::Converted
+                } else {
+                    Style::Input
+                };
+                self.set_composition_text(ec, ctx, &comp, &text, style)
             }
             Edit::Commit(text) => {
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, false)?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
                 self.end_composition(ec, &comp)
+            }
+            Edit::CommitAndStart(text, display) => {
+                let comp = self.ensure_composition(ec, ctx)?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
+                self.end_composition(ec, &comp)?;
+                let comp = self.ensure_composition(ec, ctx)?;
+                self.set_composition_text(ec, ctx, &comp, &display, Style::Input)
             }
             Edit::Cancel => {
                 let Some(comp) = self.state.borrow().composition.clone() else {
@@ -268,6 +345,13 @@ impl TextService_Impl {
                 let Some(comp) = self.state.borrow().composition.clone() else {
                     return Ok(());
                 };
+                // Shift may be held, in which case the composition is showing
+                // raw letters. Put back the kana (or the selected candidate)
+                // so those letters are not left in the document.
+                let text = self.state.borrow().engine.as_ref().map(|e| e.display());
+                if let Some(text) = text {
+                    let _ = self.set_composition_text(ec, ctx, &comp, &text, Style::Committed);
+                }
                 self.end_composition(ec, &comp)?;
                 if let Some(e) = self.state.borrow_mut().engine.as_mut() {
                     e.reset();
@@ -288,7 +372,9 @@ impl TextService_Impl {
             let sink: ITfCompositionSink = self.to_interface();
             contexts.StartComposition(ec, &range, &sink)?
         };
-        self.state.borrow_mut().composition = Some(comp.clone());
+        let mut st = self.state.borrow_mut();
+        st.composition = Some(comp.clone());
+        st.composition_ctx = Some(ctx.clone());
         Ok(comp)
     }
 
@@ -298,21 +384,28 @@ impl TextService_Impl {
         ctx: &ITfContext,
         comp: &ITfComposition,
         text: &str,
-        underline: bool,
+        style: Style,
     ) -> Result<()> {
-        let atom = self.state.borrow().attr_atom;
+        let atom = {
+            let st = self.state.borrow();
+            match style {
+                Style::Input => st.attr_atom,
+                Style::Converted => st.converted_atom,
+                Style::Committed => None,
+            }
+        };
         unsafe {
             let range = comp.GetRange()?;
             range.SetText(ec, 0, &wide(text))?;
             let prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
-            match (underline, atom) {
-                (true, Some(atom)) => {
+            match atom {
+                Some(atom) => {
                     let mut var = VARIANT::default();
                     (*var.Anonymous.Anonymous).vt = VT_I4;
                     (*var.Anonymous.Anonymous).Anonymous.lVal = atom as i32;
                     prop.SetValue(ec, &range, &var)?;
                 }
-                _ => prop.Clear(ec, &range)?,
+                None => prop.Clear(ec, &range)?,
             }
             // Put the caret at the end of the composition.
             let caret = range.Clone()?;
@@ -331,7 +424,10 @@ impl TextService_Impl {
     }
 
     fn end_composition(&self, ec: u32, comp: &ITfComposition) -> Result<()> {
-        self.state.borrow_mut().composition = None;
+        let mut st = self.state.borrow_mut();
+        st.composition = None;
+        st.composition_ctx = None;
+        drop(st);
         unsafe { comp.EndComposition(ec) }
     }
 }
@@ -364,7 +460,12 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        Ok(self.state.borrow().eaten.contains(&wparam.0).into())
+        Ok(self
+            .state
+            .borrow()
+            .eaten
+            .contains(&keyconv::eaten_key(wparam))
+            .into())
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
@@ -372,11 +473,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        let eaten = self.state.borrow_mut().eaten.remove(&wparam.0);
+        let eaten = self
+            .state
+            .borrow_mut()
+            .eaten
+            .remove(&keyconv::eaten_key(wparam));
         if eaten && keyconv::is_shift_key(wparam) && self.is_composing() {
-            let text = self.current_preview();
+            let edit = self.preview_edit();
             if let Ok(context) = pic.ok().cloned() {
-                let _ = self.request_edit(context, Edit::Update(text));
+                let _ = self.request_edit(context, edit);
             }
         }
         Ok(eaten.into())
@@ -393,6 +498,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         // text is shown stays in the document; drop our state.
         let mut st = self.state.borrow_mut();
         st.composition = None;
+        st.composition_ctx = None;
         if let Some(e) = st.engine.as_mut() {
             e.reset();
         }
@@ -409,8 +515,9 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
         if guid.is_null() {
             return Err(E_INVALIDARG.into());
         }
-        if unsafe { *guid } == GUID_ATTR_INPUT {
-            Ok(DisplayAttributeInfo::new().into())
+        let guid = unsafe { *guid };
+        if crate::display_attr::attribute(&guid).is_some() {
+            Ok(DisplayAttributeInfo::new(guid).into())
         } else {
             Err(E_INVALIDARG.into())
         }

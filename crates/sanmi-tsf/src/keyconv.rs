@@ -86,3 +86,14 @@ pub fn is_shift_key(wparam: WPARAM) -> bool {
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT
     )
 }
+
+/// Key identity used in the "eaten key-down" set. Left, right and generic
+/// Shift are the same key, so a key-up of VK_SHIFT still matches a key-down
+/// of VK_LSHIFT or VK_RSHIFT (and the other way around).
+pub fn eaten_key(wparam: WPARAM) -> usize {
+    if is_shift_key(wparam) {
+        VK_SHIFT.0 as usize
+    } else {
+        wparam.0
+    }
+}

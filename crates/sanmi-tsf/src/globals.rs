@@ -9,6 +9,8 @@ pub const CLSID_SANMI: GUID = GUID::from_u128(0x89751e2f_34bb_47b6_a0a9_3ce45c8e
 pub const GUID_PROFILE: GUID = GUID::from_u128(0x73d3cc0c_bfe0_48b4_83f1_60f4a13d3b6e);
 /// GUID of the display attribute for text being composed.
 pub const GUID_ATTR_INPUT: GUID = GUID::from_u128(0x3ab559fc_08c4_4b31_9ccb_5e67b0a00962);
+/// GUID of the display attribute for a selected conversion candidate.
+pub const GUID_ATTR_CONVERTED: GUID = GUID::from_u128(0xafc910cc_9430_468a_a5d2_d8965cbb936f);
 
 /// Japanese (ja-JP).
 pub const LANGID_JAPANESE: u16 = 0x0411;

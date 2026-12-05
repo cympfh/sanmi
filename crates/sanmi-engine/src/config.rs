@@ -113,6 +113,10 @@ pub struct KeysSection {
     pub backspace: Vec<String>,
     #[serde(default = "d_cancel")]
     pub cancel: Vec<String>,
+    #[serde(default = "d_next_candidate")]
+    pub next_candidate: Vec<String>,
+    #[serde(default = "d_prev_candidate")]
+    pub prev_candidate: Vec<String>,
 }
 
 fn v(s: &[&str]) -> Vec<String> {
@@ -139,6 +143,12 @@ fn d_backspace() -> Vec<String> {
 fn d_cancel() -> Vec<String> {
     v(&["Escape"])
 }
+fn d_next_candidate() -> Vec<String> {
+    v(&["Down", "Right"])
+}
+fn d_prev_candidate() -> Vec<String> {
+    v(&["Up", "Left", "Shift+Space"])
+}
 
 impl Default for KeysSection {
     fn default() -> Self {
@@ -150,6 +160,8 @@ impl Default for KeysSection {
             commit_english: d_commit_english(),
             backspace: d_backspace(),
             cancel: d_cancel(),
+            next_candidate: d_next_candidate(),
+            prev_candidate: d_prev_candidate(),
         }
     }
 }
@@ -157,20 +169,25 @@ impl Default for KeysSection {
 /// What a bound key does while a composition is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
-    /// Convert with all languages mixed (milestone 1: no-op).
+    /// Convert with all languages mixed (for now: Japanese). While
+    /// converting: next candidate.
     ConvertAuto,
-    /// Convert as Japanese only (milestone 1: no-op).
+    /// Convert as Japanese only. While converting: next candidate.
     ConvertJapanese,
-    /// Convert as Chinese only (milestone 1: no-op).
+    /// Convert as Chinese only (not implemented yet: no-op).
     ConvertChinese,
-    /// Commit the current text (milestone 1: the Japanese view).
+    /// Commit the current text (the selected candidate while converting).
     Commit,
     /// Commit the raw keys as English.
     CommitEnglish,
-    /// Remove the last raw keystroke.
+    /// Remove the last raw keystroke. While converting: back to the kana.
     Backspace,
-    /// Discard the composition.
+    /// Discard the composition. While converting: back to the kana.
     Cancel,
+    /// Next conversion candidate (starts conversion while composing).
+    NextCandidate,
+    /// Previous conversion candidate.
+    PrevCandidate,
 }
 
 /// Resolved key bindings.
@@ -182,7 +199,7 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 7] = [
+        let groups: [(&Vec<String>, Action); 9] = [
             (&keys.convert_auto, Action::ConvertAuto),
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
@@ -190,6 +207,8 @@ impl Bindings {
             (&keys.commit_english, Action::CommitEnglish),
             (&keys.backspace, Action::Backspace),
             (&keys.cancel, Action::Cancel),
+            (&keys.next_candidate, Action::NextCandidate),
+            (&keys.prev_candidate, Action::PrevCandidate),
         ];
         for (specs, action) in groups {
             for s in specs {

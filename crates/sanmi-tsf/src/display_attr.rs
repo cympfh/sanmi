@@ -4,12 +4,30 @@ use windows::core::{implement, Result, BOOL, BSTR, GUID};
 use windows::Win32::Foundation::{E_INVALIDARG, S_FALSE};
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeInfo_Impl, TF_ATTR_INPUT, TF_CT_NONE, TF_DA_COLOR, TF_DISPLAYATTRIBUTE,
-    TF_LS_SOLID,
+    ITfDisplayAttributeInfo_Impl, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE, TF_DA_COLOR,
+    TF_DISPLAYATTRIBUTE, TF_LS_SOLID,
 };
 
-use crate::globals::{DllRef, GUID_ATTR_INPUT};
+use crate::globals::{DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT};
 use crate::sta::StaCell;
+
+/// Attribute for `guid`: thin underline while typing, bold underline for a
+/// selected conversion candidate.
+pub fn attribute(guid: &GUID) -> Option<TF_DISPLAYATTRIBUTE> {
+    if *guid == GUID_ATTR_INPUT {
+        Some(input_attribute())
+    } else if *guid == GUID_ATTR_CONVERTED {
+        Some(TF_DISPLAYATTRIBUTE {
+            fBoldLine: BOOL::from(true),
+            bAttr: TF_ATTR_TARGET_CONVERTED,
+            ..input_attribute()
+        })
+    } else {
+        None
+    }
+}
+
+pub const ATTRIBUTES: [GUID; 2] = [GUID_ATTR_INPUT, GUID_ATTR_CONVERTED];
 
 pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
     let none = TF_DA_COLOR {
@@ -28,12 +46,14 @@ pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
 
 #[implement(ITfDisplayAttributeInfo)]
 pub struct DisplayAttributeInfo {
+    guid: GUID,
     _dll: DllRef,
 }
 
 impl DisplayAttributeInfo {
-    pub fn new() -> Self {
+    pub fn new(guid: GUID) -> Self {
         DisplayAttributeInfo {
+            guid,
             _dll: DllRef::new(),
         }
     }
@@ -41,18 +61,22 @@ impl DisplayAttributeInfo {
 
 impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
     fn GetGUID(&self) -> Result<GUID> {
-        Ok(GUID_ATTR_INPUT)
+        Ok(self.guid)
     }
 
     fn GetDescription(&self) -> Result<BSTR> {
-        Ok(BSTR::from("sanmi input"))
+        Ok(BSTR::from(if self.guid == GUID_ATTR_CONVERTED {
+            "sanmi converted"
+        } else {
+            "sanmi input"
+        }))
     }
 
     fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> Result<()> {
         if pda.is_null() {
             return Err(E_INVALIDARG.into());
         }
-        unsafe { *pda = input_attribute() };
+        unsafe { *pda = attribute(&self.guid).unwrap_or_else(input_attribute) };
         Ok(())
     }
 
@@ -65,7 +89,7 @@ impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
     }
 }
 
-/// Enumerates the single display attribute.
+/// Enumerates the display attributes.
 #[implement(IEnumTfDisplayAttributeInfo)]
 pub struct EnumDisplayAttributeInfo {
     index: StaCell<u32>,
@@ -81,7 +105,7 @@ impl EnumDisplayAttributeInfo {
     }
 }
 
-const COUNT: u32 = 1;
+const COUNT: u32 = ATTRIBUTES.len() as u32;
 
 impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
     fn Clone(&self) -> Result<IEnumTfDisplayAttributeInfo> {
@@ -101,8 +125,9 @@ impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
                 return Err(E_INVALIDARG.into());
             }
             unsafe {
-                out.add(n as usize)
-                    .write(Some(DisplayAttributeInfo::new().into()))
+                out.add(n as usize).write(Some(
+                    DisplayAttributeInfo::new(ATTRIBUTES[*index as usize]).into(),
+                ))
             };
             n += 1;
             *index += 1;

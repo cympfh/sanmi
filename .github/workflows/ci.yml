@@ -33,6 +33,9 @@ jobs:
       - run: cargo clippy -p sanmi-tsf --release -- -D warnings
       - run: cargo test -p sanmi-engine
       - run: cargo build -p sanmi-tsf --release
+      - name: Build dictionary (Mozc OSS)
+        shell: bash
+        run: tools/build_dict.sh
       - name: Check PowerShell scripts parse
         shell: pwsh
         run: |
@@ -52,6 +55,7 @@ jobs:
           Copy-Item scripts/*.ps1 $out
           Copy-Item config/default.toml $out
           Copy-Item crates/sanmi-engine/data/gogyo.txt, crates/sanmi-engine/data/romaji.txt $out
+          Copy-Item target/dict/* $out
           Copy-Item README.md, README.ja.md, LICENSE, THIRD_PARTY_NOTICES.md $out
       - uses: actions/upload-artifact@v7
         with:
