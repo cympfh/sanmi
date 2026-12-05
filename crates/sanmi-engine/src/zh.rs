@@ -552,7 +552,10 @@ fn edges(dict: Option<&ZhDictionary>, input: &Input) -> Vec<Edge> {
             w.syllable_start(root, fst::raw::Output::zero(), start, 0, 0);
             visits = w.visits;
             let start = w.start;
-            for ((end, v), (abbrev, sylends)) in w.found {
+            // Sorted, so equal-cost conversions always rank the same way.
+            let mut found: Vec<_> = w.found.into_iter().collect();
+            found.sort_unstable_by_key(|(k, _)| *k);
+            for ((end, v), (abbrev, sylends)) in found {
                 let extra = WORD_COST
                     + abbrev * ABBREV_COST
                     + if abbrev > 0 && sylends.len() == 1 {
@@ -719,7 +722,7 @@ impl ZhLattice {
                     cands.push((c + e.cost, ei, r));
                 }
             }
-            cands.sort_unstable_by_key(|c| c.0);
+            cands.sort_unstable_by_key(|c| (c.0, c.1, c.2));
             cands.truncate(k * 4);
             best[p - start] = cands;
         }
@@ -805,7 +808,7 @@ pub(crate) mod tests {
             ("bei", 800, "被"),
             ("jing", 900, "经"),
             ("bu", 600, "不"),
-            ("ji", 900, "几"),
+            ("ji", 850, "几"),
             ("xi an", 1200, "西安"),
             ("xian", 900, "先"),
             ("xi", 1000, "西"),
