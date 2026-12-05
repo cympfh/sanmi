@@ -234,6 +234,107 @@ pub fn to_katakana(s: &str) -> String {
         .collect()
 }
 
+/// Hiragana and full-width katakana to half-width katakana (voiced marks
+/// become separate ﾞ / ﾟ). Other characters are kept.
+pub fn to_halfwidth_katakana(s: &str) -> String {
+    const BASE: &[(char, char)] = &[
+        ('ア', 'ｱ'),
+        ('ァ', 'ｧ'),
+        ('イ', 'ｲ'),
+        ('ィ', 'ｨ'),
+        ('ウ', 'ｳ'),
+        ('ゥ', 'ｩ'),
+        ('エ', 'ｴ'),
+        ('ェ', 'ｪ'),
+        ('オ', 'ｵ'),
+        ('ォ', 'ｫ'),
+        ('カ', 'ｶ'),
+        ('キ', 'ｷ'),
+        ('ク', 'ｸ'),
+        ('ケ', 'ｹ'),
+        ('コ', 'ｺ'),
+        ('サ', 'ｻ'),
+        ('シ', 'ｼ'),
+        ('ス', 'ｽ'),
+        ('セ', 'ｾ'),
+        ('ソ', 'ｿ'),
+        ('タ', 'ﾀ'),
+        ('チ', 'ﾁ'),
+        ('ツ', 'ﾂ'),
+        ('ッ', 'ｯ'),
+        ('テ', 'ﾃ'),
+        ('ト', 'ﾄ'),
+        ('ナ', 'ﾅ'),
+        ('ニ', 'ﾆ'),
+        ('ヌ', 'ﾇ'),
+        ('ネ', 'ﾈ'),
+        ('ノ', 'ﾉ'),
+        ('ハ', 'ﾊ'),
+        ('ヒ', 'ﾋ'),
+        ('フ', 'ﾌ'),
+        ('ヘ', 'ﾍ'),
+        ('ホ', 'ﾎ'),
+        ('マ', 'ﾏ'),
+        ('ミ', 'ﾐ'),
+        ('ム', 'ﾑ'),
+        ('メ', 'ﾒ'),
+        ('モ', 'ﾓ'),
+        ('ヤ', 'ﾔ'),
+        ('ャ', 'ｬ'),
+        ('ユ', 'ﾕ'),
+        ('ュ', 'ｭ'),
+        ('ヨ', 'ﾖ'),
+        ('ョ', 'ｮ'),
+        ('ラ', 'ﾗ'),
+        ('リ', 'ﾘ'),
+        ('ル', 'ﾙ'),
+        ('レ', 'ﾚ'),
+        ('ロ', 'ﾛ'),
+        ('ワ', 'ﾜ'),
+        ('ヲ', 'ｦ'),
+        ('ン', 'ﾝ'),
+        ('ー', 'ｰ'),
+        ('・', '･'),
+        ('「', '｢'),
+        ('」', '｣'),
+        ('。', '｡'),
+        ('、', '､'),
+        ('゛', 'ﾞ'),
+        ('゜', 'ﾟ'),
+    ];
+    let half = |c: char| BASE.iter().find(|(f, _)| *f == c).map(|(_, h)| *h);
+    let mut out = String::new();
+    for c in to_katakana(s).chars() {
+        if let Some(h) = half(c) {
+            out.push(h);
+            continue;
+        }
+        if c == 'ヴ' {
+            out.push_str("ｳﾞ");
+            continue;
+        }
+        let u = c as u32;
+        // Voiced (ガ = カ + 1) and semi-voiced (パ = ハ + 2) katakana.
+        let voiced = "ガギグゲゴザジズゼゾダヂヅデドバビブベボ".contains(c);
+        let semi = "パピプペポ".contains(c);
+        let base = if voiced {
+            char::from_u32(u - 1).and_then(half)
+        } else if semi {
+            char::from_u32(u - 2).and_then(half)
+        } else {
+            None
+        };
+        match base {
+            Some(b) => {
+                out.push(b);
+                out.push(if voiced { 'ﾞ' } else { 'ﾟ' });
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
 /// One piece of the Japanese view of a composition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KanaPiece {
@@ -290,6 +391,12 @@ impl fmt::Display for KanaView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halfwidth_katakana() {
+        assert_eq!(to_halfwidth_katakana("がっこうパンヴィkー"), "ｶﾞｯｺｳﾊﾟﾝｳﾞｨkｰ");
+        assert_eq!(to_halfwidth_katakana("カナ。"), "ｶﾅ｡");
+    }
 
     fn gogyo(keys: &str) -> String {
         KanaTable::gogyo().convert(keys).to_string()

@@ -108,7 +108,9 @@ tools/gen_romaji.py   romaji.txt の生成スクリプト
 - Space はアクションではない。合成中に押すと、表示しているもの（打ったキーのまま、変換中なら表示している候補、Shift を押していればかな）を確定し、その後ろに半角空白を入れる。合成していなければアプリに渡す。したがって合成文字列はいつも「最後の空白のあとの語」で、変換キーはその語だけを変換する。
 - 表示の初期値は `display_default = "raw"`（打ったキーのまま）。`"kana"` にするとかなの読みを表示する。`shift_preview = true` なら Shift を押しているあいだだけ逆の表示にする（初期値では、かな）。変換中は Shift を押しても変換結果を表示し続ける（Shift+← → で文節を伸縮するため）。古い `shift_preview_raw` も読める。
 - Enter は表示しているものを確定する（初期値では打ったキーのまま）。かなで確定したいときは Shift を押したまま Space か、Ctrl+J の候補にあるひらがなを選ぶ。
-- 変換キー: `convert_japanese = ["Ctrl+J"]`, `convert_chinese = ["Ctrl+K"]`, `convert_english = ["Ctrl+E"]`, `commit_katakana = ["Ctrl+I"]`。Ctrl+E は語を打ったキーのままに戻す変換で、確定はしない（いずれ綴りの候補を足し、打ったままの綴りを先頭にする）。Shift+Enter (`commit_english`) は Ctrl+E のあと Enter と同じ。どの変換キーも合成中だけ受け取り、合成していなければアプリに渡す。中国語も同じ流れで、Ctrl+K は最後の空白のあとの語を変換する。もう一度押すと次の候補。候補の巡回は ↓・Tab / ↑・Shift+Tab と数字キーでもでき、これらは変換中だけ効く（変換していないときは無視）。
+- 変換キー: `convert_japanese = ["Ctrl+J"]`, `convert_chinese = ["Ctrl+K"]`, `convert_english = ["Ctrl+E"]`, `convert_katakana = ["Ctrl+I"]`, `convert_halfwidth_katakana = ["Ctrl+O"]`。Ctrl+E は語を打ったキーのままに戻す変換で、確定はしない（いずれ綴りの候補を足し、打ったままの綴りを先頭にする）。Shift+Enter (`commit_english`) は Ctrl+E のあと Enter と同じ。どの変換キーも合成中だけ受け取り、合成していなければアプリに渡す。中国語も同じ流れで、Ctrl+K は最後の空白のあとの語を変換する。もう一度押すと次の候補。候補の巡回は ↓・Tab / ↑・Shift+Tab と数字キーでもでき、これらは変換中だけ効く（変換していないときは無視）。
 - Alt には初期値で何も割り当てない。割り当てのない Alt は合成中でもアプリに渡す（右 Alt を使うショートカットを食べないため）。古い `convert_auto` は読めるが無視する。
 
 - 設定ファイルは初期値の上に重ねる（書いたキーだけが初期値を上書きする）。以前のインストーラーは初期値をまるごと書き出していたので、昔の初期値のまま残っている割り当て（`convert_japanese = ["RAlt"]`、`convert_chinese = ["LAlt"]` など）は「書いていない」として今の初期値を使う。
+- Ctrl+I / Ctrl+O は確定しない変換。変換していなければ語全体を一つの文節にして、かなの読み（解決できない英字はそのまま）の全角 / 半角カタカナを選ぶ。日本語の変換中は注目している文節だけを変える。確定は Enter か、次の文字を打ったとき。古い `commit_katakana` も読める（`convert_katakana` の別名）。
+

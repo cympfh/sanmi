@@ -161,8 +161,14 @@ pub struct KeysSection {
     pub next_page: Vec<String>,
     #[serde(default = "d_prev_page")]
     pub prev_page: Vec<String>,
-    #[serde(default = "d_commit_katakana")]
-    pub commit_katakana: Vec<String>,
+    #[serde(default = "d_convert_katakana")]
+    pub convert_katakana: Vec<String>,
+    #[serde(default = "d_convert_halfwidth_katakana")]
+    pub convert_halfwidth_katakana: Vec<String>,
+    /// Old name of `convert_katakana` (still accepted; used when
+    /// `convert_katakana` is not set).
+    #[serde(default)]
+    pub commit_katakana: Option<Vec<String>>,
 }
 
 fn v(s: &[&str]) -> Vec<String> {
@@ -216,8 +222,11 @@ fn d_next_page() -> Vec<String> {
 fn d_prev_page() -> Vec<String> {
     v(&["PageUp"])
 }
-fn d_commit_katakana() -> Vec<String> {
+fn d_convert_katakana() -> Vec<String> {
     v(&["Ctrl+I"])
+}
+fn d_convert_halfwidth_katakana() -> Vec<String> {
+    v(&["Ctrl+O"])
 }
 
 /// Bindings that were written into settings files as earlier defaults.
@@ -264,6 +273,11 @@ impl KeysSection {
         );
         fix("next_candidate", &mut k.next_candidate, &d.next_candidate);
         fix("prev_candidate", &mut k.prev_candidate, &d.prev_candidate);
+        if let Some(old) = &self.commit_katakana {
+            if k.convert_katakana == d.convert_katakana {
+                k.convert_katakana = old.clone();
+            }
+        }
         k
     }
 }
@@ -288,7 +302,9 @@ impl Default for KeysSection {
             select_candidate: d_select_candidate(),
             next_page: d_next_page(),
             prev_page: d_prev_page(),
-            commit_katakana: d_commit_katakana(),
+            convert_katakana: d_convert_katakana(),
+            convert_halfwidth_katakana: d_convert_halfwidth_katakana(),
+            commit_katakana: None,
         }
     }
 }
@@ -329,9 +345,11 @@ pub enum Action {
     NextPage,
     /// While converting: previous page of candidates.
     PrevPage,
-    /// Commit as full-width katakana (the whole reading, or the focused
-    /// phrase while converting).
-    CommitKatakana,
+    /// Convert to full-width katakana (the word's reading, or the focused
+    /// phrase while converting). Does not commit.
+    ConvertKatakana,
+    /// Like [`Action::ConvertKatakana`], half-width.
+    ConvertHalfwidthKatakana,
 }
 
 impl Action {
@@ -364,7 +382,7 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 16] = [
+        let groups: [(&Vec<String>, Action); 17] = [
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
@@ -380,7 +398,11 @@ impl Bindings {
             (&keys.shrink_segment, Action::ShrinkSegment),
             (&keys.next_page, Action::NextPage),
             (&keys.prev_page, Action::PrevPage),
-            (&keys.commit_katakana, Action::CommitKatakana),
+            (&keys.convert_katakana, Action::ConvertKatakana),
+            (
+                &keys.convert_halfwidth_katakana,
+                Action::ConvertHalfwidthKatakana,
+            ),
         ];
         let parse = |s: &String| -> Result<KeySpec, ConfigError> {
             s.parse().map_err(|e| ConfigError::Key(format!("{e}")))
