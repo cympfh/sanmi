@@ -10,11 +10,23 @@
 # is explicit: Ctrl+J (Japanese), Ctrl+K (Chinese), Ctrl+I (katakana).
 #
 # What the composition shows while typing: "raw" (the keys as typed) or
-# "kana" (the Japanese kana reading). Enter/Space commit what is shown.
+# "kana" (the Japanese kana reading). Enter/Space commit the typed keys
+# (or the conversion). The parenthetical hint is display only and is
+# never committed.
 display_default = "raw"
 # While Shift is held, show the other view (with "raw": the kana reading).
 # Display only.
 shift_preview = true
+
+# Preview in parentheses after the typed keys, so you can check the
+# reading without converting. Hidden when a side has no candidate or
+# equals the typed keys, and while Shift already shows kana.
+#   "ja+zh"  first Ctrl+J candidate / first Ctrl+K candidate
+#            e.g. nihao (にはお / 你好)
+#   "kana"   the Japanese kana reading, e.g. hgnlsksma (こんにちわ)
+#   "off"    no preview
+[display]
+hint = "ja+zh"
 
 # ---------------------------------------------------------------------------
 # Per-language layouts

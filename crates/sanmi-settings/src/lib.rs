@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use sanmi_engine::config::{ConfigFile, KeysSection, DEFAULT_TOML};
-use sanmi_engine::{Config, DisplayMode, KeySpec};
+use sanmi_engine::{Config, DisplayMode, HintMode, KeySpec};
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 /// One configurable action, with its Japanese label for the screen.
@@ -163,6 +163,7 @@ pub struct Model {
     pub remap: BTreeMap<String, BTreeMap<String, String>>,
     pub display_default: DisplayMode,
     pub shift_preview: bool,
+    pub hint: HintMode,
 }
 
 /// Default kana table spec (as written in `default.toml`).
@@ -220,6 +221,7 @@ impl Model {
                 .shift_preview
                 .or(file.shift_preview_raw)
                 .unwrap_or(true),
+            hint: file.display.hint,
         })
     }
 
@@ -456,6 +458,10 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
         set_value(t, "shift_preview", Value::from(new.shift_preview));
         t.remove("shift_preview_raw");
     }
+    if old.hint != new.hint {
+        let t = table_at(&mut doc, &["display"])?;
+        set_value(t, "hint", Value::from(new.hint.as_toml()));
+    }
     if old.japanese_table != new.japanese_table {
         let t = table_at(&mut doc, &["layout", "japanese"])?;
         set_value(t, "table", Value::from(new.japanese_table.as_str()));
@@ -588,6 +594,7 @@ mod tests {
         assert_eq!(m.page_size(), 9);
         assert_eq!(m.japanese_table, "gogyo.txt");
         assert!(m.shift_preview);
+        assert_eq!(m.hint, HintMode::JaZh);
         assert!(m.conflicts().is_empty(), "{:?}", m.conflicts());
         // An empty file is the same as the defaults.
         assert_eq!(Model::from_toml("").unwrap(), m);
@@ -793,5 +800,20 @@ mod tests {
         assert_eq!(table_kind("gogyo.txt"), TableKind::Gogyo);
         assert_eq!(table_kind("builtin:romaji"), TableKind::Romaji);
         assert_eq!(table_kind("my.txt"), TableKind::Custom);
+    }
+
+    #[test]
+    fn writes_hint_under_display() {
+        let old = Model::defaults();
+        let mut new = old.clone();
+        new.hint = HintMode::Kana;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(out.contains("hint = \"kana\""), "{out}");
+        let loaded = Model::from_toml(&out).unwrap();
+        assert_eq!(loaded.hint, HintMode::Kana);
+        let mid = loaded.clone();
+        new.hint = HintMode::Off;
+        let out = apply(&out, &mid, &new).unwrap();
+        assert!(out.contains("hint = \"off\""), "{out}");
     }
 }

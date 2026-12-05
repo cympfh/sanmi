@@ -5,9 +5,10 @@
 //! read as gogyo/romaji Japanese, pinyin and English, and Backspace simply
 //! removes the last keystroke.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
-use crate::config::{Action, Bindings, Config, DisplayMode};
+use crate::config::{Action, Bindings, Config, DisplayMode, HintMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
@@ -70,6 +71,53 @@ impl Views {
     }
 }
 
+/// What the composition should show, split so the parenthetical preview
+/// can be drawn and the caret placed without being committed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CompositionDisplay {
+    /// The real composition text (typed keys, kana, or a conversion).
+    pub text: String,
+    /// Preview suffix such as `" (にはお / 你好)"`. Never committed.
+    pub hint: Option<String>,
+}
+
+impl CompositionDisplay {
+    fn just(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            hint: None,
+        }
+    }
+
+    /// Text plus preview, as drawn in the composition.
+    pub fn shown(&self) -> String {
+        match &self.hint {
+            Some(h) => format!("{}{h}", self.text),
+            None => self.text.clone(),
+        }
+    }
+
+    /// UTF-16 length of [`text`](Self::text), for TSF caret and attributes.
+    pub fn text_utf16_len(&self) -> usize {
+        self.text.encode_utf16().count()
+    }
+}
+
+/// Cached first-candidate / kana readings for the current raw keys.
+#[derive(Debug, Clone)]
+struct HintCache {
+    raw: Vec<char>,
+    ja: Option<String>,
+    zh: Option<String>,
+    kana: Option<String>,
+}
+
+/// Skip the first-candidate lookup on very long runs so typing stays
+/// responsive. With the full dictionaries, a keystroke at ~40 letters
+/// is already a few milliseconds; 32 is a long word and keeps that work
+/// off the hot path.
+const HINT_MAX_KEYS: usize = 32;
+
 /// The result of feeding a key to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
@@ -95,10 +143,12 @@ pub struct Engine {
     bindings: Bindings,
     display_default: DisplayMode,
     shift_preview: bool,
+    hint: HintMode,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
     conv: Option<Conversion>,
+    hint_cache: RefCell<Option<HintCache>>,
 }
 
 /// One phrase (文節) of an active conversion: input units `start..end`.
@@ -186,10 +236,12 @@ impl Engine {
             bindings: config.bindings,
             display_default: config.display_default,
             shift_preview: config.shift_preview,
+            hint: config.hint,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
             conv: None,
+            hint_cache: RefCell::new(None),
         }
     }
 
@@ -197,6 +249,7 @@ impl Engine {
     /// hiragana and katakana.
     pub fn set_dictionary(&mut self, dict: Option<Arc<Dictionary>>) {
         self.dict = dict;
+        self.hint_cache.borrow_mut().take();
     }
 
     pub fn dictionary(&self) -> Option<&Arc<Dictionary>> {
@@ -207,6 +260,7 @@ impl Engine {
     /// offers only the typed letters.
     pub fn set_chinese_dictionary(&mut self, dict: Option<Arc<ZhDictionary>>) {
         self.zh_dict = dict;
+        self.hint_cache.borrow_mut().take();
     }
 
     pub fn chinese_dictionary(&self) -> Option<&Arc<ZhDictionary>> {
@@ -224,6 +278,8 @@ impl Engine {
         self.bindings = config.bindings;
         self.display_default = config.display_default;
         self.shift_preview = config.shift_preview;
+        self.hint = config.hint;
+        self.hint_cache.borrow_mut().take();
     }
 
     pub fn layouts(&self) -> &Layouts {
@@ -262,11 +318,16 @@ impl Engine {
         }
     }
 
-    /// The text shown in the composition: the conversion while converting,
-    /// otherwise the keys as typed (or the kana reading, see
-    /// `display_default`).
+    /// The text shown in the composition, including the parenthetical
+    /// preview when one is active. See [`composition_display`](Self::composition_display)
+    /// to split the preview off for caret placement.
     pub fn display(&self) -> String {
         self.preview_text(false)
+    }
+
+    /// Whether a parenthetical preview is enabled.
+    pub fn hint_mode(&self) -> HintMode {
+        self.hint
     }
 
     fn view_text(&self, mode: DisplayMode) -> String {
@@ -348,15 +409,137 @@ impl Engine {
         }
     }
 
-    /// Text to show in the composition. While Shift is held (and
-    /// `shift_preview` is on) the other view is shown: the kana reading by
-    /// default. A conversion is always shown as converted. Does not change
-    /// engine state.
+    /// Text to show in the composition (including the preview suffix).
+    /// While Shift is held (and `shift_preview` is on) the other view is
+    /// shown: the kana reading by default. A conversion is always shown as
+    /// converted and never carries a hint. Does not change engine state.
     pub fn preview_text(&self, shift_held: bool) -> String {
+        self.composition_display(shift_held).shown()
+    }
+
+    /// The composition text and an optional parenthetical preview. The
+    /// preview is never included in [`finish_text`](Self::finish_text).
+    pub fn composition_display(&self, shift_held: bool) -> CompositionDisplay {
         match &self.conv {
-            Some(c) => c.text(),
-            None => self.view_text(self.mode(shift_held)),
+            Some(c) => CompositionDisplay::just(c.text()),
+            None => {
+                let text = self.view_text(self.mode(shift_held));
+                let hint = self.hint_suffix(&text, self.mode(shift_held));
+                CompositionDisplay { text, hint }
+            }
         }
+    }
+
+    fn hint_suffix(&self, shown: &str, mode: DisplayMode) -> Option<String> {
+        if self.hint == HintMode::Off || shown.is_empty() {
+            return None;
+        }
+        // Shift (or display_default = kana) already shows the kana reading.
+        if mode == DisplayMode::Kana && self.hint == HintMode::Kana {
+            return None;
+        }
+        let parts = self.hint_parts();
+        let mut sides: Vec<&str> = Vec::new();
+        match self.hint {
+            HintMode::Off => {}
+            HintMode::Kana => {
+                if let Some(k) = parts.kana.as_deref() {
+                    if k != shown {
+                        sides.push(k);
+                    }
+                }
+            }
+            HintMode::JaZh => {
+                if let Some(ja) = parts.ja.as_deref() {
+                    if ja != shown {
+                        sides.push(ja);
+                    }
+                }
+                if let Some(zh) = parts.zh.as_deref() {
+                    if zh != shown && parts.ja.as_deref() != Some(zh) {
+                        sides.push(zh);
+                    }
+                }
+            }
+        }
+        if sides.is_empty() {
+            None
+        } else {
+            Some(format!(" ({})", sides.join(" / ")))
+        }
+    }
+
+    fn hint_parts(&self) -> HintCache {
+        if self.comp.raw().len() > HINT_MAX_KEYS {
+            return HintCache {
+                raw: self.comp.raw().to_vec(),
+                ja: None,
+                zh: None,
+                kana: None,
+            };
+        }
+        if let Some(c) = self.hint_cache.borrow().as_ref() {
+            if c.raw == self.comp.raw() {
+                return c.clone();
+            }
+        }
+        let views = self.views();
+        let raw = views.english.as_str();
+        let useful = |s: String| {
+            if s.is_empty() || s == raw {
+                None
+            } else {
+                Some(s)
+            }
+        };
+        let kana = useful(views.japanese.to_string());
+        let (ja, zh) = match self.hint {
+            HintMode::JaZh => (
+                useful(self.first_japanese_candidate().unwrap_or_default()),
+                useful(self.first_chinese_candidate().unwrap_or_default()),
+            ),
+            _ => (None, None),
+        };
+        let c = HintCache {
+            raw: self.comp.raw().to_vec(),
+            ja,
+            zh,
+            kana,
+        };
+        *self.hint_cache.borrow_mut() = Some(c.clone());
+        c
+    }
+
+    /// The first candidate Ctrl+J would produce for the current keys.
+    fn first_japanese_candidate(&self) -> Option<String> {
+        let view = self.views().japanese;
+        let graph = InputGraph::new(&view, self.layouts.japanese.table.as_ref());
+        if graph.is_empty() {
+            return None;
+        }
+        crate::convert::candidates(
+            self.dict.as_deref(),
+            &view,
+            self.layouts.japanese.table.as_ref(),
+            1,
+        )
+        .into_iter()
+        .next()
+    }
+
+    /// The first candidate Ctrl+K would produce for the current keys.
+    fn first_chinese_candidate(&self) -> Option<String> {
+        let pinyin = self.views().chinese;
+        if pinyin.is_empty() {
+            return None;
+        }
+        // `convert(..., 1)` always appends the raw letters and would evict
+        // the real 1-best (that is how the candidate list keeps a raw
+        // fallback). Ask for 2 and keep the first; `useful` drops it if it
+        // is the raw letters.
+        crate::zh::convert(self.zh_dict.as_deref(), &pinyin, 2)
+            .into_iter()
+            .next()
     }
 
     /// The text that ends up in the document when the composition is
@@ -926,11 +1109,11 @@ mod tests {
         // Default: raw keys; Shift held shows the kana reading.
         let mut e = Engine::default();
         typed(&mut e, "ha");
-        assert_eq!(e.display(), "ha");
-        assert_eq!(e.preview_text(false), "ha");
+        assert_eq!(e.display(), "ha (か)");
+        assert_eq!(e.preview_text(false), "ha (か)");
         assert_eq!(e.preview_text(true), "か");
         assert_eq!(e.composition().raw_string(), "ha");
-        assert_eq!(e.display(), "ha");
+        assert_eq!(e.display(), "ha (か)");
         // Space with Shift held finishes what is shown: the kana.
         assert_eq!(
             e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
@@ -943,12 +1126,12 @@ mod tests {
         let mut k = Engine::new(cfg);
         typed(&mut k, "ha");
         assert_eq!(k.display(), "か");
-        assert_eq!(k.preview_text(true), "ha");
+        assert_eq!(k.preview_text(true), "ha (か)");
         typed(&mut e, "ha");
 
         let cfg = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
         e.set_config(cfg);
-        assert_eq!(e.preview_text(true), "ha");
+        assert_eq!(e.preview_text(true), "ha (か)");
     }
 
     #[test]
@@ -1078,11 +1261,14 @@ mod tests {
         let mut e = with_fixture();
         typed(&mut e, "hal");
         e.handle_key(&ctrl('j'));
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Escape)), update("hal"));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Escape)),
+            update("hal (仮名)")
+        );
         e.handle_key(&ctrl('j'));
         assert_eq!(
             e.handle_key(&KeyEvent::plain(Key::Backspace)),
-            update("hal")
+            update("hal (仮名)")
         );
         assert!(e.is_composing());
     }
@@ -1255,9 +1441,12 @@ mod tests {
         );
         // Not converting: digits are typed.
         typed(&mut e, "ka");
-        assert_eq!(typed(&mut e, "1"), update("ka1"));
+        assert_eq!(typed(&mut e, "1"), update("ka1 (か1)"));
         // Not converting: Left/Right are swallowed, not focus moves.
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Right)), update("ka1"));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Right)),
+            update("ka1 (か1)")
+        );
     }
 
     #[test]
@@ -1348,7 +1537,10 @@ mod tests {
         e.handle_key(&KeyEvent::plain(Key::Up));
         assert_eq!(e.display(), "你好");
         // Esc goes back to the keys as typed; Enter commits.
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Escape)), update("nh"));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Escape)),
+            update("nh (んh / 你好)")
+        );
         assert!(e.conversion().is_none());
         e.handle_key(&lalt);
         assert_eq!(
@@ -1381,7 +1573,7 @@ mod tests {
             z.handle_key(&KeyEvent::ch('n')),
             Response::CommitAndUpdate {
                 text: "中国人".into(),
-                display: "n".into()
+                display: "n (に / 那)".into()
             }
         );
         // Without a Chinese dictionary: the typed letters.
@@ -1479,7 +1671,7 @@ mod tests {
     fn english_types_naturally() {
         let mut e = with_fixture();
         let mut out = type_text(&mut e, "hello world foo");
-        assert_eq!(e.display(), "foo");
+        assert_eq!(e.composition_display(false).text, "foo");
         out += &enter(&mut e);
         assert_eq!(out, "hello world foo");
         // Space with nothing composed goes to the application.
@@ -1527,8 +1719,131 @@ mod tests {
         // Not converting: Down / Tab do nothing (no conversion starts).
         let mut f = with_fixture();
         typed(&mut f, "hal");
-        assert_eq!(f.handle_key(&KeyEvent::plain(Key::Down)), update("hal"));
-        assert_eq!(f.handle_key(&KeyEvent::plain(Key::Tab)), update("hal"));
+        assert_eq!(
+            f.handle_key(&KeyEvent::plain(Key::Down)),
+            update("hal (仮名)")
+        );
+        assert_eq!(
+            f.handle_key(&KeyEvent::plain(Key::Tab)),
+            update("hal (仮名)")
+        );
         assert!(f.conversion().is_none());
+    }
+
+    fn with_both_fixtures() -> Engine {
+        let mut e = Engine::default();
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        e.set_chinese_dictionary(Some(Arc::new(crate::zh::tests::fixture())));
+        e
+    }
+
+    fn engine_with_hint(toml: &str) -> Engine {
+        Engine::new(Config::from_toml_str(toml, Path::new(".")).unwrap())
+    }
+
+    #[test]
+    fn ja_zh_hint_shows_first_candidates_and_is_not_committed() {
+        let mut e = with_both_fixtures();
+        typed(&mut e, "nihao");
+        // gogyo reading of nihao, plus the first Chinese candidate.
+        assert_eq!(e.display(), "nihao (んiかo / 你好)");
+        assert_eq!(e.composition_display(false).text, "nihao");
+        let ja = {
+            let mut c = e.clone();
+            c.handle_key(&ctrl('j'));
+            c.display()
+        };
+        assert_eq!(ja, "んiかo");
+        assert_eq!(e.finish_text(false), "nihao");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "nihao".into()
+            }
+        );
+        assert!(!e.is_composing());
+
+        let mut r = engine_with_hint(
+            "[display]\nhint = \"ja+zh\"\n[layout.japanese]\ntable = \"builtin:romaji\"\n",
+        );
+        r.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        r.set_chinese_dictionary(Some(Arc::new(crate::zh::tests::fixture())));
+        typed(&mut r, "nihao");
+        assert_eq!(r.display(), "nihao (にはお / 你好)");
+        assert_eq!(r.finish_text(false), "nihao");
+    }
+
+    #[test]
+    fn ja_zh_hint_matches_ctrl_j_first_candidate() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        assert_eq!(e.display(), "hal (仮名)");
+        assert_eq!(e.composition_display(false).text, "hal");
+        assert_eq!(e.finish_text(false), "hal");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
+        // While converting, the hint is hidden.
+        assert_eq!(e.display(), "仮名");
+        assert!(e.composition_display(false).hint.is_none());
+    }
+
+    #[test]
+    fn kana_hint_mode_shows_reading_only() {
+        let mut e = engine_with_hint("[display]\nhint = \"kana\"\n");
+        typed(&mut e, "ha");
+        assert_eq!(e.display(), "ha (か)");
+        assert_eq!(e.composition_display(false).text, "ha");
+        assert_eq!(e.preview_text(true), "か");
+        assert_eq!(e.finish_text(false), "ha");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit { text: "ha".into() }
+        );
+    }
+
+    #[test]
+    fn hint_off_shows_raw_only() {
+        let mut e = engine_with_hint("[display]\nhint = \"off\"\n");
+        typed(&mut e, "ha");
+        assert_eq!(e.display(), "ha");
+        assert!(e.composition_display(false).hint.is_none());
+        assert_eq!(e.finish_text(false), "ha");
+    }
+
+    #[test]
+    fn hint_omits_side_equal_to_raw() {
+        // No dictionaries: Chinese conversion falls back to the typed letters
+        // and must be omitted. Japanese "ha" becomes か, so only that side.
+        let mut e = Engine::default();
+        typed(&mut e, "ha");
+        assert_eq!(e.display(), "ha (か)");
+        let mut e = Engine::default();
+        typed(&mut e, "xyz");
+        let d = e.composition_display(false);
+        assert_eq!(d.text, "xyz");
+        if let Some(h) = &d.hint {
+            assert!(!h.contains("xyz"), "{h}");
+        }
+    }
+
+    #[test]
+    fn hint_hidden_when_already_showing_kana() {
+        let mut e = engine_with_hint("display_default = \"kana\"\n[display]\nhint = \"kana\"\n");
+        typed(&mut e, "ha");
+        assert_eq!(e.display(), "か");
+        assert!(e.composition_display(false).hint.is_none());
+        assert_eq!(e.preview_text(true), "ha (か)");
+    }
+
+    #[test]
+    fn space_commits_raw_without_hint() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        assert_eq!(e.display(), "hal (仮名)");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            Response::Commit {
+                text: "hal ".into()
+            }
+        );
     }
 }

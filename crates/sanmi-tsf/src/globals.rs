@@ -14,6 +14,8 @@ pub const GUID_ATTR_CONVERTED: GUID = GUID::from_u128(0xafc910cc_9430_468a_a5d2_
 
 /// GUID of the display attribute for converted phrases that are not focused.
 pub const GUID_ATTR_SEGMENT: GUID = GUID::from_u128(0x5d2e7f0a_6c1b_4f3e_9a8d_2b7c4e1f6a90);
+/// GUID of the display attribute for the parenthetical preview (not committed).
+pub const GUID_ATTR_HINT: GUID = GUID::from_u128(0x6b8e4c21_9d7a_4f05_8c3e_1a52b0d947e8);
 
 /// Japanese (ja-JP).
 pub const LANGID_JAPANESE: u16 = 0x0411;
