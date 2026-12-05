@@ -2,6 +2,11 @@
 //! (`src/data/dictionary_oss`: dictionary00-09.txt, connection_single_column.txt, id.def).
 //!
 //! Usage: sanmi-dictgen -i <mozc dictionary_oss dir> -o <sanmi.dict>
+//!
+//! With `--zh`, builds `sanmi-zh.dict` instead, from a directory holding the
+//! jieba word list (`dict.txt`), pinyin-data per-character readings
+//! (`kMandarin.txt`, `kTGHZ2013.txt`, `kXHC1983.txt`, `kHanyuPinyin.txt`) and
+//! phrase-pinyin-data (`phrase_pinyin.txt`). See `zh.rs`.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -9,19 +14,23 @@ use std::process::ExitCode;
 
 use sanmi_engine::dict::Builder;
 
+mod zh;
+
 fn usage() -> ExitCode {
-    eprintln!("usage: sanmi-dictgen -i <mozc dictionary_oss dir> -o <output sanmi.dict>");
+    eprintln!("usage: sanmi-dictgen [--zh] -i <source dir> -o <output dict>");
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
+    let mut zh = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-i" | "--input" => input = args.next().map(PathBuf::from),
             "-o" | "--output" => output = args.next().map(PathBuf::from),
+            "--zh" => zh = true,
             "-h" | "--help" => return usage(),
             _ => return usage(),
         }
@@ -29,7 +38,12 @@ fn main() -> ExitCode {
     let (Some(input), Some(output)) = (input, output) else {
         return usage();
     };
-    match run(&input, &output) {
+    let result = if zh {
+        zh::run(&input, &output)
+    } else {
+        run(&input, &output)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("sanmi-dictgen: {e}");

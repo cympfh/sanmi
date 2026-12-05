@@ -56,7 +56,7 @@ $tables  = @((Find-File 'gogyo.txt' $dataDirs), (Find-File 'romaji.txt' $dataDir
 # Kana-kanji dictionary (optional: without it, conversion offers kana only).
 $dictDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'target\dict'))
 $dictFiles = @()
-foreach ($name in 'sanmi.dict', 'MOZC_LICENSE.txt', 'MOZC_DICTIONARY_README.txt') {
+foreach ($name in 'sanmi.dict', 'MOZC_LICENSE.txt', 'MOZC_DICTIONARY_README.txt', 'sanmi-zh.dict', 'ZH_DICT_LICENSES.txt') {
     try { $dictFiles += (Find-File $name $dictDirs) } catch { }
 }
 
@@ -97,6 +97,9 @@ function Install-Machine {
     }
     if (-not ($dictFiles | Where-Object { $_ -like '*sanmi.dict' })) {
         Write-Note 'sanmi.dict not found; conversion will offer kana only'
+    }
+    if (-not ($dictFiles | Where-Object { $_ -like '*sanmi-zh.dict' })) {
+        Write-Note 'sanmi-zh.dict not found; Chinese conversion will offer the letters only'
     }
     Get-ChildItem -LiteralPath $InstallDir -Filter '*.old-*' -ErrorAction SilentlyContinue |
         ForEach-Object {

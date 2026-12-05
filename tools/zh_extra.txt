@@ -1,0 +1,33 @@
+# sanmi's own Chinese word frequency additions (MIT, part of sanmi).
+# `word freq`, in jieba's units (dict.txt total is about 6e7). The build takes
+# max(jieba, this). Everyday/conversational words that the news-heavy jieba
+# word list counts too low, so 简拼 like `nh` finds them first.
+你好 60000
+您好 20000
+谢谢 50000
+不客气 8000
+再见 20000
+对不起 20000
+没关系 15000
+没问题 10000
+早上好 5000
+晚上好 4000
+晚安 5000
+好的 30000
+可以 120000
+怎么样 20000
+为什么 40000
+什么 200000
+我们 300000
+你们 60000
+他们 200000
+她们 20000
+中国人 30000
+日本人 10000
+喜欢 40000
+知道 80000
+觉得 50000
+现在 120000
+今天 60000
+明天 30000
+昨天 30000

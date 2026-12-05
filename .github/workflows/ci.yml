@@ -36,6 +36,9 @@ jobs:
       - name: Build dictionary (Mozc OSS)
         shell: bash
         run: tools/build_dict.sh
+      - name: Build Chinese dictionary (jieba + pinyin-data)
+        shell: bash
+        run: tools/build_zh_dict.sh
       - name: Check PowerShell scripts parse
         shell: pwsh
         run: |
