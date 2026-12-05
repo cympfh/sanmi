@@ -252,12 +252,15 @@ fn learned_from(
                         let dict_entry = known.iter().find(|e| e.surface == w.surface);
                         let units = (slot.to - start) as i32;
                         let new_cost = LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
-                        let (lid, rid, base) =
-                            match (dict_entry, known.iter().min_by_key(|e| e.cost)) {
-                                (Some(e), _) => (e.lid, e.rid, e.cost as i32),
-                                (None, Some(e)) => (e.lid, e.rid, new_cost),
-                                (None, None) => (dict.unknown_id(), dict.unknown_id(), new_cost),
-                            };
+                        // Cheaper than every dictionary word of this reading, so
+                        // the user's choice beats them inside sentences too.
+                        let cheapest = known.iter().map(|e| e.cost as i32).min();
+                        let (lid, rid, base) = match (dict_entry, known.first()) {
+                            (Some(e), _) | (None, Some(e)) => {
+                                (e.lid, e.rid, cheapest.unwrap_or(new_cost))
+                            }
+                            (None, None) => (dict.unknown_id(), dict.unknown_id(), new_cost),
+                        };
                         let bonus = LEARNED_BONUS
                             + LEARNED_BONUS_PER_UNIT * units.min(8)
                             + LEARNED_BONUS_PER_USE * (w.count.min(8) as i32 - 1);
