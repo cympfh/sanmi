@@ -22,10 +22,11 @@ sanmi is **x64 (64-bit) only**.
 |---|---|
 | Ctrl+J | convert the word as Japanese. Again: next candidate |
 | Ctrl+K | convert the word as Chinese (pinyin, 简拼). Again: next candidate |
+| Ctrl+E | convert the word as English: back to the raw letters, undoing a conversion (later: spelling candidates, raw first). Enter commits |
 | Ctrl+I | commit as full-width katakana (while converting: the focused phrase only) |
 | Space | type a space (whatever is shown stays as is) |
 | Enter | commit what is shown |
-| Shift+Enter | commit the raw keys |
+| Shift+Enter | commit the raw keys (Ctrl+E, then Enter) |
 | Shift (hold) | show the kana reading (display only) |
 | Down, Tab / Up, Shift+Tab | while converting: next / previous candidate of the focused phrase |
 | Left / Right | while converting: focus the previous / next phrase |

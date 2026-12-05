@@ -65,7 +65,8 @@ convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Agai
 convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
 commit_katakana  = ["Ctrl+I"]       # commit as full-width katakana (focused phrase while converting)
 commit           = ["Enter"]        # commit what is shown (the keys as typed, or the conversion)
-commit_english   = ["Shift+Enter"]  # commit the raw keys
+convert_english  = ["Ctrl+E"]       # turn the word back into the raw letters (later: spelling candidates, raw first). Enter commits
+commit_english   = ["Shift+Enter"]  # = convert_english then Enter: commit the raw keys
 backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to the keys
 cancel           = ["Escape"]       # discard the composition; while converting: back to the keys
 

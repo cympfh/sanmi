@@ -497,6 +497,27 @@ impl Engine {
         });
     }
 
+    /// English: one phrase whose only candidate (for now) is the raw keys.
+    fn start_english_conversion(&mut self) {
+        let raw = self.views().english;
+        if raw.is_empty() {
+            return;
+        }
+        let graph = InputGraph::new(&KanaView { pieces: Vec::new() }, None);
+        self.conv = Some(Conversion {
+            language: Language::English,
+            graph,
+            lattice: None,
+            segments: vec![Segment {
+                start: 0,
+                end: 0,
+                candidates: vec![raw],
+                index: 0,
+            }],
+            focus: 0,
+        });
+    }
+
     fn converting_as(&self, lang: Language) -> bool {
         self.conv.as_ref().is_some_and(|c| c.language == lang)
     }
@@ -594,6 +615,15 @@ impl Engine {
         match action {
             Action::ConvertJapanese if converting && !self.converting_as(Language::Japanese) => {
                 self.start_conversion();
+                self.update()
+            }
+            Action::ConvertEnglish => {
+                if self.converting_as(Language::English) {
+                    self.cycle(true);
+                } else {
+                    self.conv = None;
+                    self.start_english_conversion();
+                }
                 self.update()
             }
             Action::ConvertChinese => {
@@ -1346,6 +1376,31 @@ mod tests {
         for k in [Key::LAlt, Key::RAlt] {
             assert!(!e.test_key(&KeyEvent::plain(k)));
             assert_eq!(e.handle_key(&KeyEvent::plain(k)), Response::NotHandled);
+        }
+    }
+
+    #[test]
+    fn ctrl_e_converts_back_to_english() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        e.handle_key(&ctrl('j'));
+        assert_eq!(e.display(), "仮名");
+        // Ctrl+E undoes the conversion into the raw letters; no commit.
+        assert!(e.test_key(&ctrl('e')));
+        assert_eq!(e.handle_key(&ctrl('e')), converted("hal"));
+        assert_eq!(e.conversion().unwrap().language, Language::English);
+        assert_eq!(enter(&mut e), "hal");
+        // Shift+Enter: raw English and commit, even while converting.
+        typed(&mut e, "hal");
+        e.handle_key(&ctrl('j'));
+        assert_eq!(
+            e.handle_key(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+            Response::Commit { text: "hal".into() }
+        );
+        // Not composing: the chords go to the application.
+        for c in ['e', 'j', 'k', 'i'] {
+            assert!(!e.test_key(&ctrl(c)));
+            assert_eq!(e.handle_key(&ctrl(c)), Response::NotHandled);
         }
     }
 

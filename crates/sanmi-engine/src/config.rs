@@ -137,6 +137,8 @@ pub struct KeysSection {
     pub commit: Vec<String>,
     #[serde(default = "d_commit_english")]
     pub commit_english: Vec<String>,
+    #[serde(default = "d_convert_english")]
+    pub convert_english: Vec<String>,
     #[serde(default = "d_backspace")]
     pub backspace: Vec<String>,
     #[serde(default = "d_cancel")]
@@ -174,6 +176,9 @@ fn d_convert_chinese() -> Vec<String> {
 }
 fn d_commit() -> Vec<String> {
     v(&["Enter"])
+}
+fn d_convert_english() -> Vec<String> {
+    v(&["Ctrl+E"])
 }
 fn d_commit_english() -> Vec<String> {
     v(&["Shift+Enter"])
@@ -215,6 +220,54 @@ fn d_commit_katakana() -> Vec<String> {
     v(&["Ctrl+I"])
 }
 
+/// Bindings that were written into settings files as earlier defaults.
+/// Such a value is treated as "not set" so the current default applies
+/// (the settings file used to be a full copy of the defaults).
+const STALE_DEFAULTS: &[(&str, &[&[&str]])] = &[
+    ("convert_japanese", &[&["RAlt"]]),
+    ("convert_chinese", &[&["LAlt"], &["LAlt", "Ctrl+Space"]]),
+    ("next_candidate", &[&["Down", "Right"], &["Down"]]),
+    (
+        "prev_candidate",
+        &[&["Up", "Left", "Shift+Space"], &["Up", "Shift+Space"]],
+    ),
+];
+
+fn is_stale(name: &str, value: &[String]) -> bool {
+    STALE_DEFAULTS
+        .iter()
+        .filter(|(n, _)| *n == name)
+        .flat_map(|(_, olds)| olds.iter())
+        .any(|old| old.len() == value.len() && old.iter().zip(value).all(|(a, b)| a == b))
+}
+
+impl KeysSection {
+    /// Replaces bindings that still hold an earlier default with the
+    /// current default.
+    pub fn migrated(&self) -> KeysSection {
+        let mut k = self.clone();
+        let d = KeysSection::default();
+        let fix = |name: &str, v: &mut Vec<String>, new: &Vec<String>| {
+            if is_stale(name, v) {
+                *v = new.clone();
+            }
+        };
+        fix(
+            "convert_japanese",
+            &mut k.convert_japanese,
+            &d.convert_japanese,
+        );
+        fix(
+            "convert_chinese",
+            &mut k.convert_chinese,
+            &d.convert_chinese,
+        );
+        fix("next_candidate", &mut k.next_candidate, &d.next_candidate);
+        fix("prev_candidate", &mut k.prev_candidate, &d.prev_candidate);
+        k
+    }
+}
+
 impl Default for KeysSection {
     fn default() -> Self {
         KeysSection {
@@ -223,6 +276,7 @@ impl Default for KeysSection {
             convert_chinese: d_convert_chinese(),
             commit: d_commit(),
             commit_english: d_commit_english(),
+            convert_english: d_convert_english(),
             backspace: d_backspace(),
             cancel: d_cancel(),
             next_candidate: d_next_candidate(),
@@ -250,6 +304,9 @@ pub enum Action {
     Commit,
     /// Commit the raw keys as English.
     CommitEnglish,
+    /// Convert the word as English: for now the raw letters (later also
+    /// spelling corrections, raw spelling first). Does not commit.
+    ConvertEnglish,
     /// Remove the last raw keystroke. While converting: back to the kana.
     Backspace,
     /// Discard the composition. While converting: back to the kana.
@@ -307,11 +364,12 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 15] = [
+        let groups: [(&Vec<String>, Action); 16] = [
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
             (&keys.commit_english, Action::CommitEnglish),
+            (&keys.convert_english, Action::ConvertEnglish),
             (&keys.backspace, Action::Backspace),
             (&keys.cancel, Action::Cancel),
             (&keys.next_candidate, Action::NextCandidate),
@@ -377,7 +435,7 @@ impl Bindings {
 pub struct Config {
     pub layouts: Layouts,
     pub bindings: Bindings,
-    /// Display-only: while Shift is held, show what Shift+Enter would commit.
+    /// What the composition shows while typing.
     pub display_default: DisplayMode,
     /// While Shift is held, show the other view.
     pub shift_preview: bool,
@@ -472,7 +530,7 @@ impl Config {
             chinese: build_layout(Language::Chinese, &file.layout.chinese, base_dir)?,
             english: build_layout(Language::English, &file.layout.english, base_dir)?,
         };
-        let bindings = Bindings::from_section(&file.keys)?;
+        let bindings = Bindings::from_section(&file.keys.migrated())?;
         Ok(Config {
             layouts,
             bindings,
@@ -602,6 +660,36 @@ mod tests {
         assert_eq!(c.layouts.chinese.keymap.get('q'), '\'');
         assert_eq!(c.layouts.english.keymap.get('a'), 'b');
         assert!(c.layouts.japanese.keymap.is_identity());
+    }
+
+    #[test]
+    fn old_default_settings_files_get_new_defaults() {
+        // The M1 settings file, as installed (a copy of the defaults then).
+        let old = "[keys]\nconvert_auto = [\"Space\"]\nconvert_japanese = [\"RAlt\"]\n\
+                   convert_chinese = [\"LAlt\"]\ncommit = [\"Enter\"]\n\
+                   commit_english = [\"Shift+Enter\"]\nbackspace = [\"Backspace\"]\n\
+                   cancel = [\"Escape\"]\n";
+        let c = Config::from_toml_str(old, Path::new(".")).unwrap();
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::RAlt)), None);
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::LAlt)), None);
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
+            Some(Action::ConvertJapanese)
+        );
+        // A binding the user really changed stays.
+        let c =
+            Config::from_toml_str("[keys]\nconvert_japanese = [\"F2\"]\n", Path::new(".")).unwrap();
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::F(2))),
+            Some(Action::ConvertJapanese)
+        );
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
+            None
+        );
     }
 
     #[test]
