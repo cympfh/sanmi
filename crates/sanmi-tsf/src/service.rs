@@ -22,6 +22,9 @@ struct State {
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
     composition: Option<ITfComposition>,
+    /// The context in which [`State::composition`] was started. Used to end
+    /// it after focus has already moved away.
+    composition_ctx: Option<ITfContext>,
     /// Atoms of [`GUID_ATTR_INPUT`] / [`GUID_ATTR_CONVERTED`] for
     /// `GUID_PROP_ATTRIBUTE`.
     attr_atom: Option<u32>,
@@ -105,6 +108,7 @@ impl TextService_Impl {
             let mut st = self.state.borrow_mut();
             st.eaten.clear();
             st.composition = None;
+            st.composition_ctx = None;
             st.engine = None;
             (st.thread_mgr.take(), st.client_id)
         };
@@ -159,7 +163,10 @@ impl TextService_Impl {
             Response::CommitAndUpdate { text, display } => Edit::CommitAndStart(text, display),
             Response::Cancel => Edit::Cancel,
         };
-        self.state.borrow_mut().eaten.insert(wparam.0);
+        self.state
+            .borrow_mut()
+            .eaten
+            .insert(keyconv::eaten_key(wparam));
         let context = pic.ok()?.clone();
         self.request_edit(context, edit)?;
         Ok(true)
@@ -208,7 +215,10 @@ impl TextService_Impl {
             return Ok(false);
         }
         if down {
-            self.state.borrow_mut().eaten.insert(wparam.0);
+            self.state
+                .borrow_mut()
+                .eaten
+                .insert(keyconv::eaten_key(wparam));
         }
         let edit = self.preview_edit();
         let context = pic.ok()?.clone();
@@ -232,8 +242,10 @@ impl TextService_Impl {
         }
     }
 
-    /// Ends an open composition, leaving the text in the document. If an edit
-    /// session cannot be started, the local state is still dropped.
+    /// Ends an open composition, leaving the non-preview text in the document.
+    /// Prefers the context the composition was created in, because focus may
+    /// already have moved. If an edit session cannot be started, the local
+    /// state is still dropped.
     fn finish_composition(&self) {
         if self.state.borrow().composition.is_none() {
             if let Some(e) = self.state.borrow_mut().engine.as_mut() {
@@ -241,7 +253,12 @@ impl TextService_Impl {
             }
             return;
         }
-        let ctx = self.focus_context();
+        let ctx = self
+            .state
+            .borrow()
+            .composition_ctx
+            .clone()
+            .or_else(|| self.focus_context());
         if let Some(ctx) = ctx {
             if self
                 .request_edit_flags(ctx, Edit::Terminate, TF_ES_SYNC | TF_ES_READWRITE)
@@ -250,7 +267,7 @@ impl TextService_Impl {
                 return;
             }
         }
-        self.abandon_composition();
+        self.abandon_composition(None);
     }
 
     fn focus_context(&self) -> Option<ITfContext> {
@@ -258,11 +275,21 @@ impl TextService_Impl {
         unsafe { tm.GetFocus().and_then(|doc| doc.GetTop()) }.ok()
     }
 
-    fn abandon_composition(&self) {
-        let mut st = self.state.borrow_mut();
-        st.composition = None;
-        if let Some(e) = st.engine.as_mut() {
-            e.reset();
+    /// Drops the local composition and resets the engine. When `ec` is
+    /// present (the [`apply_edit`] error path, including
+    /// [`Edit::CommitAndStart`]), also ends the TSF composition so it is
+    /// not left open in the document.
+    fn abandon_composition(&self, ec: Option<u32>) {
+        let comp = {
+            let mut st = self.state.borrow_mut();
+            st.composition_ctx = None;
+            if let Some(e) = st.engine.as_mut() {
+                e.reset();
+            }
+            st.composition.take()
+        };
+        if let (Some(comp), Some(ec)) = (comp, ec) {
+            let _ = unsafe { comp.EndComposition(ec) };
         }
     }
 }
@@ -274,7 +301,7 @@ impl TextService_Impl {
     fn apply_edit(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
         let result = self.apply_edit_inner(ec, ctx, edit);
         if result.is_err() {
-            self.abandon_composition();
+            self.abandon_composition(Some(ec));
         }
         result
     }
@@ -318,6 +345,13 @@ impl TextService_Impl {
                 let Some(comp) = self.state.borrow().composition.clone() else {
                     return Ok(());
                 };
+                // Shift may be held, in which case the composition is showing
+                // raw letters. Put back the kana (or the selected candidate)
+                // so those letters are not left in the document.
+                let text = self.state.borrow().engine.as_ref().map(|e| e.display());
+                if let Some(text) = text {
+                    let _ = self.set_composition_text(ec, ctx, &comp, &text, Style::Committed);
+                }
                 self.end_composition(ec, &comp)?;
                 if let Some(e) = self.state.borrow_mut().engine.as_mut() {
                     e.reset();
@@ -338,7 +372,9 @@ impl TextService_Impl {
             let sink: ITfCompositionSink = self.to_interface();
             contexts.StartComposition(ec, &range, &sink)?
         };
-        self.state.borrow_mut().composition = Some(comp.clone());
+        let mut st = self.state.borrow_mut();
+        st.composition = Some(comp.clone());
+        st.composition_ctx = Some(ctx.clone());
         Ok(comp)
     }
 
@@ -388,7 +424,10 @@ impl TextService_Impl {
     }
 
     fn end_composition(&self, ec: u32, comp: &ITfComposition) -> Result<()> {
-        self.state.borrow_mut().composition = None;
+        let mut st = self.state.borrow_mut();
+        st.composition = None;
+        st.composition_ctx = None;
+        drop(st);
         unsafe { comp.EndComposition(ec) }
     }
 }
@@ -421,7 +460,12 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        Ok(self.state.borrow().eaten.contains(&wparam.0).into())
+        Ok(self
+            .state
+            .borrow()
+            .eaten
+            .contains(&keyconv::eaten_key(wparam))
+            .into())
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
@@ -429,7 +473,11 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        let eaten = self.state.borrow_mut().eaten.remove(&wparam.0);
+        let eaten = self
+            .state
+            .borrow_mut()
+            .eaten
+            .remove(&keyconv::eaten_key(wparam));
         if eaten && keyconv::is_shift_key(wparam) && self.is_composing() {
             let edit = self.preview_edit();
             if let Ok(context) = pic.ok().cloned() {
@@ -450,6 +498,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         // text is shown stays in the document; drop our state.
         let mut st = self.state.borrow_mut();
         st.composition = None;
+        st.composition_ctx = None;
         if let Some(e) = st.engine.as_mut() {
             e.reset();
         }

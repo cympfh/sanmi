@@ -87,7 +87,11 @@ function Install-Machine {
         $dest = Join-Path $InstallDir (Split-Path -Leaf $d)
         if (Test-Path -LiteralPath $dest) {
             # A mapped file cannot be overwritten, but it can be renamed.
-            Move-Item -LiteralPath $dest -Destination "$dest.old-$(Get-Date -Format yyyyMMddHHmmss)" -Force
+            try {
+                Move-Item -LiteralPath $dest -Destination "$dest.old-$(Get-Date -Format yyyyMMddHHmmss)" -Force
+            } catch {
+                Write-Note "could not move aside $(Split-Path -Leaf $dest): $_"
+            }
         }
         Copy-Item -LiteralPath $d -Destination $dest
     }
@@ -95,7 +99,10 @@ function Install-Machine {
         Write-Note 'sanmi.dict not found; conversion will offer kana only'
     }
     Get-ChildItem -LiteralPath $InstallDir -Filter '*.old-*' -ErrorAction SilentlyContinue |
-        ForEach-Object { Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
+        ForEach-Object {
+            try { Remove-Item -LiteralPath $_.FullName -Force }
+            catch { Write-Note "could not delete $($_.Name): $_" }
+        }
     # %ProgramFiles% already grants read/execute to ALL APPLICATION PACKAGES;
     # make it explicit so the DLL loads into UWP / AppContainer apps.
     foreach ($sid in $AppContainerSids) {

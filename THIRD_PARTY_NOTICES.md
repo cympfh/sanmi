@@ -11,7 +11,7 @@ sanmi is licensed under the MIT License (see `LICENSE`). This file lists third-p
 
 ## Rust crates compiled into sanmi.dll
 
-`windows`, `windows-core` and their sub-crates (MIT OR Apache-2.0), `serde` (MIT OR Apache-2.0), `toml` and its dependencies (MIT OR Apache-2.0). Run `cargo tree -p sanmi-tsf --target x86_64-pc-windows-msvc` for the full list.
+`windows`, `windows-core` and their sub-crates (MIT OR Apache-2.0), `serde` (MIT OR Apache-2.0), `toml` and its dependencies (MIT OR Apache-2.0), `fst` (MIT OR Unlicense), `memmap2` (MIT OR Apache-2.0). Run `cargo tree -p sanmi-tsf --target x86_64-pc-windows-msvc` for the full list.
 
 ## Mozc OSS dictionary (Japanese conversion)
 

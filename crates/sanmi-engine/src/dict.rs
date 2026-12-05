@@ -135,7 +135,11 @@ impl Dictionary {
         let matrix = sec(0)?;
         let fst_range = sec(1)?;
         let entries = sec(2)?;
-        if matrix.len() != n * n * 2 {
+        let expected = n
+            .checked_mul(n)
+            .and_then(|nn| nn.checked_mul(2))
+            .ok_or_else(|| DictError("matrix size overflow".into()))?;
+        if matrix.len() != expected {
             return Err(DictError("bad matrix size".into()));
         }
         let data = Arc::new(backing);
@@ -188,14 +192,14 @@ impl Dictionary {
     pub fn entries_at(&self, offset: u64) -> Vec<Entry> {
         let b = &self.bytes()[self.entries.clone()];
         let mut i = offset as usize;
-        if i + 2 > b.len() {
+        if i.checked_add(2).is_none_or(|end| end > b.len()) {
             return Vec::new();
         }
         let count = u16_at(b, i) as usize;
         i += 2;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
-            if i + 7 > b.len() {
+            if i.checked_add(7).is_none_or(|end| end > b.len()) {
                 break;
             }
             let lid = u16_at(b, i);
@@ -203,7 +207,8 @@ impl Dictionary {
             let cost = u16_at(b, i + 4) as i16;
             let len = b[i + 6] as usize;
             i += 7;
-            let Some(s) = b.get(i..i + len) else { break };
+            let Some(end) = i.checked_add(len) else { break };
+            let Some(s) = b.get(i..end) else { break };
             out.push(Entry {
                 lid,
                 rid,

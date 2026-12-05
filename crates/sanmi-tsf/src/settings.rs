@@ -59,16 +59,14 @@ pub fn debug_log(msg: &str) {
 }
 
 /// The kana-kanji dictionary (`sanmi.dict`), memory-mapped once per process.
-/// Looked up next to the DLL, then in `%APPDATA%\sanmi`.
+/// Loaded from next to the DLL (`%ProgramFiles%\sanmi` after a normal
+/// install), not from `%APPDATA%`.
 pub fn dictionary() -> Option<Arc<Dictionary>> {
     static DICT: OnceLock<Option<Arc<Dictionary>>> = OnceLock::new();
     DICT.get_or_init(|| {
         let mut paths = Vec::new();
         if let Some(dir) = PathBuf::from(crate::globals::module_path()).parent() {
             paths.push(dir.join("sanmi.dict"));
-        }
-        if let Some(dir) = appdata() {
-            paths.push(dir.join("sanmi").join("sanmi.dict"));
         }
         for p in paths {
             if !p.is_file() {

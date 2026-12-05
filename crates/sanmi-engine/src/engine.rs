@@ -593,6 +593,29 @@ mod tests {
     }
 
     #[test]
+    fn shift_preview_while_converting_shows_raw_keys() {
+        let mut e = with_fixture();
+        typed(&mut e, "hal");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        assert_eq!(e.display(), "仮名");
+        assert_eq!(e.preview_text(true), "hal");
+        // Preview is display-only: the selected candidate is unchanged.
+        assert_eq!(e.display(), "仮名");
+        assert!(e.conversion().is_some());
+        // Shift+Space is previous candidate, not a raw commit.
+        let n = e.conversion().unwrap().candidates.len();
+        assert!(n >= 2);
+        let last = e.conversion().unwrap().candidates[n - 1].clone();
+        assert_eq!(
+            e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
+            converted(&last)
+        );
+        assert_eq!(e.display(), last);
+        assert_eq!(e.preview_text(true), "hal");
+        assert_eq!(e.preview_text(false), last);
+    }
+
+    #[test]
     fn ralt_converts_like_space() {
         let mut e = with_fixture();
         typed(&mut e, "hal");
