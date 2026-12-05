@@ -277,7 +277,7 @@ fn icon() -> Result<HICON> {
     }
     if let Ok(h) = unsafe {
         LoadImageW(
-            Some(module()),
+            Some(module().into()),
             PCWSTR(IDI_SANMI as usize as *const u16),
             IMAGE_ICON,
             size,
