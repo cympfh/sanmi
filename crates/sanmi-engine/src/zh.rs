@@ -38,6 +38,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::dict::DictError;
+use crate::learn::WordIndex;
 
 const MAGIC: &[u8; 8] = b"SANMIZH\0";
 const VERSION: u32 = 2;
@@ -682,10 +683,83 @@ fn split_boundaries(dict: Option<&ZhDictionary>, input: &Input) -> Vec<bool> {
     split
 }
 
+/// Cost of a learned word: cheaper than a dictionary word of its length, so
+/// phrases the user chose come back as one word.
+const LEARNED_COST: u32 = 200;
+const LEARNED_COST_PER_LETTER: u32 = 30;
+
+/// Splits learned `reading` into syllables the dictionary knows (longest
+/// first), as the unit ends for Shift+←/→. `None` if it does not split.
+fn split_syllables(dict: &ZhDictionary, reading: &str) -> Option<Vec<usize>> {
+    let b = reading.as_bytes();
+    let mut ends = Vec::new();
+    let mut p = 0;
+    while p < b.len() {
+        let e = (p + 1..=(p + 6).min(b.len()))
+            .rev()
+            .find(|&e| dict.is_syllable(&reading[p..e]))?;
+        ends.push(e);
+        p = e;
+    }
+    Some(ends)
+}
+
+/// Learned words found in `input` as edges.
+fn learned_edges(
+    dict: Option<&ZhDictionary>,
+    input: &Input,
+    user: &WordIndex,
+    out: &mut Vec<Edge>,
+) {
+    let n = input.chars.len();
+    for start in 0..n {
+        let mut reading = String::new();
+        for end in start + 1..=n.min(start + 40) {
+            let Some(c) = input.letter(end - 1) else {
+                break;
+            };
+            reading.push(c as char);
+            if !user.has_prefix(&reading) {
+                break;
+            }
+            let sylends: Vec<usize> = dict
+                .and_then(|d| split_syllables(d, &reading))
+                .map(|v| v.into_iter().map(|e| start + e).collect())
+                .unwrap_or_else(|| vec![end]);
+            for (rank, w) in user
+                .get(&reading)
+                .iter()
+                .filter(|w| w.surface != reading)
+                .take(3)
+                .enumerate()
+            {
+                out.push(Edge {
+                    start,
+                    end,
+                    cost: LEARNED_COST
+                        + LEARNED_COST_PER_LETTER * reading.len().min(12) as u32
+                        + rank as u32 * 10,
+                    surface: w.surface.clone(),
+                    known: true,
+                    sylends: sylends.clone(),
+                });
+            }
+        }
+    }
+}
+
 /// All words found in `input`, plus pass-through edges for every character.
-fn edges(dict: Option<&ZhDictionary>, input: &Input, split: &[bool]) -> Vec<Edge> {
+fn edges(
+    dict: Option<&ZhDictionary>,
+    input: &Input,
+    split: &[bool],
+    user: Option<&WordIndex>,
+) -> Vec<Edge> {
     let n = input.chars.len();
     let mut out = Vec::new();
+    if let Some(u) = user.filter(|u| !u.is_empty()) {
+        learned_edges(dict, input, u, &mut out);
+    }
     if let Some(dict) = dict {
         let mut visits = 0;
         for start in 0..n {
@@ -788,13 +862,24 @@ impl ZhLattice {
         pinyin: &str,
         separator: Option<char>,
     ) -> Option<Self> {
+        Self::with_user(dict, pinyin, separator, None)
+    }
+
+    /// Like [`with_separator`](Self::with_separator), with the user's learned
+    /// words as extra dictionary entries.
+    pub fn with_user(
+        dict: Option<&ZhDictionary>,
+        pinyin: &str,
+        separator: Option<char>,
+        user: Option<&WordIndex>,
+    ) -> Option<Self> {
         let input = Input::with_separator(pinyin, separator);
         let n = input.chars.len();
         if n == 0 {
             return None;
         }
         let split = split_boundaries(dict, &input);
-        let edges = edges(dict, &input, &split);
+        let edges = edges(dict, &input, &split, user);
         let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         for (i, e) in edges.iter().enumerate() {
@@ -873,6 +958,15 @@ impl ZhLattice {
     /// Number of letters.
     pub fn len(&self) -> usize {
         self.n
+    }
+
+    /// The typed letters `start..end` (lowercase, without `'`).
+    pub fn reading(&self, start: usize, end: usize) -> String {
+        let end = end.min(self.n);
+        self.letters[start.min(end)..end]
+            .iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1063,7 +1157,18 @@ pub fn convert_with(
     limit: usize,
     separator: Option<char>,
 ) -> Vec<String> {
-    match ZhLattice::with_separator(dict, pinyin, separator) {
+    convert_user(dict, pinyin, limit, separator, None)
+}
+
+/// [`convert_with`] with the user's learned words.
+pub fn convert_user(
+    dict: Option<&ZhDictionary>,
+    pinyin: &str,
+    limit: usize,
+    separator: Option<char>,
+    user: Option<&WordIndex>,
+) -> Vec<String> {
+    match ZhLattice::with_user(dict, pinyin, separator, user) {
         Some(l) => l.candidates(0, l.len(), limit),
         None => Vec::new(),
     }

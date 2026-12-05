@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use crate::dict::{Dictionary, FLAG_ATTACH};
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
+use crate::learn::WordIndex;
 
 /// Longest key string in a letter run treated as one wildcard.
 const MAX_KEYS_PER_SLOT: usize = 4;
@@ -202,6 +203,81 @@ fn lookup_from(dict: &Dictionary, g: &InputGraph, start: usize, out: &mut Vec<No
     }
 }
 
+/// Cost of a learned phrase the dictionary does not have: this plus a bit
+/// per unit, before its bonus.
+const LEARNED_BASE_COST: i32 = 2_500;
+const LEARNED_BASE_PER_UNIT: i32 = 300;
+/// How much cheaper a learned entry is than the same dictionary word:
+/// a flat part, plus more for longer phrases (they carry more evidence of
+/// the segmentation the user wants) and for repeated use.
+const LEARNED_BONUS: i32 = 1_500;
+const LEARNED_BONUS_PER_UNIT: i32 = 600;
+const LEARNED_BONUS_PER_USE: i32 = 300;
+/// Learned surfaces tried per reading.
+const LEARNED_PER_SPAN: usize = 3;
+
+/// Adds the user's learned words starting at `start` as lattice nodes. A
+/// learned phrase (which may span several dictionary words) is one cheap
+/// node, so the segmentation the user chose comes back too. Words equal to
+/// their reading are only a candidate preference, not a lattice entry.
+fn learned_from(
+    dict: &Dictionary,
+    g: &InputGraph,
+    start: usize,
+    user: &WordIndex,
+    out: &mut Vec<Node>,
+) {
+    let mut stack: Vec<(usize, String)> = vec![(start, String::new())];
+    let mut seen: Vec<(usize, String)> = Vec::new();
+    while let Some((pos, acc)) = stack.pop() {
+        if pos >= g.len() || pos - start >= MAX_WORD_UNITS {
+            continue;
+        }
+        for slot in &g.slots[pos] {
+            for opt in &slot.options {
+                let reading = format!("{acc}{opt}");
+                if !user.has_prefix(&reading) {
+                    continue;
+                }
+                if !seen.contains(&(slot.to, reading.clone())) {
+                    seen.push((slot.to, reading.clone()));
+                    let known = dict.lookup(&reading);
+                    for (rank, w) in user
+                        .get(&reading)
+                        .iter()
+                        .filter(|w| w.surface != reading)
+                        .take(LEARNED_PER_SPAN)
+                        .enumerate()
+                    {
+                        let dict_entry = known.iter().find(|e| e.surface == w.surface);
+                        let units = (slot.to - start) as i32;
+                        let new_cost = LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
+                        let (lid, rid, base) =
+                            match (dict_entry, known.iter().min_by_key(|e| e.cost)) {
+                                (Some(e), _) => (e.lid, e.rid, e.cost as i32),
+                                (None, Some(e)) => (e.lid, e.rid, new_cost),
+                                (None, None) => (dict.unknown_id(), dict.unknown_id(), new_cost),
+                            };
+                        let bonus = LEARNED_BONUS
+                            + LEARNED_BONUS_PER_UNIT * units.min(8)
+                            + LEARNED_BONUS_PER_USE * (w.count.min(8) as i32 - 1);
+                        out.push(Node {
+                            start,
+                            end: slot.to,
+                            lid,
+                            rid,
+                            cost: base - bonus + rank as i32 * 50,
+                            surface: w.surface.clone(),
+                            unknown: false,
+                        });
+                    }
+                }
+                stack.push((slot.to, reading));
+            }
+        }
+    }
+}
+
 const INF: i32 = i32::MAX / 4;
 
 /// Every dictionary word over the input graph, plus a pass-through node per
@@ -223,10 +299,19 @@ pub struct Phrase {
 
 impl Lattice {
     pub fn new(dict: &Dictionary, g: &InputGraph) -> Self {
+        Self::new_with(dict, g, None)
+    }
+
+    /// Like [`new`](Self::new), with the user's learned words as extra
+    /// dictionary entries.
+    pub fn new_with(dict: &Dictionary, g: &InputGraph, user: Option<&WordIndex>) -> Self {
         let n = g.len();
         let mut nodes: Vec<Node> = Vec::new();
         for start in 0..n {
             lookup_from(dict, g, start, &mut nodes);
+            if let Some(u) = user.filter(|u| !u.is_empty()) {
+                learned_from(dict, g, start, u, &mut nodes);
+            }
             let u = &g.units[start];
             nodes.push(Node {
                 start,
@@ -400,7 +485,17 @@ impl Lattice {
 /// Converts the input graph. Returns whole-input candidates, best first: the
 /// best sentence, then sentences that start with a different first word.
 pub fn convert(dict: &Dictionary, g: &InputGraph, limit: usize) -> Vec<Candidate> {
-    Lattice::new(dict, g).candidates(dict, 0, g.len(), limit)
+    convert_with(dict, g, limit, None)
+}
+
+/// [`convert`] with the user's learned words.
+pub fn convert_with(
+    dict: &Dictionary,
+    g: &InputGraph,
+    limit: usize,
+    user: Option<&WordIndex>,
+) -> Vec<Candidate> {
+    Lattice::new_with(dict, g, user).candidates(dict, 0, g.len(), limit)
 }
 
 /// Candidates for units `start..end` of a phrase: dictionary conversions
@@ -448,6 +543,17 @@ pub fn candidates(
     table: Option<&KanaTable>,
     limit: usize,
 ) -> Vec<String> {
+    candidates_with(dict, view, table, limit, None)
+}
+
+/// [`candidates`] with the user's learned words.
+pub fn candidates_with(
+    dict: Option<&Dictionary>,
+    view: &KanaView,
+    table: Option<&KanaTable>,
+    limit: usize,
+    user: Option<&WordIndex>,
+) -> Vec<String> {
     let g = InputGraph::new(view, table);
     let mut out: Vec<String> = Vec::new();
     let push = |s: String, out: &mut Vec<String>| {
@@ -456,7 +562,7 @@ pub fn candidates(
         }
     };
     if let Some(d) = dict {
-        for c in convert(d, &g, limit) {
+        for c in convert_with(d, &g, limit, user) {
             push(c.text, &mut out);
         }
     }

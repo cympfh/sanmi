@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use sanmi_engine::{Config, Dictionary, ZhDictionary};
+use sanmi_engine::{Config, Dictionary, Learner, SharedLearner, ZhDictionary};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
@@ -123,4 +123,35 @@ pub fn chinese_dictionary() -> Option<Arc<ZhDictionary>> {
         }
     })
     .clone()
+}
+
+/// The learning history (`%APPDATA%\sanmi\history`), one per process and
+/// shared by every text service in it. Saved by merging, so the many
+/// processes the IME is loaded into do not overwrite each other.
+pub fn learner() -> Option<SharedLearner> {
+    static LEARNER: OnceLock<Option<SharedLearner>> = OnceLock::new();
+    LEARNER
+        .get_or_init(|| {
+            let dir = appdata()?.join("sanmi");
+            Some(Learner::open(&sanmi_engine::learn::history_path(&dir)).shared())
+        })
+        .clone()
+}
+
+/// Saves new history after the debounce and picks up other processes'.
+pub fn learner_tick() {
+    if let Some(l) = learner() {
+        if let Ok(mut l) = l.lock() {
+            l.tick();
+        }
+    }
+}
+
+/// Saves new history now (focus change, shutdown).
+pub fn learner_flush() {
+    if let Some(l) = learner() {
+        if let Ok(mut l) = l.lock() {
+            l.flush();
+        }
+    }
 }

@@ -1,0 +1,913 @@
+//! Learning: remembers which surface the user chose for a reading, per
+//! language, and feeds it back into conversion.
+//!
+//! * [`History`] is the pure data: `(language, reading, surface) -> count and
+//!   last-used time`, bounded to [`MAX_ENTRIES`] by dropping the least
+//!   recently used, with a small text format.
+//! * [`WordIndex`] is a read-only snapshot of one language's entries, sorted
+//!   best first. The conversion lattices use it as extra dictionary entries
+//!   (user-learned compounds) and the candidate lists use it to put learned
+//!   surfaces first.
+//! * [`Learner`] owns a history file (`%APPDATA%\sanmi\history`). The text
+//!   service is loaded into many processes at once, so saving *merges*: under
+//!   a lock file it re-reads the file, adds this process's new events, trims
+//!   and replaces the file atomically. Other processes pick the result up
+//!   when the file's stamp changes ([`Learner::tick`]).
+//!
+//! Only Japanese and Chinese conversions are learned. English stays raw.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::layout::Language;
+
+/// Most entries kept (least recently used are dropped first).
+pub const MAX_ENTRIES: usize = 10_000;
+/// Longest reading / surface learned, in characters.
+const MAX_READING_CHARS: usize = 40;
+const MAX_SURFACE_CHARS: usize = 64;
+/// A count saturates here.
+const MAX_COUNT: u32 = 1000;
+/// First line of the history file.
+const HEADER: &str = "sanmi-history\t1";
+/// Save at most this often (the first unsaved event starts the clock).
+const SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
+/// After a failed save (read-only profile, sandboxed app), wait this long.
+const SAVE_RETRY: Duration = Duration::from_secs(60);
+/// Check the file for changes by other processes at most this often.
+const RELOAD_CHECK: Duration = Duration::from_secs(3);
+/// A lock file older than this belongs to a crashed process.
+const LOCK_STALE: Duration = Duration::from_secs(10);
+/// How long to wait for the lock before giving up for now.
+const LOCK_WAIT: Duration = Duration::from_millis(1500);
+/// Recency half-life of the ranking score.
+const HALF_LIFE_SECS: f64 = 14.0 * 86_400.0;
+
+/// The learned languages.
+pub fn learns(lang: Language) -> bool {
+    matches!(lang, Language::Japanese | Language::Chinese)
+}
+
+fn tag(lang: Language) -> Option<char> {
+    match lang {
+        Language::Japanese => Some('j'),
+        Language::Chinese => Some('z'),
+        Language::English => None,
+    }
+}
+
+fn from_tag(c: &str) -> Option<Language> {
+    match c {
+        "j" => Some(Language::Japanese),
+        "z" => Some(Language::Chinese),
+        _ => None,
+    }
+}
+
+/// Usage of one (reading, surface).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub count: u32,
+    /// Unix seconds of the last use.
+    pub last: u64,
+}
+
+/// Whether `s` is storable in the text format (no tabs or line breaks).
+fn clean(s: &str, max_chars: usize) -> bool {
+    !s.is_empty() && s.chars().count() <= max_chars && !s.chars().any(|c| c.is_control())
+}
+
+type Key = (Language, String, String);
+
+/// The learned entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    map: HashMap<Key, Stat>,
+}
+
+impl History {
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn get(&self, lang: Language, reading: &str, surface: &str) -> Option<Stat> {
+        self.map
+            .get(&(lang, reading.to_string(), surface.to_string()))
+            .copied()
+    }
+
+    /// Adds `count` uses ending at `now`. Returns false if the pair cannot
+    /// be stored (empty, too long, control characters, English).
+    pub fn add(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        count: u32,
+        now: u64,
+    ) -> bool {
+        if !learns(lang) || !clean(reading, MAX_READING_CHARS) || !clean(surface, MAX_SURFACE_CHARS)
+        {
+            return false;
+        }
+        let e = self
+            .map
+            .entry((lang, reading.to_string(), surface.to_string()))
+            .or_insert(Stat { count: 0, last: 0 });
+        e.count = e.count.saturating_add(count).min(MAX_COUNT);
+        e.last = e.last.max(now);
+        true
+    }
+
+    /// Adds every entry of `other` (counts add up, the later time wins).
+    pub fn merge(&mut self, other: &History) {
+        for ((l, r, s), st) in &other.map {
+            let e = self
+                .map
+                .entry((*l, r.clone(), s.clone()))
+                .or_insert(Stat { count: 0, last: 0 });
+            e.count = e.count.saturating_add(st.count).min(MAX_COUNT);
+            e.last = e.last.max(st.last);
+        }
+    }
+
+    /// Drops the least recently used entries beyond `max`.
+    pub fn trim(&mut self, max: usize) {
+        if self.map.len() <= max {
+            return;
+        }
+        let mut keys: Vec<(u64, u32, char, &str, &str, &Key)> = self
+            .map
+            .iter()
+            .map(|(k, v)| {
+                (
+                    v.last,
+                    v.count,
+                    tag(k.0).unwrap_or('?'),
+                    k.1.as_str(),
+                    k.2.as_str(),
+                    k,
+                )
+            })
+            .collect();
+        // Oldest first; fewer uses first among equals; the key makes it
+        // deterministic.
+        keys.sort_unstable_by(|a, b| (a.0, a.1, a.2, a.3, a.4).cmp(&(b.0, b.1, b.2, b.3, b.4)));
+        let drop: Vec<Key> = keys[..keys.len() - max]
+            .iter()
+            .map(|k| k.5.clone())
+            .collect();
+        for k in drop {
+            self.map.remove(&k);
+        }
+    }
+
+    /// The text format: a header, then `j|z TAB reading TAB surface TAB
+    /// count TAB last` per line, oldest first.
+    pub fn to_text(&self) -> String {
+        let mut rows: Vec<(&Key, &Stat)> = self.map.iter().collect();
+        rows.sort_by(|a, b| {
+            let ka = (a.1.last, tag(a.0 .0), &a.0 .1, &a.0 .2);
+            let kb = (b.1.last, tag(b.0 .0), &b.0 .1, &b.0 .2);
+            ka.cmp(&kb)
+        });
+        let mut out = String::with_capacity(rows.len() * 40 + 32);
+        out.push_str(HEADER);
+        out.push('\n');
+        for ((l, r, s), st) in rows {
+            if let Some(t) = tag(*l) {
+                out.push_str(&format!("{t}\t{r}\t{s}\t{}\t{}\n", st.count, st.last));
+            }
+        }
+        out
+    }
+
+    /// Parses [`to_text`](Self::to_text). `None` if the header is wrong;
+    /// malformed lines are skipped.
+    pub fn from_text(text: &str) -> Option<History> {
+        let mut lines = text.lines();
+        if lines.next()? != HEADER {
+            return None;
+        }
+        let mut h = History::default();
+        for line in lines {
+            let mut f = line.split('\t');
+            let (Some(l), Some(r), Some(s), Some(c), Some(t), None) =
+                (f.next(), f.next(), f.next(), f.next(), f.next(), f.next())
+            else {
+                continue;
+            };
+            let (Some(lang), Ok(count), Ok(last)) =
+                (from_tag(l), c.parse::<u32>(), t.parse::<u64>())
+            else {
+                continue;
+            };
+            h.add(lang, r, s, count.max(1), last);
+        }
+        Some(h)
+    }
+}
+
+/// One learned surface of a reading, with its ranking score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    pub surface: String,
+    pub count: u32,
+    pub score: f64,
+}
+
+/// A language's learned entries by reading, best first. Read-only; cheap to
+/// share between conversions.
+#[derive(Debug, Clone, Default)]
+pub struct WordIndex {
+    map: BTreeMap<String, Vec<Word>>,
+}
+
+impl WordIndex {
+    fn build(h: &History, lang: Language, now: u64) -> WordIndex {
+        let mut map: BTreeMap<String, Vec<Word>> = BTreeMap::new();
+        for ((l, r, s), st) in &h.map {
+            if *l != lang {
+                continue;
+            }
+            let age = now.saturating_sub(st.last) as f64;
+            // Frequency (log) plus a recency term that outweighs one use
+            // for the first weeks, so the most recent choice wins ties.
+            let score = (1.0 + st.count as f64).ln() + 2.0 * (-age / HALF_LIFE_SECS).exp2();
+            map.entry(r.clone()).or_default().push(Word {
+                surface: s.clone(),
+                count: st.count,
+                score,
+            });
+        }
+        for v in map.values_mut() {
+            v.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.surface.cmp(&b.surface))
+            });
+        }
+        WordIndex { map }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// The learned surfaces of exactly `reading`, best first.
+    pub fn get(&self, reading: &str) -> &[Word] {
+        self.map.get(reading).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Whether some reading starts with `prefix`.
+    pub fn has_prefix(&self, prefix: &str) -> bool {
+        self.map
+            .range(prefix.to_string()..)
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(prefix))
+    }
+
+    /// Puts the learned surfaces of `reading` first in `candidates`, best
+    /// first (adding the ones that are missing).
+    pub fn promote(&self, reading: &str, candidates: &mut Vec<String>) {
+        let words = self.get(reading);
+        if words.is_empty() {
+            return;
+        }
+        let mut front: Vec<String> = words.iter().map(|w| w.surface.clone()).collect();
+        front.truncate(5);
+        candidates.retain(|c| !front.contains(c));
+        front.append(candidates);
+        *candidates = front;
+    }
+}
+
+/// Both languages' snapshots.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub japanese: WordIndex,
+    pub chinese: WordIndex,
+}
+
+impl Snapshot {
+    pub fn get(&self, lang: Language) -> Option<&WordIndex> {
+        match lang {
+            Language::Japanese => Some(&self.japanese),
+            Language::Chinese => Some(&self.chinese),
+            Language::English => None,
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `(modified, length)` of the history file.
+type FileStamp = Option<(Option<SystemTime>, u64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| (m.modified().ok(), m.len()))
+}
+
+/// The history file name inside the settings directory.
+pub fn history_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("history")
+}
+
+/// A lock file next to the history file, removed on drop.
+struct FileLock {
+    path: PathBuf,
+}
+
+impl FileLock {
+    fn acquire(path: &Path) -> Option<FileLock> {
+        let start = Instant::now();
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(_) => {
+                    return Some(FileLock {
+                        path: path.to_path_buf(),
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > LOCK_STALE);
+                    if stale {
+                        let _ = fs::remove_file(path);
+                        continue;
+                    }
+                    if start.elapsed() > LOCK_WAIT {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// What reading the file found.
+enum Read {
+    Missing,
+    Ok(History),
+    Corrupt,
+}
+
+fn read_file(path: &Path) -> Read {
+    match fs::read(path) {
+        Err(_) => Read::Missing,
+        Ok(bytes) => match String::from_utf8(bytes)
+            .ok()
+            .and_then(|t| History::from_text(&t))
+        {
+            Some(h) => Read::Ok(h),
+            None => Read::Corrupt,
+        },
+    }
+}
+
+/// Keeps a corrupt file as `history.bad-<time>` (the newest three).
+fn backup_corrupt(path: &Path) {
+    let Some(dir) = path.parent() else { return };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = fs::rename(path, dir.join(format!("{name}.bad-{}", now_secs())));
+    let prefix = format!("{name}.bad-");
+    if let Ok(rd) = fs::read_dir(dir) {
+        let mut bad: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+            })
+            .collect();
+        bad.sort();
+        while bad.len() > 3 {
+            let _ = fs::remove_file(bad.remove(0));
+        }
+    }
+}
+
+/// Reads the file, applies `f` to it and writes it back atomically, all
+/// under the lock. Returns the written history.
+fn update_file(path: &Path, f: impl FnOnce(&mut History)) -> Option<History> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let lock = FileLock::acquire(&path.with_extension("lock"))?;
+    let mut h = match read_file(path) {
+        Read::Ok(h) => h,
+        Read::Missing => History::default(),
+        Read::Corrupt => {
+            backup_corrupt(path);
+            History::default()
+        }
+    };
+    f(&mut h);
+    h.trim(MAX_ENTRIES);
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let written = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(h.to_text().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+        drop(lock);
+        return None;
+    }
+    drop(lock);
+    Some(h)
+}
+
+/// Empties the history file (the settings screen's "clear" button).
+pub fn clear_file(path: &Path) -> bool {
+    update_file(path, |h| *h = History::default()).is_some()
+}
+
+/// A learning history bound to a file. One per process; share it as
+/// [`SharedLearner`].
+#[derive(Debug)]
+pub struct Learner {
+    path: Option<PathBuf>,
+    /// The file's content merged with `pending`.
+    merged: History,
+    /// Events not saved yet (counts are the new uses only).
+    pending: History,
+    stamp: FileStamp,
+    snapshot: Option<Arc<Snapshot>>,
+    dirty_since: Option<Instant>,
+    retry_after: Option<Instant>,
+    last_check: Instant,
+    clock: fn() -> u64,
+}
+
+/// The learner as the engines of a process share it.
+pub type SharedLearner = Arc<Mutex<Learner>>;
+
+impl Learner {
+    /// An in-memory learner that never touches a file.
+    pub fn in_memory() -> Learner {
+        Learner {
+            path: None,
+            merged: History::default(),
+            pending: History::default(),
+            stamp: None,
+            snapshot: None,
+            dirty_since: None,
+            retry_after: None,
+            last_check: Instant::now(),
+            clock: now_secs,
+        }
+    }
+
+    /// Opens (and reads) the history file. A missing file is empty; a
+    /// corrupt one is ignored (and set aside on the next save).
+    pub fn open(path: &Path) -> Learner {
+        let mut l = Learner::in_memory();
+        l.path = Some(path.to_path_buf());
+        l.reload();
+        l
+    }
+
+    pub fn shared(self) -> SharedLearner {
+        Arc::new(Mutex::new(self))
+    }
+
+    /// Replaces the clock (tests).
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Learner {
+        self.clock = clock;
+        self.snapshot = None;
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.merged.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.merged.is_empty()
+    }
+
+    pub fn history(&self) -> &History {
+        &self.merged
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Records one use of `surface` for `reading`.
+    pub fn learn(&mut self, lang: Language, reading: &str, surface: &str) -> bool {
+        let now = (self.clock)();
+        self.learn_at(lang, reading, surface, now)
+    }
+
+    pub fn learn_at(&mut self, lang: Language, reading: &str, surface: &str, now: u64) -> bool {
+        if !self.merged.add(lang, reading, surface, 1, now) {
+            return false;
+        }
+        self.pending.add(lang, reading, surface, 1, now);
+        // The unsaved part never needs to outgrow the file.
+        self.pending.trim(MAX_ENTRIES);
+        self.merged.trim(MAX_ENTRIES);
+        self.snapshot = None;
+        self.dirty_since.get_or_insert_with(Instant::now);
+        true
+    }
+
+    /// The current entries for conversion. Rebuilt after any change.
+    pub fn snapshot(&mut self) -> Arc<Snapshot> {
+        if let Some(s) = &self.snapshot {
+            return s.clone();
+        }
+        let now = (self.clock)();
+        let s = Arc::new(Snapshot {
+            japanese: WordIndex::build(&self.merged, Language::Japanese, now),
+            chinese: WordIndex::build(&self.merged, Language::Chinese, now),
+        });
+        self.snapshot = Some(s.clone());
+        s
+    }
+
+    /// Re-reads the file and applies the unsaved events on top.
+    fn reload(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.stamp = file_stamp(&path);
+        let mut h = match read_file(&path) {
+            Read::Ok(h) => h,
+            Read::Missing | Read::Corrupt => History::default(),
+        };
+        h.merge(&self.pending);
+        h.trim(MAX_ENTRIES);
+        self.merged = h;
+        self.snapshot = None;
+    }
+
+    /// Saves the unsaved events now, merging with whatever the other
+    /// processes saved. Returns whether everything is saved.
+    pub fn save(&mut self) -> bool {
+        let Some(path) = self.path.clone() else {
+            return self.pending.is_empty();
+        };
+        if self.pending.is_empty() {
+            return true;
+        }
+        let pending = self.pending.clone();
+        match update_file(&path, |h| h.merge(&pending)) {
+            Some(h) => {
+                self.stamp = file_stamp(&path);
+                self.merged = h;
+                self.pending = History::default();
+                self.snapshot = None;
+                self.dirty_since = None;
+                self.retry_after = None;
+                true
+            }
+            None => {
+                self.retry_after = Some(Instant::now() + SAVE_RETRY);
+                false
+            }
+        }
+    }
+
+    /// Housekeeping, cheap enough to call on every key: saves after the
+    /// debounce, and reloads when another process changed the file. Returns
+    /// whether the entries changed.
+    pub fn tick(&mut self) -> bool {
+        let now = Instant::now();
+        if let Some(t) = self.dirty_since {
+            let due =
+                now.duration_since(t) >= SAVE_DEBOUNCE && self.retry_after.is_none_or(|r| now >= r);
+            if due {
+                self.save();
+            }
+        }
+        if self.path.is_some() && now.duration_since(self.last_check) >= RELOAD_CHECK {
+            self.last_check = now;
+            let stamp = self.path.as_deref().and_then(file_stamp);
+            if stamp != self.stamp {
+                self.reload();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Saves now regardless of the debounce (focus change, shutdown).
+    pub fn flush(&mut self) {
+        if self.retry_after.is_none_or(|r| Instant::now() >= r) {
+            self.save();
+        }
+    }
+
+    /// Forgets everything, in memory and in the file.
+    pub fn clear(&mut self) -> bool {
+        self.pending = History::default();
+        self.merged = History::default();
+        self.snapshot = None;
+        self.dirty_since = None;
+        match self.path.clone() {
+            Some(p) => {
+                let ok = clear_file(&p);
+                self.stamp = file_stamp(&p);
+                ok
+            }
+            None => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sanmi-learn-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const J: Language = Language::Japanese;
+    const Z: Language = Language::Chinese;
+
+    #[test]
+    fn learned_surface_ranks_first_and_recent_wins() {
+        let mut l = Learner::in_memory().with_clock(|| 2_500);
+        l.learn_at(J, "かんじ", "幹事", 1_000);
+        l.learn_at(J, "かんじ", "感じ", 2_000);
+        let s = l.snapshot();
+        let mut c = vec!["漢字".to_string(), "感じ".into(), "幹事".into()];
+        s.japanese.promote("かんじ", &mut c);
+        // Equal counts: the more recent choice leads.
+        assert_eq!(c, ["感じ", "幹事", "漢字"]);
+        // More uses beat recency.
+        l.learn_at(J, "かんじ", "幹事", 2_100);
+        l.learn_at(J, "かんじ", "幹事", 2_200);
+        let mut c = vec!["漢字".to_string()];
+        l.snapshot().japanese.promote("かんじ", &mut c);
+        assert_eq!(c[0], "幹事");
+        assert_eq!(c.last().unwrap(), "漢字");
+        // Other readings and languages are untouched.
+        let mut c = vec!["x".to_string()];
+        l.snapshot().chinese.promote("かんじ", &mut c);
+        assert_eq!(c, ["x"]);
+    }
+
+    #[test]
+    fn rejects_unstorable_entries() {
+        let mut l = Learner::in_memory();
+        assert!(!l.learn_at(Language::English, "abc", "abc", 1));
+        assert!(!l.learn_at(J, "", "x", 1));
+        assert!(!l.learn_at(J, "あ", "a\tb", 1));
+        assert!(!l.learn_at(J, "あ", "a\nb", 1));
+        assert!(!l.learn_at(J, &"あ".repeat(100), "x", 1));
+        assert!(l.is_empty());
+    }
+
+    #[test]
+    fn text_round_trip() {
+        let mut h = History::default();
+        h.add(J, "かんじ", "漢字", 3, 100);
+        h.add(Z, "beijing", "北京", 1, 200);
+        let back = History::from_text(&h.to_text()).unwrap();
+        assert_eq!(back, h);
+        assert_eq!(back.get(J, "かんじ", "漢字").unwrap().count, 3);
+        assert!(History::from_text("garbage\n").is_none());
+        // Malformed lines are skipped, good ones kept.
+        let t = format!("{HEADER}\nj\tあ\tx\t1\t5\nbad line\nz\ta\tb\tNaN\t1\n");
+        assert_eq!(History::from_text(&t).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bounded_by_least_recently_used() {
+        let mut h = History::default();
+        for i in 0..50u64 {
+            h.add(J, &format!("r{i}"), "s", 1, i);
+        }
+        h.trim(10);
+        assert_eq!(h.len(), 10);
+        assert!(h.get(J, "r49", "s").is_some());
+        assert!(h.get(J, "r40", "s").is_some());
+        assert!(h.get(J, "r39", "s").is_none());
+        assert!(h.get(J, "r0", "s").is_none());
+    }
+
+    #[test]
+    fn persists_across_instances() {
+        let dir = temp_dir("persist");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        assert!(a.is_empty());
+        a.learn_at(J, "かんじ", "幹事", 100);
+        a.learn_at(Z, "beijing", "北京", 100);
+        assert!(a.has_unsaved());
+        assert!(a.save());
+        assert!(!a.has_unsaved());
+        let b = Learner::open(&path);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b.history().get(J, "かんじ", "幹事").unwrap().count, 1);
+        assert!(b.history().get(Z, "beijing", "北京").is_some());
+        // No leftovers besides the history itself.
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["history"]);
+    }
+
+    #[test]
+    fn corrupt_file_is_ignored_and_backed_up() {
+        let dir = temp_dir("corrupt");
+        let path = history_path(&dir);
+        fs::write(&path, b"\xff\xfe not a history").unwrap();
+        let mut l = Learner::open(&path);
+        assert!(l.is_empty());
+        l.learn_at(J, "あ", "亜", 1);
+        assert!(l.save());
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("history.bad-")),
+            "{names:?}"
+        );
+        assert_eq!(Learner::open(&path).len(), 1);
+    }
+
+    #[test]
+    fn two_processes_merge_instead_of_overwriting() {
+        let dir = temp_dir("merge");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        let mut b = Learner::open(&path);
+        a.learn_at(J, "かんじ", "漢字", 100);
+        b.learn_at(J, "かんじ", "漢字", 200);
+        b.learn_at(J, "かな", "仮名", 150);
+        assert!(a.save());
+        assert!(b.save());
+        // b saw a's entry when it merged; a sees b's after a reload.
+        assert_eq!(b.history().get(J, "かんじ", "漢字").unwrap().count, 2);
+        a.reload();
+        assert_eq!(a.history().get(J, "かんじ", "漢字").unwrap().count, 2);
+        assert_eq!(a.history().get(J, "かんじ", "漢字").unwrap().last, 200);
+        assert!(a.history().get(J, "かな", "仮名").is_some());
+        // Unsaved events survive a reload.
+        a.learn_at(J, "x", "y", 300);
+        a.reload();
+        assert!(a.history().get(J, "x", "y").is_some());
+    }
+
+    #[test]
+    fn concurrent_saves_lose_nothing() {
+        let dir = temp_dir("concurrent");
+        let path = history_path(&dir);
+        let threads: Vec<_> = (0..6)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut l = Learner::open(&path);
+                    for i in 0..8 {
+                        l.learn_at(J, &format!("t{t}"), &format!("s{i}"), 10 + i);
+                        l.learn_at(J, "shared", "word", 10 + i);
+                        assert!(l.save(), "save failed");
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let l = Learner::open(&path);
+        for t in 0..6 {
+            for i in 0..8 {
+                assert!(
+                    l.history()
+                        .get(J, &format!("t{t}"), &format!("s{i}"))
+                        .is_some(),
+                    "lost t{t} s{i}"
+                );
+            }
+        }
+        assert_eq!(l.history().get(J, "shared", "word").unwrap().count, 48);
+    }
+
+    #[test]
+    fn stale_lock_is_broken() {
+        let dir = temp_dir("stale");
+        let path = history_path(&dir);
+        let lock = path.with_extension("lock");
+        fs::write(&lock, b"").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let mut l = Learner::open(&path);
+        l.learn_at(J, "あ", "亜", 1);
+        assert!(l.save());
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn tick_reloads_other_processes_changes() {
+        let dir = temp_dir("tick");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        let mut b = Learner::open(&path);
+        b.learn_at(J, "あ", "亜", 1);
+        assert!(b.save());
+        // The check is rate limited; pretend time passed.
+        a.last_check = Instant::now() - Duration::from_secs(60);
+        assert!(a.tick());
+        assert!(a.history().get(J, "あ", "亜").is_some());
+        assert!(!a.tick());
+    }
+
+    #[test]
+    fn clear_empties_memory_and_file() {
+        let dir = temp_dir("clear");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        a.learn_at(J, "あ", "亜", 1);
+        a.save();
+        assert!(a.clear());
+        assert!(a.is_empty());
+        assert!(Learner::open(&path).is_empty());
+        assert!(clear_file(&path));
+    }
+
+    #[test]
+    fn unwritable_location_keeps_events_in_memory() {
+        let dir = temp_dir("ro");
+        // A file where the directory should be: every write fails.
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        let mut l = Learner::open(&history_path(&blocker));
+        l.learn_at(J, "あ", "亜", 1);
+        assert!(!l.save());
+        assert!(l.has_unsaved());
+        assert_eq!(l.len(), 1);
+    }
+
+    #[test]
+    fn prefix_queries() {
+        let mut l = Learner::in_memory();
+        l.learn_at(J, "きょうは", "今日は", 1);
+        let s = l.snapshot();
+        assert!(s.japanese.has_prefix("きょ"));
+        assert!(s.japanese.has_prefix("きょうは"));
+        assert!(!s.japanese.has_prefix("きょうは。"));
+        assert!(!s.japanese.has_prefix("か"));
+        assert!(s.get(Language::English).is_none());
+    }
+}
