@@ -12,6 +12,9 @@ pub const GUID_ATTR_INPUT: GUID = GUID::from_u128(0x3ab559fc_08c4_4b31_9ccb_5e67
 /// GUID of the display attribute for a selected conversion candidate.
 pub const GUID_ATTR_CONVERTED: GUID = GUID::from_u128(0xafc910cc_9430_468a_a5d2_d8965cbb936f);
 
+/// GUID of the display attribute for converted phrases that are not focused.
+pub const GUID_ATTR_SEGMENT: GUID = GUID::from_u128(0x5d2e7f0a_6c1b_4f3e_9a8d_2b7c4e1f6a90);
+
 /// Japanese (ja-JP).
 pub const LANGID_JAPANESE: u16 = 0x0411;
 

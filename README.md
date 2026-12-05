@@ -14,16 +14,21 @@ While sanmi is the selected input method, Latin letters go into the composition;
 
 | Key (default) | While composing |
 |---|---|
-| Space / Right Alt | convert; again: next candidate |
-| Down, Right / Up, Left, Shift+Space | next / previous candidate |
-| Enter | commit (kana, or the selected candidate) |
+| Space / Right Alt | convert; again: next candidate of the focused phrase |
+| Down / Up, Shift+Space | next / previous candidate of the focused phrase |
+| Left / Right | while converting: focus the previous / next phrase |
+| Shift+Left / Shift+Right | while converting: shrink / extend the focused phrase |
+| 1-9 | while converting: pick from the candidate window (then the next phrase; on the last phrase, commit) |
+| PageUp / PageDown | while converting: previous / next candidate page |
+| Ctrl+I | commit as full-width katakana (while converting: the focused phrase only) |
+| Enter | commit (kana, or all phrases) |
 | Shift+Enter | commit the raw keys as English |
 | Shift (hold) | preview the raw keys (release to show kana or the selected candidate again). Shift+Space is still previous candidate. |
 | Backspace | delete the last keystroke; while converting: back to kana |
 | Escape | cancel; while converting: back to kana |
 | Left Alt | Chinese conversion (no-op for now) |
 
-Typing while a candidate is shown commits it and starts a new composition.
+Conversion splits the text into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing while converting commits and starts a new composition.
 
 All bindings are configurable in `config.toml`.
 

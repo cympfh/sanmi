@@ -117,6 +117,22 @@ pub struct KeysSection {
     pub next_candidate: Vec<String>,
     #[serde(default = "d_prev_candidate")]
     pub prev_candidate: Vec<String>,
+    #[serde(default = "d_focus_next")]
+    pub focus_next: Vec<String>,
+    #[serde(default = "d_focus_prev")]
+    pub focus_prev: Vec<String>,
+    #[serde(default = "d_extend_segment")]
+    pub extend_segment: Vec<String>,
+    #[serde(default = "d_shrink_segment")]
+    pub shrink_segment: Vec<String>,
+    #[serde(default = "d_select_candidate")]
+    pub select_candidate: Vec<String>,
+    #[serde(default = "d_next_page")]
+    pub next_page: Vec<String>,
+    #[serde(default = "d_prev_page")]
+    pub prev_page: Vec<String>,
+    #[serde(default = "d_commit_katakana")]
+    pub commit_katakana: Vec<String>,
 }
 
 fn v(s: &[&str]) -> Vec<String> {
@@ -144,10 +160,34 @@ fn d_cancel() -> Vec<String> {
     v(&["Escape"])
 }
 fn d_next_candidate() -> Vec<String> {
-    v(&["Down", "Right"])
+    v(&["Down"])
 }
 fn d_prev_candidate() -> Vec<String> {
-    v(&["Up", "Left", "Shift+Space"])
+    v(&["Up", "Shift+Space"])
+}
+fn d_focus_next() -> Vec<String> {
+    v(&["Right"])
+}
+fn d_focus_prev() -> Vec<String> {
+    v(&["Left"])
+}
+fn d_extend_segment() -> Vec<String> {
+    v(&["Shift+Right"])
+}
+fn d_shrink_segment() -> Vec<String> {
+    v(&["Shift+Left"])
+}
+fn d_select_candidate() -> Vec<String> {
+    v(&["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+}
+fn d_next_page() -> Vec<String> {
+    v(&["PageDown"])
+}
+fn d_prev_page() -> Vec<String> {
+    v(&["PageUp"])
+}
+fn d_commit_katakana() -> Vec<String> {
+    v(&["Ctrl+I"])
 }
 
 impl Default for KeysSection {
@@ -162,6 +202,14 @@ impl Default for KeysSection {
             cancel: d_cancel(),
             next_candidate: d_next_candidate(),
             prev_candidate: d_prev_candidate(),
+            focus_next: d_focus_next(),
+            focus_prev: d_focus_prev(),
+            extend_segment: d_extend_segment(),
+            shrink_segment: d_shrink_segment(),
+            select_candidate: d_select_candidate(),
+            next_page: d_next_page(),
+            prev_page: d_prev_page(),
+            commit_katakana: d_commit_katakana(),
         }
     }
 }
@@ -188,18 +236,54 @@ pub enum Action {
     NextCandidate,
     /// Previous conversion candidate.
     PrevCandidate,
+    /// While converting: focus the next phrase.
+    FocusNext,
+    /// While converting: focus the previous phrase.
+    FocusPrev,
+    /// While converting: make the focused phrase one unit longer.
+    ExtendSegment,
+    /// While converting: make the focused phrase one unit shorter.
+    ShrinkSegment,
+    /// While converting: pick candidate `n` (0-based) of the shown page.
+    SelectCandidate(u8),
+    /// While converting: next page of candidates.
+    NextPage,
+    /// While converting: previous page of candidates.
+    PrevPage,
+    /// Commit as full-width katakana (the whole reading, or the focused
+    /// phrase while converting).
+    CommitKatakana,
+}
+
+impl Action {
+    /// Actions that only mean something while converting. Otherwise the key
+    /// falls through (other bindings, then normal input).
+    pub fn needs_conversion(self) -> bool {
+        matches!(
+            self,
+            Action::FocusNext
+                | Action::FocusPrev
+                | Action::ExtendSegment
+                | Action::ShrinkSegment
+                | Action::SelectCandidate(_)
+                | Action::NextPage
+                | Action::PrevPage
+        )
+    }
 }
 
 /// Resolved key bindings.
 #[derive(Debug, Clone, Default)]
 pub struct Bindings {
     entries: Vec<(KeySpec, Action)>,
+    /// Labels of the `select_candidate` keys, in order (also the page size).
+    select_labels: Vec<String>,
 }
 
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 9] = [
+        let groups: [(&Vec<String>, Action); 16] = [
             (&keys.convert_auto, Action::ConvertAuto),
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
@@ -209,22 +293,55 @@ impl Bindings {
             (&keys.cancel, Action::Cancel),
             (&keys.next_candidate, Action::NextCandidate),
             (&keys.prev_candidate, Action::PrevCandidate),
+            (&keys.focus_next, Action::FocusNext),
+            (&keys.focus_prev, Action::FocusPrev),
+            (&keys.extend_segment, Action::ExtendSegment),
+            (&keys.shrink_segment, Action::ShrinkSegment),
+            (&keys.next_page, Action::NextPage),
+            (&keys.prev_page, Action::PrevPage),
+            (&keys.commit_katakana, Action::CommitKatakana),
         ];
+        let parse = |s: &String| -> Result<KeySpec, ConfigError> {
+            s.parse().map_err(|e| ConfigError::Key(format!("{e}")))
+        };
         for (specs, action) in groups {
             for s in specs {
-                let spec: KeySpec = s.parse().map_err(|e| ConfigError::Key(format!("{e}")))?;
-                entries.push((spec, action));
+                entries.push((parse(s)?, action));
             }
         }
-        Ok(Bindings { entries })
+        if keys.select_candidate.len() > u8::MAX as usize {
+            return Err(ConfigError::Key("too many select_candidate keys".into()));
+        }
+        let mut select_labels = Vec::new();
+        for (i, s) in keys.select_candidate.iter().enumerate() {
+            entries.push((parse(s)?, Action::SelectCandidate(i as u8)));
+            select_labels.push(s.clone());
+        }
+        Ok(Bindings {
+            entries,
+            select_labels,
+        })
     }
 
     /// The action bound to `ev`, if any. The first matching entry wins.
     pub fn lookup(&self, ev: &crate::keys::KeyEvent) -> Option<Action> {
+        self.lookup_all(ev).next()
+    }
+
+    /// Every action bound to `ev`, in order.
+    pub fn lookup_all<'a>(
+        &'a self,
+        ev: &'a crate::keys::KeyEvent,
+    ) -> impl Iterator<Item = Action> + 'a {
         self.entries
             .iter()
-            .find(|(spec, _)| spec.matches(ev))
+            .filter(move |(spec, _)| spec.matches(ev))
             .map(|(_, a)| *a)
+    }
+
+    /// Labels shown next to candidates (the `select_candidate` keys).
+    pub fn select_labels(&self) -> &[String] {
+        &self.select_labels
     }
 
     pub fn entries(&self) -> &[(KeySpec, Action)] {

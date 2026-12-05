@@ -8,8 +8,9 @@
 use std::sync::Arc;
 
 use crate::config::{Action, Bindings, Config};
+use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
-use crate::kana::KanaView;
+use crate::kana::{to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
 
@@ -97,17 +98,71 @@ pub struct Engine {
     conv: Option<Conversion>,
 }
 
-/// The candidates of an active conversion.
+/// One phrase (文節) of an active conversion: input units `start..end`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Conversion {
+pub struct Segment {
+    pub start: usize,
+    pub end: usize,
     pub candidates: Vec<String>,
     pub index: usize,
 }
 
-impl Conversion {
+impl Segment {
     pub fn current(&self) -> &str {
         &self.candidates[self.index]
     }
+}
+
+/// An active conversion: the input split into phrases, one focused.
+#[derive(Debug, Clone)]
+pub struct Conversion {
+    graph: InputGraph,
+    lattice: Option<Lattice>,
+    pub segments: Vec<Segment>,
+    pub focus: usize,
+}
+
+impl Conversion {
+    /// The whole converted text.
+    pub fn text(&self) -> String {
+        self.segments.iter().map(|s| s.current()).collect()
+    }
+
+    pub fn focused(&self) -> &Segment {
+        &self.segments[self.focus]
+    }
+
+    /// The candidates of the focused phrase (the candidate window).
+    pub fn candidates(&self) -> &[String] {
+        &self.focused().candidates
+    }
+
+    /// The typed reading of units `start..end` (kana mixed with letters).
+    fn reading(&self, start: usize, end: usize) -> String {
+        self.graph.units[start..end]
+            .iter()
+            .map(|u| u.text.as_str())
+            .collect()
+    }
+}
+
+/// One phrase of the converted text, for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentView {
+    pub text: String,
+    pub focused: bool,
+}
+
+/// One page of the focused phrase's candidates, for the candidate window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidatePage {
+    /// (label, candidate) pairs of this page.
+    pub items: Vec<(String, String)>,
+    /// Index of the selected item within `items`.
+    pub selected: usize,
+    /// 0-based page number and page count.
+    pub page: usize,
+    pub pages: usize,
 }
 
 /// How many candidates a conversion offers.
@@ -193,7 +248,7 @@ impl Engine {
     /// converting, otherwise the Japanese view.
     pub fn display(&self) -> String {
         match &self.conv {
-            Some(c) => c.current().to_string(),
+            Some(c) => c.text(),
             None => self.views().japanese.to_string(),
         }
     }
@@ -207,6 +262,53 @@ impl Engine {
             self.layouts.japanese.table.as_ref(),
             CANDIDATE_LIMIT,
         )
+    }
+
+    /// The phrases of the active conversion, for display.
+    pub fn segment_view(&self) -> Option<Vec<SegmentView>> {
+        let c = self.conv.as_ref()?;
+        Some(
+            c.segments
+                .iter()
+                .enumerate()
+                .map(|(i, s)| SegmentView {
+                    text: s.current().to_string(),
+                    focused: i == c.focus,
+                })
+                .collect(),
+        )
+    }
+
+    /// Candidates per page (the number of `select_candidate` keys).
+    fn page_size(&self) -> usize {
+        self.bindings.select_labels().len().max(1)
+    }
+
+    /// The candidate window contents while converting.
+    pub fn candidate_page(&self) -> Option<CandidatePage> {
+        let c = self.conv.as_ref()?;
+        let seg = c.focused();
+        let size = self.page_size();
+        let labels = self.bindings.select_labels();
+        let page = seg.index / size;
+        let pages = seg.candidates.len().div_ceil(size);
+        let items = seg
+            .candidates
+            .iter()
+            .enumerate()
+            .skip(page * size)
+            .take(size)
+            .map(|(i, cand)| {
+                let label = labels.get(i - page * size).cloned().unwrap_or_default();
+                (label, cand.clone())
+            })
+            .collect();
+        Some(CandidatePage {
+            items,
+            selected: seg.index - page * size,
+            page,
+            pages,
+        })
     }
 
     /// Whether Shift-held compositions should preview the raw English view.
@@ -243,7 +345,12 @@ impl Engine {
 
     fn classify(&self, ev: &KeyEvent) -> Option<Step> {
         if self.is_composing() {
-            if let Some(a) = self.bindings.lookup(ev) {
+            let converting = self.conv.is_some();
+            if let Some(a) = self
+                .bindings
+                .lookup_all(ev)
+                .find(|a| converting || !a.needs_conversion())
+            {
                 return Some(Step::Action(a));
             }
         }
@@ -268,7 +375,7 @@ impl Engine {
             Step::Insert(c) => {
                 if let Some(conv) = self.conv.take() {
                     // Typing while a candidate is selected commits it.
-                    let text = conv.current().to_string();
+                    let text = conv.text();
                     self.comp.clear();
                     self.comp.push(c);
                     return Response::CommitAndUpdate {
@@ -292,23 +399,108 @@ impl Engine {
     }
 
     fn start_conversion(&mut self) {
-        let candidates = self.candidates();
-        if !candidates.is_empty() {
-            self.conv = Some(Conversion {
-                candidates,
-                index: 0,
-            });
+        let view = self.views().japanese;
+        let graph = InputGraph::new(&view, self.layouts.japanese.table.as_ref());
+        if graph.is_empty() {
+            return;
+        }
+        let dict = self.dict.clone();
+        let lattice = dict.as_deref().map(|d| Lattice::new(d, &graph));
+        let mut conv = Conversion {
+            graph,
+            lattice,
+            segments: Vec::new(),
+            focus: 0,
+        };
+        let n = conv.graph.len();
+        conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
+        if !conv.segments.is_empty() {
+            self.conv = Some(conv);
         }
     }
 
     fn cycle(&mut self, forward: bool) {
         if let Some(c) = self.conv.as_mut() {
-            let n = c.candidates.len();
-            c.index = if forward {
-                (c.index + 1) % n
+            let seg = &mut c.segments[c.focus];
+            let n = seg.candidates.len();
+            seg.index = if forward {
+                (seg.index + 1) % n
             } else {
-                (c.index + n - 1) % n
+                (seg.index + n - 1) % n
             };
+        }
+    }
+
+    fn turn_page(&mut self, forward: bool) {
+        let size = self.page_size();
+        if let Some(c) = self.conv.as_mut() {
+            let seg = &mut c.segments[c.focus];
+            let pages = seg.candidates.len().div_ceil(size);
+            let page = seg.index / size;
+            let page = if forward {
+                (page + 1) % pages
+            } else {
+                (page + pages - 1) % pages
+            };
+            seg.index = page * size;
+        }
+    }
+
+    /// Changes the end of the focused phrase by one unit and re-splits the
+    /// rest of the input.
+    fn resize(&mut self, longer: bool) {
+        let dict = self.dict.clone();
+        let Some(c) = self.conv.as_mut() else { return };
+        let n = c.graph.len();
+        let seg = &c.segments[c.focus];
+        let (start, end) = (seg.start, seg.end);
+        let new_end = if longer {
+            if end >= n {
+                return;
+            }
+            end + 1
+        } else {
+            if end <= start + 1 {
+                return;
+            }
+            end - 1
+        };
+        let focused = Segment {
+            start,
+            end: new_end,
+            candidates: span_candidates(
+                dict.as_deref(),
+                c.lattice.as_ref(),
+                &c.graph,
+                start,
+                new_end,
+                None,
+                CANDIDATE_LIMIT,
+            ),
+            index: 0,
+        };
+        let rest = segment_range(dict.as_deref(), c, new_end, n);
+        c.segments.truncate(c.focus);
+        c.segments.push(focused);
+        c.segments.extend(rest);
+    }
+
+    fn select(&mut self, pos: usize) -> Response {
+        let size = self.page_size();
+        let Some(c) = self.conv.as_mut() else {
+            return self.update();
+        };
+        let seg = &mut c.segments[c.focus];
+        let i = (seg.index / size) * size + pos;
+        if i >= seg.candidates.len() {
+            return self.update();
+        }
+        seg.index = i;
+        if c.focus + 1 < c.segments.len() {
+            c.focus += 1;
+            self.update()
+        } else {
+            self.act(Action::Commit)
         }
     }
 
@@ -332,11 +524,54 @@ impl Engine {
                 }
                 self.update()
             }
+            Action::FocusNext | Action::FocusPrev => {
+                if let Some(c) = self.conv.as_mut() {
+                    let n = c.segments.len();
+                    c.focus = if action == Action::FocusNext {
+                        (c.focus + 1).min(n - 1)
+                    } else {
+                        c.focus.saturating_sub(1)
+                    };
+                }
+                self.update()
+            }
+            Action::ExtendSegment => {
+                self.resize(true);
+                self.update()
+            }
+            Action::ShrinkSegment => {
+                self.resize(false);
+                self.update()
+            }
+            Action::SelectCandidate(pos) => self.select(pos as usize),
+            Action::NextPage | Action::PrevPage => {
+                self.turn_page(action == Action::NextPage);
+                self.update()
+            }
+            Action::CommitKatakana => {
+                let text = match self.conv.take() {
+                    Some(c) => c
+                        .segments
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| {
+                            if i == c.focus {
+                                to_katakana(&c.reading(s.start, s.end))
+                            } else {
+                                s.current().to_string()
+                            }
+                        })
+                        .collect(),
+                    None => to_katakana(&self.commit_text()),
+                };
+                self.comp.clear();
+                Response::Commit { text }
+            }
             // Chinese conversion arrives in a later milestone.
             Action::ConvertChinese => self.update(),
             Action::Commit => {
                 let text = match self.conv.take() {
-                    Some(c) => c.current().to_string(),
+                    Some(c) => c.text(),
                     None => self.commit_text(),
                 };
                 self.comp.clear();
@@ -365,6 +600,49 @@ impl Engine {
             }
         }
     }
+}
+
+/// Splits units `start..end` into phrases with their candidates. Without a
+/// dictionary the range is one phrase offering kana.
+fn segment_range(
+    dict: Option<&Dictionary>,
+    c: &Conversion,
+    start: usize,
+    end: usize,
+) -> Vec<Segment> {
+    if start >= end {
+        return Vec::new();
+    }
+    let phrases = match (dict, c.lattice.as_ref()) {
+        (Some(d), Some(l)) => l.phrases(d, start, end),
+        _ => Vec::new(),
+    };
+    let spans: Vec<(usize, usize, Option<String>)> = if phrases.is_empty() {
+        vec![(start, end, None)]
+    } else {
+        phrases
+            .into_iter()
+            .map(|p| (p.start, p.end, Some(p.text)))
+            .collect()
+    };
+    spans
+        .into_iter()
+        .map(|(s, e, first)| Segment {
+            start: s,
+            end: e,
+            candidates: span_candidates(
+                dict,
+                c.lattice.as_ref(),
+                &c.graph,
+                s,
+                e,
+                first.as_deref(),
+                CANDIDATE_LIMIT,
+            ),
+            index: 0,
+        })
+        .filter(|s| !s.candidates.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -575,9 +853,9 @@ mod tests {
             e.handle_key(&KeyEvent::plain(Key::Space)),
             converted("仮名")
         );
-        let n = e.conversion().unwrap().candidates.len();
+        let n = e.conversion().unwrap().candidates().len();
         assert!(n >= 2);
-        let second = e.conversion().unwrap().candidates[1].clone();
+        let second = e.conversion().unwrap().candidates()[1].clone();
         assert_eq!(
             e.handle_key(&KeyEvent::plain(Key::Space)),
             converted(&second)
@@ -603,9 +881,9 @@ mod tests {
         assert_eq!(e.display(), "仮名");
         assert!(e.conversion().is_some());
         // Shift+Space is previous candidate, not a raw commit.
-        let n = e.conversion().unwrap().candidates.len();
+        let n = e.conversion().unwrap().candidates().len();
         assert!(n >= 2);
-        let last = e.conversion().unwrap().candidates[n - 1].clone();
+        let last = e.conversion().unwrap().candidates()[n - 1].clone();
         assert_eq!(
             e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
             converted(&last)
@@ -670,14 +948,22 @@ mod tests {
         let e0 = Engine::default();
         let mut composing = Engine::default();
         typed(&mut composing, "h");
+        let mut converting = with_fixture();
+        typed(&mut converting, "hal");
+        converting.handle_key(&KeyEvent::plain(Key::Space));
         let events = [
             KeyEvent::ch('a'),
             KeyEvent::plain(Key::Space),
             KeyEvent::plain(Key::Enter),
             KeyEvent::plain(Key::Tab),
             KeyEvent::new(Key::Enter, Modifiers::shift()),
+            KeyEvent::plain(Key::Right),
+            KeyEvent::new(Key::Left, Modifiers::shift()),
+            KeyEvent::ch('1'),
+            KeyEvent::plain(Key::PageDown),
+            ctrl('i'),
         ];
-        for base in [e0, composing] {
+        for base in [e0, composing, converting] {
             for ev in events {
                 let mut e = base.clone();
                 let tested = e.test_key(&ev);
@@ -685,5 +971,187 @@ mod tests {
                 assert_eq!(tested, handled, "{ev:?}");
             }
         }
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        let mut m = Modifiers::NONE;
+        m.ctrl = true;
+        KeyEvent::new(Key::Char(c), m)
+    }
+
+    fn texts(e: &Engine) -> Vec<(String, bool)> {
+        e.segment_view()
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.text, s.focused))
+            .collect()
+    }
+
+    fn sv(v: &[(&str, bool)]) -> Vec<(String, bool)> {
+        v.iter().map(|(t, f)| (t.to_string(), *f)).collect()
+    }
+
+    fn romaji_fixture() -> Engine {
+        let cfg = Config::from_toml_str(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        let mut e = Engine::new(cfg);
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        e
+    }
+
+    #[test]
+    fn conversion_splits_into_phrases() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "kanjinihenkansuru");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted("漢字に変換する")
+        );
+        assert_eq!(
+            texts(&e),
+            sv(&[("漢字に", true), ("変換", false), ("する", false)])
+        );
+        // Space cycles the focused phrase only.
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted("感じに変換する")
+        );
+        // Right moves the focus; Left moves it back (clamped).
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        assert_eq!(
+            texts(&e),
+            sv(&[("感じに", false), ("変換", true), ("する", false)])
+        );
+        e.handle_key(&KeyEvent::plain(Key::Left));
+        e.handle_key(&KeyEvent::plain(Key::Left));
+        assert_eq!(e.conversion().unwrap().focus, 0);
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "感じに変換する".into()
+            }
+        );
+    }
+
+    #[test]
+    fn shift_arrows_resize_focused_phrase() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "kanjinihenkansuru");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        let shift_left = KeyEvent::new(Key::Left, Modifiers::shift());
+        let shift_right = KeyEvent::new(Key::Right, Modifiers::shift());
+        // かんじに -> かんじ; the rest is re-split.
+        e.handle_key(&shift_left);
+        let t = texts(&e);
+        assert_eq!(t[0], ("漢字".to_string(), true));
+        assert_eq!(e.display(), "漢字に変換する");
+        let seg = &e.conversion().unwrap().segments[0];
+        assert_eq!((seg.start, seg.end), (0, 3));
+        e.handle_key(&shift_right);
+        let seg = &e.conversion().unwrap().segments[0];
+        assert_eq!((seg.start, seg.end), (0, 4));
+        // Cannot shrink below one unit or grow past the end.
+        for _ in 0..10 {
+            e.handle_key(&shift_left);
+        }
+        let seg = &e.conversion().unwrap().segments[0];
+        assert_eq!((seg.start, seg.end), (0, 1));
+        for _ in 0..20 {
+            e.handle_key(&shift_right);
+        }
+        let c = e.conversion().unwrap();
+        assert_eq!(c.segments.len(), 1);
+        assert_eq!(c.segments[0].end, 10);
+    }
+
+    #[test]
+    fn number_keys_select_and_advance() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "kanjinihenkansuru");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        let page = e.candidate_page().unwrap();
+        assert_eq!(page.items[0], ("1".to_string(), "漢字に".to_string()));
+        assert_eq!(page.selected, 0);
+        let i = page.items.iter().position(|(_, c)| c == "感じに").unwrap();
+        let key = page.items[i].0.chars().next().unwrap();
+        e.handle_key(&KeyEvent::ch(key));
+        assert_eq!(e.conversion().unwrap().focus, 1);
+        assert!(e.display().starts_with("感じに"));
+        // Selecting on the last phrase commits everything.
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        assert_eq!(
+            e.handle_key(&KeyEvent::ch('1')),
+            Response::Commit {
+                text: "感じに変換する".into()
+            }
+        );
+        // Not converting: digits are typed.
+        typed(&mut e, "ka");
+        assert_eq!(typed(&mut e, "1"), update("か1"));
+        // Not converting: Left/Right are swallowed, not focus moves.
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Right)), update("か1"));
+    }
+
+    #[test]
+    fn pages_follow_select_keys() {
+        let cfg = Config::from_toml_str(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n[keys]\nselect_candidate = [\"a\", \"s\"]\n",
+            Path::new("."),
+        )
+        .unwrap();
+        let mut e = Engine::new(cfg);
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        typed(&mut e, "kanji");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        let n = e.conversion().unwrap().candidates().len();
+        assert!(n >= 3, "{:?}", e.conversion().unwrap().candidates());
+        let p = e.candidate_page().unwrap();
+        assert_eq!(p.items.len(), 2);
+        assert_eq!(p.items[1].0, "s");
+        assert_eq!(p.pages, n.div_ceil(2));
+        e.handle_key(&KeyEvent::plain(Key::PageDown));
+        let p = e.candidate_page().unwrap();
+        assert_eq!((p.page, p.selected), (1, 0));
+        e.handle_key(&KeyEvent::plain(Key::PageUp));
+        assert_eq!(e.candidate_page().unwrap().page, 0);
+    }
+
+    #[test]
+    fn ctrl_i_commits_katakana() {
+        // Whole composition; unresolved letters stay as they are.
+        let mut e = romaji_fixture();
+        typed(&mut e, "kanak");
+        assert!(e.test_key(&ctrl('i')));
+        assert_eq!(
+            e.handle_key(&ctrl('i')),
+            Response::Commit {
+                text: "カナk".into()
+            }
+        );
+        // Not composing: Ctrl+I goes to the app.
+        assert!(!e.test_key(&ctrl('i')));
+        assert_eq!(e.handle_key(&ctrl('i')), Response::NotHandled);
+        // gogyo pending tail is resolved first.
+        let mut g = Engine::default();
+        typed(&mut g, "hq");
+        assert_eq!(
+            g.handle_key(&ctrl('i')),
+            Response::Commit {
+                text: "キャ".into()
+            }
+        );
+        // While converting: only the focused phrase becomes katakana.
+        typed(&mut e, "kanjinihenkansuru");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        assert_eq!(
+            e.handle_key(&ctrl('i')),
+            Response::Commit {
+                text: "漢字にヘンカンする".into()
+            }
+        );
     }
 }

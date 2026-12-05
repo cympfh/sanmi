@@ -4,15 +4,15 @@ use windows::core::{implement, Result, BOOL, BSTR, GUID};
 use windows::Win32::Foundation::{E_INVALIDARG, S_FALSE};
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeInfo_Impl, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE, TF_DA_COLOR,
-    TF_DISPLAYATTRIBUTE, TF_LS_SOLID,
+    ITfDisplayAttributeInfo_Impl, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED,
+    TF_CT_NONE, TF_DA_COLOR, TF_DISPLAYATTRIBUTE, TF_LS_SOLID,
 };
 
-use crate::globals::{DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT};
+use crate::globals::{DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT};
 use crate::sta::StaCell;
 
-/// Attribute for `guid`: thin underline while typing, bold underline for a
-/// selected conversion candidate.
+/// Attribute for `guid`: thin underline while typing, bold underline for the
+/// focused phrase of a conversion, thin underline for the other phrases.
 pub fn attribute(guid: &GUID) -> Option<TF_DISPLAYATTRIBUTE> {
     if *guid == GUID_ATTR_INPUT {
         Some(input_attribute())
@@ -22,12 +22,17 @@ pub fn attribute(guid: &GUID) -> Option<TF_DISPLAYATTRIBUTE> {
             bAttr: TF_ATTR_TARGET_CONVERTED,
             ..input_attribute()
         })
+    } else if *guid == GUID_ATTR_SEGMENT {
+        Some(TF_DISPLAYATTRIBUTE {
+            bAttr: TF_ATTR_CONVERTED,
+            ..input_attribute()
+        })
     } else {
         None
     }
 }
 
-pub const ATTRIBUTES: [GUID; 2] = [GUID_ATTR_INPUT, GUID_ATTR_CONVERTED];
+pub const ATTRIBUTES: [GUID; 3] = [GUID_ATTR_INPUT, GUID_ATTR_CONVERTED, GUID_ATTR_SEGMENT];
 
 pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
     let none = TF_DA_COLOR {
@@ -66,7 +71,9 @@ impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
 
     fn GetDescription(&self) -> Result<BSTR> {
         Ok(BSTR::from(if self.guid == GUID_ATTR_CONVERTED {
-            "sanmi converted"
+            "sanmi focused phrase"
+        } else if self.guid == GUID_ATTR_SEGMENT {
+            "sanmi phrase"
         } else {
             "sanmi input"
         }))

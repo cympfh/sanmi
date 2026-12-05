@@ -37,6 +37,8 @@ pub fn translate(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
         VK_DOWN => Key::Down,
         VK_HOME => Key::Home,
         VK_END => Key::End,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
         VK_LMENU => Key::LAlt,
         VK_RMENU => Key::RAlt,
         VK_MENU => {

@@ -68,18 +68,36 @@ fn run(dir: &std::path::Path, output: &std::path::Path) -> Result<(), Box<dyn st
         .into());
     }
 
-    // POS id for unknown words: the first "名詞,一般" id.
-    let mut unknown_id = 0u16;
+    // POS id for unknown words: the first "名詞,一般" id. Words whose POS
+    // attaches to the previous phrase (particles, auxiliaries, suffixes,
+    // dependent nouns) get FLAG_ATTACH.
+    let mut unknown_id = None;
+    let mut attach: Vec<u16> = Vec::new();
     for line in std::fs::read_to_string(dir.join("id.def"))?.lines() {
-        if let Some((id, pos)) = line.split_once(' ') {
-            if pos.starts_with("名詞,一般,*,*,*,*,*") {
-                unknown_id = id.parse()?;
-                break;
-            }
+        let Some((id, pos)) = line.split_once(' ') else {
+            continue;
+        };
+        let id: u16 = id.parse()?;
+        if unknown_id.is_none() && pos.starts_with("名詞,一般,*,*,*,*,*") {
+            unknown_id = Some(id);
+        }
+        let mut f = pos.split(',');
+        let (major, minor) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+        if major == "助詞"
+            || major == "助動詞"
+            || minor == "接尾"
+            || (major == "名詞" && minor == "非自立")
+            || (major == "動詞" && minor == "非自立")
+            || (major == "動詞" && pos.contains("サ変・スル"))
+        {
+            attach.push(id);
         }
     }
 
-    let mut b = Builder::new(n, matrix, unknown_id);
+    let mut b = Builder::new(n, matrix, unknown_id.unwrap_or(0));
+    for id in &attach {
+        b.set_flags(*id, sanmi_engine::dict::FLAG_ATTACH);
+    }
     for k in 0..10 {
         let path = dir.join(format!("dictionary{k:02}.txt"));
         let f = BufReader::new(std::fs::File::open(&path)?);
@@ -104,10 +122,11 @@ fn run(dir: &std::path::Path, output: &std::path::Path) -> Result<(), Box<dyn st
     let bytes = b.build()?;
     std::fs::write(output, &bytes)?;
     println!(
-        "wrote {} ({} entries, {} ids, {:.1} MB)",
+        "wrote {} ({} entries, {} ids, {} attaching, {:.1} MB)",
         output.display(),
         entries,
         n,
+        attach.len(),
         bytes.len() as f64 / 1e6
     );
     Ok(())

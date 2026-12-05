@@ -5,6 +5,8 @@
 //! Linux.
 
 #[cfg(windows)]
+mod candwin;
+#[cfg(windows)]
 mod display_attr;
 #[cfg(windows)]
 mod dll;
