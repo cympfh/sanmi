@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::config::{Action, Bindings, Config, DisplayMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
-use crate::kana::{to_katakana, KanaView};
+use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
 use crate::zh::ZhDictionary;
@@ -518,6 +518,43 @@ impl Engine {
         });
     }
 
+    /// Katakana conversion: while converting Japanese, the focused phrase
+    /// becomes `f(reading)`; otherwise the whole word becomes one phrase
+    /// showing `f(kana reading)` (letters with no kana stay as typed). The
+    /// text is selected among the phrase's candidates; nothing is committed.
+    fn convert_kana(&mut self, f: fn(&str) -> String) {
+        if !self.converting_as(Language::Japanese) {
+            let whole = f(&self.kana_text());
+            self.conv = None;
+            self.start_conversion();
+            let dict = self.dict.clone();
+            let Some(c) = self.conv.as_mut() else { return };
+            let n = c.graph.len();
+            c.segments = vec![Segment {
+                start: 0,
+                end: n,
+                candidates: span_candidates(
+                    dict.as_deref(),
+                    c.lattice.as_ref(),
+                    &c.graph,
+                    0,
+                    n,
+                    None,
+                    CANDIDATE_LIMIT,
+                ),
+                index: 0,
+            }];
+            c.focus = 0;
+            select_text(&mut c.segments[0], whole);
+            return;
+        }
+        if let Some(c) = self.conv.as_mut() {
+            let seg = &c.segments[c.focus];
+            let text = f(&c.reading(seg.start, seg.end));
+            select_text(&mut c.segments[c.focus], text);
+        }
+    }
+
     fn converting_as(&self, lang: Language) -> bool {
         self.conv.as_ref().is_some_and(|c| c.language == lang)
     }
@@ -676,25 +713,13 @@ impl Engine {
                 self.turn_page(action == Action::NextPage);
                 self.update()
             }
-            Action::CommitKatakana => {
-                let text = match self.conv.take() {
-                    Some(c) if c.language != Language::Japanese => to_katakana(&self.kana_text()),
-                    Some(c) => c
-                        .segments
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| {
-                            if i == c.focus {
-                                to_katakana(&c.reading(s.start, s.end))
-                            } else {
-                                s.current().to_string()
-                            }
-                        })
-                        .collect(),
-                    None => to_katakana(&self.kana_text()),
-                };
-                self.comp.clear();
-                Response::Commit { text }
+            Action::ConvertKatakana => {
+                self.convert_kana(to_katakana);
+                self.update()
+            }
+            Action::ConvertHalfwidthKatakana => {
+                self.convert_kana(to_halfwidth_katakana);
+                self.update()
             }
             Action::Commit => {
                 let text = self.finish_text(false);
@@ -722,6 +747,17 @@ impl Engine {
                 self.comp.clear();
                 Response::Cancel
             }
+        }
+    }
+}
+
+/// Selects `text` among the segment's candidates, adding it if missing.
+fn select_text(seg: &mut Segment, text: String) {
+    match seg.candidates.iter().position(|c| *c == text) {
+        Some(i) => seg.index = i,
+        None => {
+            seg.candidates.push(text);
+            seg.index = seg.candidates.len() - 1;
         }
     }
 }
@@ -1245,39 +1281,46 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_i_commits_katakana() {
-        // Whole composition; unresolved letters stay as they are.
+    fn ctrl_i_converts_to_katakana() {
+        // Whole word; unresolved letters stay as they are. Not committed.
         let mut e = romaji_fixture();
         typed(&mut e, "kanak");
         assert!(e.test_key(&ctrl('i')));
-        assert_eq!(
-            e.handle_key(&ctrl('i')),
-            Response::Commit {
-                text: "カナk".into()
-            }
-        );
-        // Not composing: Ctrl+I goes to the app.
-        assert!(!e.test_key(&ctrl('i')));
-        assert_eq!(e.handle_key(&ctrl('i')), Response::NotHandled);
-        // gogyo pending tail is resolved first.
+        assert_eq!(e.handle_key(&ctrl('i')), converted("カナk"));
+        assert_eq!(enter(&mut e), "カナk");
+        // Not composing: Ctrl+I / Ctrl+O go to the app.
+        for c in ['i', 'o'] {
+            assert!(!e.test_key(&ctrl(c)));
+            assert_eq!(e.handle_key(&ctrl(c)), Response::NotHandled);
+        }
+        // gogyo pending tail is resolved first; typing commits it.
         let mut g = Engine::default();
         typed(&mut g, "hq");
+        assert_eq!(g.handle_key(&ctrl('i')), converted("キャ"));
         assert_eq!(
-            g.handle_key(&ctrl('i')),
-            Response::Commit {
-                text: "キャ".into()
+            g.handle_key(&KeyEvent::ch('h')),
+            Response::CommitAndUpdate {
+                text: "キャ".into(),
+                display: "h".into()
             }
         );
         // While converting: only the focused phrase becomes katakana.
         typed(&mut e, "kanjinihenkansuru");
         e.handle_key(&ctrl('j'));
         e.handle_key(&KeyEvent::plain(Key::Right));
-        assert_eq!(
-            e.handle_key(&ctrl('i')),
-            Response::Commit {
-                text: "漢字にヘンカンする".into()
-            }
-        );
+        assert_eq!(e.handle_key(&ctrl('i')), converted("漢字にヘンカンする"));
+        assert_eq!(e.handle_key(&ctrl('o')), converted("漢字にﾍﾝｶﾝする"));
+        assert_eq!(enter(&mut e), "漢字にﾍﾝｶﾝする");
+    }
+
+    #[test]
+    fn ctrl_o_converts_to_halfwidth_katakana() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "gakkou");
+        assert_eq!(e.handle_key(&ctrl('o')), converted("ｶﾞｯｺｳ"));
+        // From a Chinese/English conversion too.
+        e.handle_key(&ctrl('e'));
+        assert_eq!(e.handle_key(&ctrl('i')), converted("ガッコウ"));
     }
 
     fn zh_engine() -> Engine {
