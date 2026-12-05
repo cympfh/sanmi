@@ -1244,14 +1244,14 @@ mod tests {
     }
 
     #[test]
-    fn left_alt_converts_chinese() {
-        let lalt = KeyEvent::plain(Key::LAlt);
+    fn ctrl_k_converts_chinese() {
+        let lalt = ctrl('k');
         let mut e = zh_engine();
         typed(&mut e, "nh");
         assert!(e.test_key(&lalt));
         assert_eq!(e.handle_key(&lalt), converted("你好"));
         assert_eq!(e.conversion().unwrap().language, Language::Chinese);
-        // Space / LAlt cycle, Shift+Space goes back.
+        // Space / Ctrl+K cycle, Shift+Space goes back.
         let first = e.conversion().unwrap().candidates().to_vec();
         assert!(first.len() >= 2, "{first:?}");
         assert_eq!(
@@ -1283,7 +1283,7 @@ mod tests {
         typed(&mut e, "kanji");
         e.handle_key(&KeyEvent::plain(Key::RAlt));
         assert_eq!(e.conversion().unwrap().language, Language::Japanese);
-        e.handle_key(&KeyEvent::plain(Key::LAlt));
+        e.handle_key(&ctrl('k'));
         assert_eq!(e.conversion().unwrap().language, Language::Chinese);
         // `k` is no word of the zh fixture and passes through.
         assert_eq!(e.display(), "k安几");
@@ -1292,7 +1292,7 @@ mod tests {
         // Typing during a Chinese conversion commits it.
         let mut z = zh_engine();
         typed(&mut z, "zgr");
-        z.handle_key(&KeyEvent::plain(Key::LAlt));
+        z.handle_key(&ctrl('k'));
         assert_eq!(
             z.handle_key(&KeyEvent::ch('n')),
             Response::CommitAndUpdate {
@@ -1303,9 +1303,6 @@ mod tests {
         // Without a Chinese dictionary: the typed letters.
         let mut n = romaji_fixture();
         typed(&mut n, "nihao");
-        assert_eq!(
-            n.handle_key(&KeyEvent::plain(Key::LAlt)),
-            converted("nihao")
-        );
+        assert_eq!(n.handle_key(&ctrl('k')), converted("nihao"));
     }
 }

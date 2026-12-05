@@ -147,7 +147,7 @@ fn d_convert_japanese() -> Vec<String> {
     v(&["RAlt"])
 }
 fn d_convert_chinese() -> Vec<String> {
-    v(&["LAlt", "Ctrl+Space"])
+    v(&["Ctrl+K"])
 }
 fn d_commit() -> Vec<String> {
     v(&["Enter"])
