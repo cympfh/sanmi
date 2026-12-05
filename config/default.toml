@@ -63,6 +63,7 @@ backspace        = ["Backspace"]    # delete the last keystroke; while convertin
 cancel           = ["Escape"]       # discard the composition; while converting: back to kana
 next_candidate   = ["Down"]                  # while converting: next candidate of the focused phrase
 prev_candidate   = ["Up", "Shift+Space"]     # while converting: previous candidate
+commit_raw_with_space = ["Shift+Space"]  # not converting: commit the raw keys + one space (while converting the same key can be prev_candidate)
 commit_katakana  = ["Ctrl+I"]                # commit as full-width katakana (focused phrase while converting)
 
 # Only while converting (otherwise these keys type / do nothing as usual):

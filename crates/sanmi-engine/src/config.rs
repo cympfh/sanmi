@@ -133,6 +133,8 @@ pub struct KeysSection {
     pub prev_page: Vec<String>,
     #[serde(default = "d_commit_katakana")]
     pub commit_katakana: Vec<String>,
+    #[serde(default = "d_commit_raw_with_space")]
+    pub commit_raw_with_space: Vec<String>,
 }
 
 fn v(s: &[&str]) -> Vec<String> {
@@ -186,6 +188,9 @@ fn d_next_page() -> Vec<String> {
 fn d_prev_page() -> Vec<String> {
     v(&["PageUp"])
 }
+fn d_commit_raw_with_space() -> Vec<String> {
+    v(&["Shift+Space"])
+}
 fn d_commit_katakana() -> Vec<String> {
     v(&["Ctrl+I"])
 }
@@ -210,6 +215,7 @@ impl Default for KeysSection {
             next_page: d_next_page(),
             prev_page: d_prev_page(),
             commit_katakana: d_commit_katakana(),
+            commit_raw_with_space: d_commit_raw_with_space(),
         }
     }
 }
@@ -253,6 +259,9 @@ pub enum Action {
     /// Commit as full-width katakana (the whole reading, or the focused
     /// phrase while converting).
     CommitKatakana,
+    /// Not while converting: commit the raw keys (like
+    /// [`Action::CommitEnglish`]) followed by one ASCII space.
+    CommitRawWithSpace,
 }
 
 impl Action {
@@ -270,6 +279,15 @@ impl Action {
                 | Action::PrevPage
         )
     }
+
+    /// Whether the action applies in the current state. Keys whose actions
+    /// do not apply fall through to later bindings, then normal input.
+    pub fn applies(self, converting: bool) -> bool {
+        match self {
+            Action::CommitRawWithSpace => !converting,
+            a => converting || !a.needs_conversion(),
+        }
+    }
 }
 
 /// Resolved key bindings.
@@ -283,7 +301,11 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 16] = [
+        // commit_raw_with_space comes before the candidate keys so that, by
+        // default, Shift+Space commits raw text while typing and is
+        // "previous candidate" while converting.
+        let groups: [(&Vec<String>, Action); 17] = [
+            (&keys.commit_raw_with_space, Action::CommitRawWithSpace),
             (&keys.convert_auto, Action::ConvertAuto),
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
