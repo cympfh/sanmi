@@ -44,6 +44,8 @@ for s in "${SOURCES[@]}"; do
   mv -f "$dest.part" "$dest"
 done
 cp tools/zh_extra.txt "$CACHE/zh_extra.txt"
+# Word bigram counts (committed; regenerate with tools/build_zh_bigram.sh).
+cp tools/zh_bigram.tsv "$CACHE/zh_bigram.tsv"
 
 cargo run --release -q -p sanmi-dictgen -- --zh -i "$CACHE" -o "$OUT"
 cp tools/zh_dict_licenses.txt "$(dirname "$OUT")/ZH_DICT_LICENSES.txt"

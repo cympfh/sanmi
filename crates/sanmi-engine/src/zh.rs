@@ -8,18 +8,28 @@
 //! ```text
 //! magic "SANMIZH\0" | version u32 | reserved u32
 //! fst_off u64 | fst_len u64 | entries_off u64 | entries_len u64 | syl_off u64 | syl_len u64
+//! bigram_off u64 | bigram_len u64                       (version 2 only)
 //! fst:       toneless pinyin, syllables joined by '\'' ("zhong'guo'ren") -> group offset
 //! entries:   per reading: count u16, then count x (cost u16, len u8, surface UTF-8)
 //! syllables: every syllable used by the readings, '\n'-separated
+//! bigram:    fst "word1\0word2" -> cost + 32768, "word1\0" -> backoff + 32768
 //! ```
+//!
+//! The bigram section is a word bigram language model on top of the word
+//! costs (unigram, `-100 ln p`): after `word1`, the cost of `word2` is its
+//! word cost plus the stored bigram cost (negative when the pair is likely),
+//! or plus the backoff of `word1` for pairs not stored. Version 1 files have
+//! no bigram section and rank by word costs alone.
 //!
 //! Conversion: the typed letters are matched against the fst. Each syllable
 //! of a word is typed either in full (`hao`) or as any prefix that is not
 //! itself a full syllable (`h`, `zh`, `zho`; also the one-letter syllables
 //! `a`/`e`/`o`), so `nihao`, `nhao`, `nh`, `zgr`
 //! and `zhongguor` all work. `z`/`c`/`s` also match `zh`/`ch`/`sh`. A `'`
-//! forces a syllable boundary. Words are joined by a unigram lattice and the
-//! N best sentences are returned.
+//! forces a syllable boundary. Words are joined by a lattice scored with the
+//! bigram model and the N best sentences are returned. A syllable boundary
+//! the letters could also read as one syllable (`xi|an` of `xian`) costs
+//! extra unless `'` is typed there.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -30,8 +40,14 @@ use std::sync::Arc;
 use crate::dict::DictError;
 
 const MAGIC: &[u8; 8] = b"SANMIZH\0";
-const VERSION: u32 = 1;
-const HEADER_LEN: usize = 8 + 4 + 4 + 8 * 6;
+const VERSION: u32 = 2;
+const HEADER_LEN_V1: usize = 8 + 4 + 4 + 8 * 6;
+const HEADER_LEN: usize = HEADER_LEN_V1 + 8 * 2;
+/// The left word of bigrams at the start of a clause (the start of the
+/// input).
+pub const BOS: &str = "<s>";
+/// Offset added to bigram costs and backoffs stored as fst outputs.
+const BIGRAM_BIAS: i64 = 32768;
 
 /// Cost added per syllable typed as an abbreviation.
 const ABBREV_COST: u32 = 150;
@@ -46,6 +62,13 @@ const UNKNOWN_COST: u32 = 5000;
 const MAX_SYLLABLES: usize = 12;
 /// Bound on fst nodes visited per conversion (worst cases like `shshshsh`).
 const VISIT_BUDGET: usize = 400_000;
+/// Cost of a syllable boundary inside letters that also read as one
+/// syllable (`xi|an` in `xian`), unless `'` was typed there.
+const SPLIT_SYLLABLE_COST: u32 = 300;
+/// Words ending at a position whose bigrams with the next words are looked
+/// up (the cheapest ones), and words starting there.
+const BIGRAM_PREV: usize = 32;
+const BIGRAM_NEXT: usize = 48;
 
 enum Backing {
     Mmap(memmap2::Mmap),
@@ -79,6 +102,7 @@ pub struct ZhDictionary {
     fst: fst::raw::Fst<Slice>,
     entries: Range<usize>,
     syllables: HashSet<String>,
+    bigram: Option<fst::Map<Slice>>,
 }
 
 impl fmt::Debug for ZhDictionary {
@@ -86,6 +110,7 @@ impl fmt::Debug for ZhDictionary {
         f.debug_struct("ZhDictionary")
             .field("readings", &self.fst.len())
             .field("syllables", &self.syllables.len())
+            .field("bigrams", &self.bigram.as_ref().map_or(0, |m| m.len()))
             .finish()
     }
 }
@@ -122,11 +147,11 @@ impl ZhDictionary {
 
     fn from_backing(backing: Backing) -> Result<Self, DictError> {
         let b = backing.as_ref();
-        if b.len() < HEADER_LEN || &b[..8] != MAGIC {
+        if b.len() < HEADER_LEN_V1 || &b[..8] != MAGIC {
             return Err(DictError("not a sanmi-zh dictionary".into()));
         }
         let version = u32_at(b, 8);
-        if version != VERSION {
+        if version != 1 && version != VERSION || version == VERSION && b.len() < HEADER_LEN {
             return Err(DictError(format!("unsupported zh version {version}")));
         }
         let sec = |k: usize| -> Result<Range<usize>, DictError> {
@@ -142,6 +167,7 @@ impl ZhDictionary {
         let fst_range = sec(0)?;
         let entries = sec(1)?;
         let syl = sec(2)?;
+        let bigram_range = if version >= 2 { Some(sec(3)?) } else { None };
         let syllables = std::str::from_utf8(&b[syl])
             .map_err(|_| DictError("bad syllable table".into()))?
             .split('\n')
@@ -154,11 +180,22 @@ impl ZhDictionary {
             range: fst_range,
         })
         .map_err(|e| DictError(e.to_string()))?;
+        let bigram = match bigram_range {
+            Some(range) if !range.is_empty() => Some(
+                fst::Map::new(Slice {
+                    data: data.clone(),
+                    range,
+                })
+                .map_err(|e| DictError(e.to_string()))?,
+            ),
+            _ => None,
+        };
         Ok(ZhDictionary {
             data,
             fst,
             entries,
             syllables,
+            bigram,
         })
     }
 
@@ -202,6 +239,37 @@ impl ZhDictionary {
         out
     }
 
+    /// Whether the dictionary has a bigram model.
+    pub fn has_bigrams(&self) -> bool {
+        self.bigram.is_some()
+    }
+
+    fn bigram_value(&self, key: &[u8]) -> Option<i32> {
+        let v = self.bigram.as_ref()?.get(key)?;
+        Some((v as i64 - BIGRAM_BIAS) as i32)
+    }
+
+    /// Cost added to any word after `word` that has no bigram with it.
+    pub fn backoff(&self, word: &str) -> i32 {
+        let mut key = Vec::with_capacity(word.len() + 1);
+        key.extend_from_slice(word.as_bytes());
+        key.push(0);
+        self.bigram_value(&key).unwrap_or(0)
+    }
+
+    /// Cost added to `second` after `first` (instead of the backoff), if the
+    /// pair is in the model.
+    pub fn bigram(&self, first: &str, second: &str) -> Option<i32> {
+        if second.is_empty() {
+            return None;
+        }
+        let mut key = Vec::with_capacity(first.len() + 1 + second.len());
+        key.extend_from_slice(first.as_bytes());
+        key.push(0);
+        key.extend_from_slice(second.as_bytes());
+        self.bigram_value(&key)
+    }
+
     /// Exact lookup of a reading like `"zhong'guo"`.
     pub fn lookup(&self, reading: &str) -> Vec<ZhEntry> {
         match self.fst.get(reading.as_bytes()) {
@@ -215,6 +283,8 @@ impl ZhDictionary {
 #[derive(Default)]
 pub struct ZhBuilder {
     entries: Vec<(String, u16, String)>,
+    /// (key "word1\0word2" or "word1\0", cost)
+    bigrams: Vec<(Vec<u8>, i16)>,
 }
 
 impl ZhBuilder {
@@ -237,8 +307,34 @@ impl ZhBuilder {
             .push((syllables.join("'"), cost, surface.to_string()));
     }
 
+    /// After `first`, `second` costs `cost` more than its word cost
+    /// (negative: a likely pair).
+    pub fn add_bigram(&mut self, first: &str, second: &str, cost: i16) {
+        if first.is_empty() || second.is_empty() || first.contains('\0') || second.contains('\0') {
+            return;
+        }
+        let mut key = first.as_bytes().to_vec();
+        key.push(0);
+        key.extend_from_slice(second.as_bytes());
+        self.bigrams.push((key, cost));
+    }
+
+    /// After `first`, words with no bigram with it cost `cost` more.
+    pub fn add_backoff(&mut self, first: &str, cost: i16) {
+        if first.is_empty() || first.contains('\0') {
+            return;
+        }
+        let mut key = first.as_bytes().to_vec();
+        key.push(0);
+        self.bigrams.push((key, cost));
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub fn bigram_len(&self) -> usize {
+        self.bigrams.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -282,6 +378,18 @@ impl ZhBuilder {
             i = j;
         }
         let fst_bytes = map.into_inner().map_err(|e| DictError(e.to_string()))?;
+        self.bigrams.sort();
+        self.bigrams.dedup_by(|a, b| a.0 == b.0);
+        let bigram_bytes = if self.bigrams.is_empty() {
+            Vec::new()
+        } else {
+            let mut m = fst::MapBuilder::memory();
+            for (k, c) in &self.bigrams {
+                m.insert(k, (*c as i64 + BIGRAM_BIAS) as u64)
+                    .map_err(|e| DictError(e.to_string()))?;
+            }
+            m.into_inner().map_err(|e| DictError(e.to_string()))?
+        };
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -289,6 +397,7 @@ impl ZhBuilder {
         let fst_off = HEADER_LEN as u64;
         let entries_off = fst_off + fst_bytes.len() as u64;
         let syl_off = entries_off + blob.len() as u64;
+        let bigram_off = syl_off + syl_blob.len() as u64;
         for v in [
             fst_off,
             fst_bytes.len() as u64,
@@ -296,12 +405,15 @@ impl ZhBuilder {
             blob.len() as u64,
             syl_off,
             syl_blob.len() as u64,
+            bigram_off,
+            bigram_bytes.len() as u64,
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&fst_bytes);
         out.extend_from_slice(&blob);
         out.extend_from_slice(&syl_blob);
+        out.extend_from_slice(&bigram_bytes);
         Ok(out)
     }
 }
@@ -534,8 +646,44 @@ fn punct(c: char) -> char {
     }
 }
 
+/// `split[b]`: a syllable boundary right before letter `b` cuts letters
+/// that also read as one syllable whose two parts are syllables too
+/// (`xi|an` of `xian`, `ji|e` of `jie`; not `fang|an`), and no `'` was
+/// typed there.
+fn split_boundaries(dict: Option<&ZhDictionary>, input: &Input) -> Vec<bool> {
+    let n = input.chars.len();
+    let mut split = vec![false; n + 1];
+    let Some(dict) = dict else {
+        return split;
+    };
+    let text = |a: usize, b: usize| -> Option<String> {
+        (a..b).map(|i| input.letter(i).map(char::from)).collect()
+    };
+    for (b, item) in split.iter_mut().enumerate().take(n).skip(1) {
+        if input.boundary[b] {
+            continue;
+        }
+        'outer: for a in b.saturating_sub(5)..b {
+            for c in b + 1..=n.min(a + 6) {
+                if (a + 1..c).any(|i| input.boundary[i]) {
+                    continue;
+                }
+                let (Some(whole), Some(left), Some(right)) = (text(a, c), text(a, b), text(b, c))
+                else {
+                    continue;
+                };
+                if dict.is_syllable(&whole) && dict.is_syllable(&left) && dict.is_syllable(&right) {
+                    *item = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    split
+}
+
 /// All words found in `input`, plus pass-through edges for every character.
-fn edges(dict: Option<&ZhDictionary>, input: &Input) -> Vec<Edge> {
+fn edges(dict: Option<&ZhDictionary>, input: &Input, split: &[bool]) -> Vec<Edge> {
     let n = input.chars.len();
     let mut out = Vec::new();
     if let Some(dict) = dict {
@@ -563,7 +711,12 @@ fn edges(dict: Option<&ZhDictionary>, input: &Input) -> Vec<Edge> {
                         ABBREV_SINGLE_COST
                     } else {
                         0
-                    };
+                    }
+                    + SPLIT_SYLLABLE_COST
+                        * sylends[..sylends.len() - 1]
+                            .iter()
+                            .filter(|&&b| split[b])
+                            .count() as u32;
                 for e in dict.entries_at(v) {
                     out.push(Edge {
                         start,
@@ -605,6 +758,17 @@ pub struct ZhLattice {
     letters: Vec<char>,
     edges: Vec<Edge>,
     by_end: Vec<Vec<usize>>,
+    by_start: Vec<Vec<usize>>,
+    /// See [`split_boundaries`]: words starting here cost extra.
+    split: Vec<bool>,
+    /// Per edge: the cost added to the next word when the pair has no
+    /// bigram (the backoff of the edge's word).
+    backoff: Vec<i32>,
+    /// Per edge: (previous edge, cost added instead of its backoff).
+    bigrams_in: Vec<Vec<(usize, i32)>>,
+    /// Per edge starting at 0: its bigram cost after [`BOS`] (or the
+    /// backoff of `BOS`).
+    bos: Vec<i32>,
     /// Sorted syllable boundaries of the best conversion (including 0 and
     /// `n`): the units Shift+←/→ resizes a phrase by.
     units: Vec<usize>,
@@ -629,16 +793,67 @@ impl ZhLattice {
         if n == 0 {
             return None;
         }
-        let edges = edges(dict, &input);
+        let split = split_boundaries(dict, &input);
+        let edges = edges(dict, &input, &split);
         let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+        let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         for (i, e) in edges.iter().enumerate() {
             by_end[e.end].push(i);
+            by_start[e.start].push(i);
+        }
+        let mut backoff = vec![0; edges.len()];
+        let mut bigrams_in = vec![Vec::new(); edges.len()];
+        let mut bos = vec![0; edges.len()];
+        if let Some(d) = dict.filter(|d| d.has_bigrams()) {
+            let cheapest = |list: &[usize], k: usize| -> Vec<usize> {
+                let mut v: Vec<usize> = list.iter().copied().filter(|&i| edges[i].known).collect();
+                v.sort_by_key(|&i| (edges[i].cost, i));
+                v.truncate(k);
+                v
+            };
+            let mut cache: HashMap<&str, i32> = HashMap::new();
+            for (i, e) in edges.iter().enumerate() {
+                if e.known {
+                    backoff[i] = *cache
+                        .entry(e.surface.as_str())
+                        .or_insert_with(|| d.backoff(&e.surface));
+                }
+            }
+            let bos_backoff = d.backoff(BOS);
+            for &b in &by_start[0] {
+                if edges[b].known {
+                    bos[b] = bos_backoff;
+                }
+            }
+            for b in cheapest(&by_start[0], BIGRAM_NEXT) {
+                if let Some(c) = d.bigram(BOS, &edges[b].surface) {
+                    bos[b] = c;
+                }
+            }
+            for p in 1..n {
+                let next = cheapest(&by_start[p], BIGRAM_NEXT);
+                for &a in &cheapest(&by_end[p], BIGRAM_PREV) {
+                    if backoff[a] == 0 {
+                        continue; // a word never seen before another
+                    }
+                    for &b in &next {
+                        if let Some(c) = d.bigram(&edges[a].surface, &edges[b].surface) {
+                            bigrams_in[b].push((a, c));
+                        }
+                    }
+                }
+            }
         }
         let mut lattice = ZhLattice {
             n,
             letters: input.chars,
             edges,
             by_end,
+            by_start,
+            split,
+            backoff,
+            bigrams_in,
+            bos,
             units: Vec::new(),
             has_dict: dict.is_some(),
         };
@@ -716,35 +931,85 @@ impl ZhLattice {
     }
 
     /// The `k` best edge paths over `start..end`.
+    ///
+    /// Viterbi over (position, last word) with the bigram model: a word
+    /// costs its own cost plus, after the previous word, the pair's bigram
+    /// cost or else the previous word's backoff.
     fn k_best(&self, start: usize, end: usize, k: usize) -> Vec<Vec<usize>> {
+        const NONE: usize = usize::MAX;
         let k = k.max(1);
-        // best[p - start] = sorted (cost, edge, rank at edge.start).
-        let mut best: Vec<Vec<(u32, usize, usize)>> = vec![Vec::new(); end - start + 1];
-        best[0].push((0, usize::MAX, 0));
-        for p in start + 1..=end {
-            let mut cands: Vec<(u32, usize, usize)> = Vec::new();
-            for &ei in &self.by_end[p] {
+        let keep = k * 4;
+        // best[ei] = sorted (cost, previous edge, rank at the previous edge).
+        let mut best: HashMap<usize, Vec<(i64, usize, usize)>> = HashMap::new();
+        for p in start..end {
+            // Ways to reach `p`, with the previous word's backoff added.
+            let inbound: Vec<(i64, usize, usize)> = if p == start {
+                vec![(0, NONE, 0)]
+            } else {
+                let mut v = Vec::new();
+                for &ei in &self.by_end[p] {
+                    if let Some(list) = best.get(&ei) {
+                        let b = self.backoff[ei] as i64;
+                        v.extend(list.iter().enumerate().map(|(r, x)| (x.0 + b, ei, r)));
+                    }
+                }
+                v.sort_unstable();
+                v.truncate(keep);
+                v
+            };
+            if inbound.is_empty() {
+                continue;
+            }
+            for &ei in &self.by_start[p] {
                 let e = &self.edges[ei];
-                if e.start < start {
+                if e.end > end {
                     continue;
                 }
-                for (r, &(c, _, _)) in best[e.start - start].iter().enumerate() {
-                    cands.push((c + e.cost, ei, r));
+                let own = e.cost as i64
+                    + if p > start && self.split[p] {
+                        SPLIT_SYLLABLE_COST as i64
+                    } else {
+                        0
+                    }
+                    + if p == 0 { self.bos[ei] as i64 } else { 0 };
+                let mut cands: Vec<(i64, usize, usize)> =
+                    inbound.iter().map(|&(c, a, r)| (c + own, a, r)).collect();
+                if p > start {
+                    for &(a, bc) in &self.bigrams_in[ei] {
+                        if let Some(list) = best.get(&a) {
+                            for (r, x) in list.iter().enumerate() {
+                                let c = x.0 + bc as i64 + own;
+                                match cands.iter_mut().find(|y| y.1 == a && y.2 == r) {
+                                    Some(y) => y.0 = y.0.min(c),
+                                    None => cands.push((c, a, r)),
+                                }
+                            }
+                        }
+                    }
                 }
+                cands.sort_unstable();
+                cands.truncate(keep);
+                best.insert(ei, cands);
             }
-            cands.sort_unstable_by_key(|c| (c.0, c.1, c.2));
-            cands.truncate(k * 4);
-            best[p - start] = cands;
         }
-        (0..best[end - start].len())
-            .map(|r| {
+        let mut finals: Vec<(i64, usize, usize)> = Vec::new();
+        for &ei in &self.by_end[end] {
+            if let Some(list) = best.get(&ei) {
+                finals.extend(list.iter().enumerate().map(|(r, x)| (x.0, ei, r)));
+            }
+        }
+        finals.sort_unstable();
+        finals.truncate(keep);
+        finals
+            .into_iter()
+            .map(|(_, last, rank)| {
                 let mut path = Vec::new();
-                let (mut p, mut rank) = (end, r);
-                while p > start {
-                    let (_, ei, prev) = best[p - start][rank];
+                let (mut ei, mut r) = (last, rank);
+                while ei != NONE {
                     path.push(ei);
-                    p = self.edges[ei].start;
-                    rank = prev;
+                    let (_, prev, pr) = best[&ei][r];
+                    ei = prev;
+                    r = pr;
                 }
                 path.reverse();
                 path
@@ -970,6 +1235,75 @@ pub(crate) mod tests {
         let j = ZhLattice::new(Some(&d), "wabj").unwrap();
         assert_eq!(j.units(), [0, 1, 2, 3, 4]);
         assert_eq!(words(&j, 0, 4), ["我", "爱", "北京"]);
+    }
+
+    /// The fixture plus a bigram model.
+    fn fixture_lm() -> ZhDictionary {
+        let mut b = ZhBuilder::new();
+        for (r, c, w) in [
+            ("tai", 600, "太"),
+            ("gui", 600, "跪"),
+            ("gui", 900, "贵"),
+            ("le", 500, "了"),
+            ("qing", 700, "清"),
+            ("qing", 750, "请"),
+            ("zuo", 700, "做"),
+            ("zuo", 800, "坐"),
+            ("di tie", 1200, "地铁"),
+        ] {
+            let syl: Vec<&str> = r.split(' ').collect();
+            b.add(&syl, c, w);
+        }
+        b.add_backoff("太", 150);
+        b.add_bigram("太", "贵", -500);
+        b.add_backoff(BOS, 100);
+        b.add_bigram(BOS, "请", -200);
+        b.add_backoff("坐", 100);
+        b.add_bigram("坐", "地铁", -600);
+        ZhDictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn bigram_model() {
+        let d = fixture_lm();
+        assert!(d.has_bigrams());
+        assert_eq!(d.bigram("太", "贵"), Some(-500));
+        assert_eq!(d.bigram("太", "跪"), None);
+        assert_eq!(d.backoff("太"), 150);
+        assert_eq!(d.backoff("跪"), 0);
+        assert!(!fixture().has_bigrams());
+        let top = |s: &str| convert(Some(&d), s, 5).remove(0);
+        // Unigram costs alone would pick 跪 / 清 / 做.
+        assert_eq!(top("gui"), "跪");
+        assert_eq!(top("taigui"), "太贵");
+        assert_eq!(top("taiguile"), "太贵了");
+        assert_eq!(top("qing"), "请", "clause start");
+        assert_eq!(top("zuoditie"), "坐地铁");
+        // Sub-ranges start a new clause only at the input start.
+        let l = ZhLattice::new(Some(&d), "taigui").unwrap();
+        assert_eq!(l.candidates(3, 6, 5)[0], "跪");
+        assert_eq!(l.candidates(0, 6, 5)[0], "太贵");
+    }
+
+    #[test]
+    fn split_syllable_costs_extra() {
+        let d = fixture();
+        let input = Input::with_separator("xianzai", Some('\''));
+        let split = split_boundaries(Some(&d), &input);
+        assert!(split[2], "xi|an");
+        assert!(!split[4], "xian|zai: zai is not part of a syllable with n");
+        assert!(!split_boundaries(Some(&d), &Input::with_separator("xi'an", Some('\'')))[2]);
+        // `fang|an` is no split of one syllable (`fangan` is none).
+        let mut b = ZhBuilder::new();
+        for r in ["fang", "an", "fan", "gan"] {
+            b.add(&[r], 500, "x");
+        }
+        let d2 = ZhDictionary::from_bytes(b.build().unwrap()).unwrap();
+        assert!(
+            !split_boundaries(Some(&d2), &Input::with_separator("fangan", Some('\'')))
+                .iter()
+                .any(|&x| x)
+        );
     }
 
     #[test]
