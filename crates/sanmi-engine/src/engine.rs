@@ -361,11 +361,7 @@ impl Engine {
     fn classify(&self, ev: &KeyEvent) -> Option<Step> {
         if self.is_composing() {
             let converting = self.conv.is_some();
-            if let Some(a) = self
-                .bindings
-                .lookup_all(ev)
-                .find(|a| converting || !a.needs_conversion())
-            {
+            if let Some(a) = self.bindings.lookup_all(ev).find(|a| a.applies(converting)) {
                 return Some(Step::Action(a));
             }
         }
@@ -637,6 +633,11 @@ impl Engine {
             }
             Action::CommitEnglish => {
                 let text = self.views().english;
+                self.reset();
+                Response::Commit { text }
+            }
+            Action::CommitRawWithSpace => {
+                let text = self.views().english + " ";
                 self.reset();
                 Response::Commit { text }
             }
@@ -1175,6 +1176,29 @@ mod tests {
         assert_eq!((p.page, p.selected), (1, 0));
         e.handle_key(&KeyEvent::plain(Key::PageUp));
         assert_eq!(e.candidate_page().unwrap().page, 0);
+    }
+
+    #[test]
+    fn shift_space_commits_raw_with_space() {
+        let mut e = with_fixture();
+        let shift_space = KeyEvent::new(Key::Space, Modifiers::shift());
+        // Empty composition: Shift+Space goes to the app.
+        assert!(!e.test_key(&shift_space));
+        assert_eq!(e.handle_key(&shift_space), Response::NotHandled);
+        typed(&mut e, "hello");
+        assert!(e.test_key(&shift_space));
+        assert_eq!(
+            e.handle_key(&shift_space),
+            Response::Commit {
+                text: "hello ".into()
+            }
+        );
+        assert!(!e.is_composing());
+        // While converting, Shift+Space is still the previous candidate.
+        typed(&mut e, "hal");
+        e.handle_key(&KeyEvent::plain(Key::Space));
+        let c = e.conversion().unwrap().candidates().to_vec();
+        assert_eq!(e.handle_key(&shift_space), converted(&c[c.len() - 1]));
     }
 
     #[test]

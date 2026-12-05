@@ -15,7 +15,7 @@ While sanmi is the selected input method, Latin letters go into the composition;
 | Key (default) | While composing |
 |---|---|
 | Space / Right Alt | convert; again: next candidate of the focused phrase |
-| Down / Up, Shift+Space | next / previous candidate of the focused phrase |
+| Down / Up, Shift+Space | while converting: next / previous candidate of the focused phrase |
 | Left / Right | while converting: focus the previous / next phrase |
 | Shift+Left / Shift+Right | while converting: shrink / extend the focused phrase |
 | 1-9 | while converting: pick from the candidate window (then the next phrase; on the last phrase, commit) |
@@ -23,7 +23,8 @@ While sanmi is the selected input method, Latin letters go into the composition;
 | Ctrl+I | commit as full-width katakana (while converting: the focused phrase only) |
 | Enter | commit (kana, or all phrases) |
 | Shift+Enter | commit the raw keys as English |
-| Shift (hold) | preview the raw keys (release to show kana or the selected candidate again). Shift+Space is still previous candidate. |
+| Shift+Space | not converting: commit the raw keys followed by a space (hold Shift to see them, then Space). While converting: previous candidate |
+| Shift (hold) | preview the raw keys (release to show kana or the selected candidate again). While converting, Shift+Space is still previous candidate. |
 | Backspace | delete the last keystroke; while converting: back to kana |
 | Escape | cancel; while converting: back to kana |
 | Left Alt / Ctrl+Space | Chinese conversion (pinyin, 简拼). Again: next candidate |
