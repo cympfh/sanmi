@@ -340,6 +340,10 @@ struct Edge {
     end: usize,
     cost: u32,
     surface: String,
+    /// Found in the dictionary (not a pass-through letter).
+    known: bool,
+    /// Where each syllable of the word ends (the last one is `end`).
+    sylends: Vec<usize>,
 }
 
 /// The typed input: letters, with forced syllable boundaries from `'`.
@@ -378,8 +382,10 @@ struct Walker<'a> {
     input: &'a Input,
     start: usize,
     visits: usize,
-    /// (end, fst output) -> fewest abbreviated syllables / syllable count.
-    found: HashMap<(usize, u64), (u32, usize)>,
+    /// Where the syllables of the word being walked end so far.
+    ends: Vec<usize>,
+    /// (end, fst output) -> fewest abbreviated syllables, syllable ends.
+    found: HashMap<(usize, u64), (u32, Vec<usize>)>,
 }
 
 impl Walker<'_> {
@@ -487,11 +493,16 @@ impl Walker<'_> {
         syl: usize,
         abbrev: u32,
     ) {
+        self.ends.truncate(syl);
+        self.ends.push(p);
         if node.is_final() {
             let v = out.cat(node.final_output()).value();
-            let e = self.found.entry((p, v)).or_insert((u32::MAX, syl + 1));
+            let e = self
+                .found
+                .entry((p, v))
+                .or_insert((u32::MAX, self.ends.clone()));
             if abbrev < e.0 {
-                *e = (abbrev, syl + 1);
+                *e = (abbrev, self.ends.clone());
             }
         }
         if let Some(i) = node.find_input(b'\'') {
@@ -534,16 +545,17 @@ fn edges(dict: Option<&ZhDictionary>, input: &Input) -> Vec<Edge> {
                 input,
                 start,
                 visits,
+                ends: Vec::new(),
                 found: HashMap::new(),
             };
             let root = dict.fst.root();
             w.syllable_start(root, fst::raw::Output::zero(), start, 0, 0);
             visits = w.visits;
             let start = w.start;
-            for ((end, v), (abbrev, syls)) in w.found {
+            for ((end, v), (abbrev, sylends)) in w.found {
                 let extra = WORD_COST
                     + abbrev * ABBREV_COST
-                    + if abbrev > 0 && syls == 1 {
+                    + if abbrev > 0 && sylends.len() == 1 {
                         ABBREV_SINGLE_COST
                     } else {
                         0
@@ -554,6 +566,8 @@ fn edges(dict: Option<&ZhDictionary>, input: &Input) -> Vec<Edge> {
                         end,
                         cost: e.cost as u32 + extra,
                         surface: e.surface,
+                        known: true,
+                        sylends: sylends.clone(),
                     });
                 }
             }
@@ -570,68 +584,200 @@ fn edges(dict: Option<&ZhDictionary>, input: &Input) -> Vec<Edge> {
             end: i + 1,
             cost,
             surface: punct(c).to_string(),
+            known: false,
+            sylends: vec![i + 1],
         });
     }
     out
 }
 
+/// The edges found in a typed input, queryable by range: the basis of
+/// phrase-by-phrase conversion (`Ctrl+K` with ←/→ and Shift+←/→).
+///
+/// Positions are letter indices into the input without its `'` separators.
+#[derive(Debug, Clone)]
+pub struct ZhLattice {
+    n: usize,
+    letters: Vec<char>,
+    edges: Vec<Edge>,
+    by_end: Vec<Vec<usize>>,
+    /// Sorted syllable boundaries of the best conversion (including 0 and
+    /// `n`): the units Shift+←/→ resizes a phrase by.
+    units: Vec<usize>,
+    has_dict: bool,
+}
+
+impl ZhLattice {
+    /// Reads `pinyin` (letters, `'` separators and punctuation). `None` if
+    /// it holds no letters.
+    pub fn new(dict: Option<&ZhDictionary>, pinyin: &str) -> Option<Self> {
+        let input = Input::new(pinyin);
+        let n = input.chars.len();
+        if n == 0 {
+            return None;
+        }
+        let edges = edges(dict, &input);
+        let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+        for (i, e) in edges.iter().enumerate() {
+            by_end[e.end].push(i);
+        }
+        let mut lattice = ZhLattice {
+            n,
+            letters: input.chars,
+            edges,
+            by_end,
+            units: Vec::new(),
+            has_dict: dict.is_some(),
+        };
+        let mut units = vec![0];
+        for e in lattice.best_path(0, n) {
+            units.extend(lattice.edges[e].sylends.iter().copied());
+        }
+        units.sort_unstable();
+        units.dedup();
+        if !lattice.has_dict {
+            units = vec![0, n];
+        }
+        lattice.units = units;
+        Some(lattice)
+    }
+
+    /// Number of letters.
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// The syllable boundaries a phrase can be resized to.
+    pub fn units(&self) -> &[usize] {
+        &self.units
+    }
+
+    /// The next boundary after `end` (`longer`) or before it (not below
+    /// `start + 1`), if any.
+    pub fn resized_end(&self, start: usize, end: usize, longer: bool) -> Option<usize> {
+        if longer {
+            self.units.iter().copied().find(|&u| u > end)
+        } else {
+            self.units
+                .iter()
+                .rev()
+                .copied()
+                .find(|&u| u < end && u > start)
+        }
+    }
+
+    /// The best conversion of letters `start..end` as phrases (spans). Each
+    /// dictionary word is a phrase; runs of unconverted letters and
+    /// punctuation form one. Without a dictionary: one phrase.
+    pub fn phrases(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
+        let end = end.min(self.n);
+        if start >= end {
+            return Vec::new();
+        }
+        if !self.has_dict {
+            return vec![(start, end)];
+        }
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut prev_known = true;
+        for ei in self.best_path(start, end) {
+            let e = &self.edges[ei];
+            match out.last_mut() {
+                Some(last) if !e.known && !prev_known => last.1 = e.end,
+                _ => out.push((e.start, e.end)),
+            }
+            prev_known = e.known;
+        }
+        out
+    }
+
+    /// The edges of the best conversion of `start..end`, in order.
+    fn best_path(&self, start: usize, end: usize) -> Vec<usize> {
+        self.k_best(start, end, 1)
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
+    /// The `k` best edge paths over `start..end`.
+    fn k_best(&self, start: usize, end: usize, k: usize) -> Vec<Vec<usize>> {
+        let k = k.max(1);
+        // best[p - start] = sorted (cost, edge, rank at edge.start).
+        let mut best: Vec<Vec<(u32, usize, usize)>> = vec![Vec::new(); end - start + 1];
+        best[0].push((0, usize::MAX, 0));
+        for p in start + 1..=end {
+            let mut cands: Vec<(u32, usize, usize)> = Vec::new();
+            for &ei in &self.by_end[p] {
+                let e = &self.edges[ei];
+                if e.start < start {
+                    continue;
+                }
+                for (r, &(c, _, _)) in best[e.start - start].iter().enumerate() {
+                    cands.push((c + e.cost, ei, r));
+                }
+            }
+            cands.sort_unstable_by_key(|c| c.0);
+            cands.truncate(k * 4);
+            best[p - start] = cands;
+        }
+        (0..best[end - start].len())
+            .map(|r| {
+                let mut path = Vec::new();
+                let (mut p, mut rank) = (end, r);
+                while p > start {
+                    let (_, ei, prev) = best[p - start][rank];
+                    path.push(ei);
+                    p = self.edges[ei].start;
+                    rank = prev;
+                }
+                path.reverse();
+                path
+            })
+            .collect()
+    }
+
+    /// The `limit` best conversions of letters `start..end`, the typed
+    /// letters themselves always among them (last).
+    pub fn candidates(&self, start: usize, end: usize, limit: usize) -> Vec<String> {
+        let end = end.min(self.n);
+        if start >= end || limit == 0 {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for path in self.k_best(start, end, limit) {
+            let s: String = path
+                .iter()
+                .map(|&ei| self.edges[ei].surface.as_str())
+                .collect();
+            if seen.insert(s.clone()) {
+                out.push(s);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        let raw: String = self.letters[start..end].iter().collect();
+        if !seen.contains(&raw) {
+            if out.len() >= limit {
+                out.pop();
+            }
+            out.push(raw);
+        }
+        out
+    }
+}
+
 /// The `limit` best conversions of `pinyin` (letters, `'` separators and
 /// punctuation). Without a dictionary, only the input itself.
 pub fn convert(dict: Option<&ZhDictionary>, pinyin: &str, limit: usize) -> Vec<String> {
-    let input = Input::new(pinyin);
-    let n = input.chars.len();
-    if n == 0 || limit == 0 {
-        return Vec::new();
+    match ZhLattice::new(dict, pinyin) {
+        Some(l) => l.candidates(0, l.len(), limit),
+        None => Vec::new(),
     }
-    let edges = edges(dict, &input);
-    let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
-    for (i, e) in edges.iter().enumerate() {
-        by_end[e.end].push(i);
-    }
-    // k-best DP: best[p] = sorted (cost, edge, rank at edge.start).
-    let k = limit.max(1);
-    let mut best: Vec<Vec<(u32, usize, usize)>> = vec![Vec::new(); n + 1];
-    best[0].push((0, usize::MAX, 0));
-    for p in 1..=n {
-        let mut cands: Vec<(u32, usize, usize)> = Vec::new();
-        for &ei in &by_end[p] {
-            let e = &edges[ei];
-            for (r, &(c, _, _)) in best[e.start].iter().enumerate() {
-                cands.push((c + e.cost, ei, r));
-            }
-        }
-        cands.sort_unstable_by_key(|c| c.0);
-        cands.truncate(k * 4);
-        best[p] = cands;
-    }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for r in 0..best[n].len() {
-        let mut parts = Vec::new();
-        let (mut p, mut rank) = (n, r);
-        while p > 0 {
-            let (_, ei, prev) = best[p][rank];
-            parts.push(edges[ei].surface.as_str());
-            p = edges[ei].start;
-            rank = prev;
-        }
-        parts.reverse();
-        let s: String = parts.concat();
-        if seen.insert(s.clone()) {
-            out.push(s);
-            if out.len() >= limit {
-                break;
-            }
-        }
-    }
-    let raw: String = input.chars.iter().collect();
-    if !seen.contains(&raw) {
-        if out.len() >= limit {
-            out.pop();
-        }
-        out.push(raw);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -671,6 +817,9 @@ pub(crate) mod tests {
             ("e", 1500, "饿"),
             ("er", 1000, "二"),
             ("lv", 1200, "绿"),
+            ("tian an men", 1000, "天安门"),
+            ("tian", 800, "天"),
+            ("men", 800, "门"),
         ];
         for (r, c, s) in words {
             let syl: Vec<&str> = r.split(' ').collect();
@@ -739,6 +888,55 @@ pub(crate) mod tests {
         assert_eq!(top("nihao,"), "你好，");
         assert_eq!(convert(None, "nihao", 5), vec!["nihao".to_string()]);
         assert!(convert(Some(&d), "", 5).is_empty());
+    }
+
+    fn spans(l: &ZhLattice, s: usize, e: usize) -> Vec<(usize, usize)> {
+        l.phrases(s, e)
+    }
+
+    fn words(l: &ZhLattice, s: usize, e: usize) -> Vec<String> {
+        l.phrases(s, e)
+            .into_iter()
+            .map(|(a, b)| l.candidates(a, b, 5).remove(0))
+            .collect()
+    }
+
+    #[test]
+    fn splits_into_words() {
+        let d = fixture();
+        let l = ZhLattice::new(Some(&d), "woaibeijingtiananmen").unwrap();
+        assert_eq!(l.len(), 20);
+        assert_eq!(
+            spans(&l, 0, 20),
+            vec![(0, 2), (2, 4), (4, 11), (11, 20)],
+            "wo | ai | beijing | tiananmen"
+        );
+        assert_eq!(words(&l, 0, 20), ["我", "爱", "北京", "天安门"]);
+        // Sub-ranges convert on their own.
+        assert_eq!(words(&l, 4, 20), ["北京", "天安门"]);
+        assert_eq!(l.candidates(0, 2, 5)[0], "我");
+        assert_eq!(l.candidates(0, 2, 5).last().unwrap(), "wo");
+        // The whole-range candidates are what `convert` returns.
+        assert_eq!(
+            l.candidates(0, 20, 5),
+            convert(Some(&d), "woaibeijingtiananmen", 5)
+        );
+    }
+
+    #[test]
+    fn units_are_syllables_and_jianpin_letters() {
+        let d = fixture();
+        let l = ZhLattice::new(Some(&d), "woaibeijing").unwrap();
+        assert_eq!(l.units(), [0, 2, 4, 7, 11]);
+        // Longer: to the next syllable; shorter: to the previous one.
+        assert_eq!(l.resized_end(4, 7, true), Some(11));
+        assert_eq!(l.resized_end(4, 11, true), None);
+        assert_eq!(l.resized_end(4, 11, false), Some(7));
+        assert_eq!(l.resized_end(4, 7, false), None);
+        // Jianpin: one letter per syllable.
+        let j = ZhLattice::new(Some(&d), "wabj").unwrap();
+        assert_eq!(j.units(), [0, 1, 2, 3, 4]);
+        assert_eq!(words(&j, 0, 4), ["我", "爱", "北京"]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::dict::Dictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
-use crate::zh::ZhDictionary;
+use crate::zh::{ZhDictionary, ZhLattice};
 
 /// The raw keystrokes of the current composition.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -173,6 +173,9 @@ pub struct Conversion {
     pub language: Language,
     graph: InputGraph,
     lattice: Option<Lattice>,
+    /// Chinese conversions: the pinyin lattice (`graph` is empty then and
+    /// segment positions count pinyin letters).
+    zh: Option<ZhLattice>,
     pub segments: Vec<Segment>,
     pub focus: usize,
 }
@@ -647,6 +650,7 @@ impl Engine {
             language: Language::Japanese,
             graph,
             lattice,
+            zh: None,
             segments: Vec::new(),
             focus: 0,
         };
@@ -657,12 +661,15 @@ impl Engine {
         }
     }
 
-    /// Converts the Chinese view (pinyin) as one phrase with the N best
-    /// sentences as candidates.
+    /// Converts the Chinese view (pinyin) into words, like Japanese phrases:
+    /// ←/→ move between them, Shift+←/→ resize, each offers the N best.
     fn start_chinese_conversion(&mut self) {
         let pinyin = self.views().chinese;
-        let candidates = crate::zh::convert(self.zh_dict.as_deref(), &pinyin, CANDIDATE_LIMIT);
-        if candidates.is_empty() {
+        let Some(zh) = ZhLattice::new(self.zh_dict.as_deref(), &pinyin) else {
+            return;
+        };
+        let segments = zh_segments(&zh, 0, zh.len());
+        if segments.is_empty() {
             return;
         }
         let graph = InputGraph::new(&KanaView { pieces: Vec::new() }, None);
@@ -670,12 +677,8 @@ impl Engine {
             language: Language::Chinese,
             graph,
             lattice: None,
-            segments: vec![Segment {
-                start: 0,
-                end: 0,
-                candidates,
-                index: 0,
-            }],
+            zh: Some(zh),
+            segments,
             focus: 0,
         });
     }
@@ -691,6 +694,7 @@ impl Engine {
             language: Language::English,
             graph,
             lattice: None,
+            zh: None,
             segments: vec![Segment {
                 start: 0,
                 end: 0,
@@ -774,6 +778,25 @@ impl Engine {
     fn resize(&mut self, longer: bool) {
         let dict = self.dict.clone();
         let Some(c) = self.conv.as_mut() else { return };
+        if let Some(zh) = c.zh.as_ref() {
+            let seg = &c.segments[c.focus];
+            let (start, end) = (seg.start, seg.end);
+            let Some(new_end) = zh.resized_end(start, end, longer) else {
+                return;
+            };
+            // The focused phrase is exactly `start..new_end`, even if its
+            // best conversion would be several words.
+            let mut segments = vec![Segment {
+                start,
+                end: new_end,
+                candidates: zh.candidates(start, new_end, CANDIDATE_LIMIT),
+                index: 0,
+            }];
+            segments.extend(zh_segments(zh, new_end, zh.len()));
+            c.segments.truncate(c.focus);
+            c.segments.extend(segments);
+            return;
+        }
         if c.language != Language::Japanese {
             return;
         }
@@ -982,6 +1005,20 @@ fn segment_range(
                 first.as_deref(),
                 CANDIDATE_LIMIT,
             ),
+            index: 0,
+        })
+        .filter(|s| !s.candidates.is_empty())
+        .collect()
+}
+
+/// Splits pinyin letters `start..end` into words with their candidates.
+fn zh_segments(zh: &ZhLattice, start: usize, end: usize) -> Vec<Segment> {
+    zh.phrases(start, end)
+        .into_iter()
+        .map(|(s, e)| Segment {
+            start: s,
+            end: e,
+            candidates: zh.candidates(s, e, CANDIDATE_LIMIT),
             index: 0,
         })
         .filter(|s| !s.candidates.is_empty())
@@ -1550,6 +1587,116 @@ mod tests {
             }
         );
         assert!(!e.is_composing());
+    }
+
+    fn zh_texts(e: &Engine) -> Vec<String> {
+        e.segment_view()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.text)
+            .collect()
+    }
+
+    #[test]
+    fn chinese_conversion_has_phrases() {
+        let mut e = zh_engine();
+        typed(&mut e, "woaibeijing");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("我爱北京"));
+        assert_eq!(zh_texts(&e), ["我", "爱", "北京"]);
+        assert_eq!(e.conversion().unwrap().focus, 0);
+        // → moves the focus; ← moves it back (clamped at both ends).
+        let right = KeyEvent::plain(Key::Right);
+        let left = KeyEvent::plain(Key::Left);
+        e.handle_key(&right);
+        assert_eq!(e.conversion().unwrap().focus, 1);
+        e.handle_key(&right);
+        e.handle_key(&right);
+        assert_eq!(e.conversion().unwrap().focus, 2);
+        e.handle_key(&left);
+        e.handle_key(&left);
+        e.handle_key(&left);
+        assert_eq!(e.conversion().unwrap().focus, 0);
+        // The candidate window lists the focused word's alternatives only.
+        assert_eq!(e.conversion().unwrap().candidates()[0], "我");
+        assert_eq!(*e.conversion().unwrap().candidates().last().unwrap(), "wo");
+        // Ctrl+K cycles the focused word, not the others.
+        let alt = e.conversion().unwrap().candidates()[1].clone();
+        e.handle_key(&ctrl('k'));
+        assert_eq!(zh_texts(&e), [alt.as_str(), "爱", "北京"]);
+        assert_eq!(e.conversion().unwrap().focus, 0);
+        e.handle_key(&KeyEvent::plain(Key::Up));
+        assert_eq!(zh_texts(&e), ["我", "爱", "北京"]);
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "我爱北京".into()
+            }
+        );
+    }
+
+    #[test]
+    fn chinese_shift_arrows_resize_phrase() {
+        let mut e = zh_engine();
+        typed(&mut e, "zhongguorenbeijing");
+        e.handle_key(&ctrl('k'));
+        assert_eq!(zh_texts(&e), ["中国人", "北京"]);
+        let shrink = KeyEvent::new(Key::Left, Modifiers::shift());
+        let extend = KeyEvent::new(Key::Right, Modifiers::shift());
+        // 中国人 -> 中国 | 人 北京: the rest is re-converted.
+        e.handle_key(&shrink);
+        assert_eq!(zh_texts(&e), ["中国", "人", "北京"]);
+        let seg = &e.conversion().unwrap().segments[0];
+        assert_eq!((seg.start, seg.end), (0, 8));
+        assert_eq!(e.display(), "中国人北京");
+        // 中国 -> 中: one syllable at a time.
+        e.handle_key(&shrink);
+        assert_eq!(zh_texts(&e), ["中", "国", "人", "北京"]);
+        // Cannot shrink below one syllable.
+        e.handle_key(&shrink);
+        assert_eq!(zh_texts(&e), ["中", "国", "人", "北京"]);
+        e.handle_key(&extend);
+        e.handle_key(&extend);
+        assert_eq!(zh_texts(&e), ["中国人", "北京"]);
+        // A later phrase resizes too, up to the end of the input.
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        e.handle_key(&shrink);
+        assert_eq!(zh_texts(&e), ["中国人", "被", "经"]);
+        assert_eq!(e.conversion().unwrap().focus, 1);
+        e.handle_key(&extend);
+        e.handle_key(&extend);
+        assert_eq!(zh_texts(&e), ["中国人", "北京"]);
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "中国人北京".into()
+            }
+        );
+    }
+
+    #[test]
+    fn chinese_jianpin_phrases_resize_by_letter() {
+        let mut e = zh_engine();
+        typed(&mut e, "wabj");
+        e.handle_key(&ctrl('k'));
+        assert_eq!(zh_texts(&e), ["我", "爱", "北京"]);
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        // 北京 (bj) -> 北 | 京, one jianpin letter at a time.
+        e.handle_key(&KeyEvent::new(Key::Left, Modifiers::shift()));
+        assert_eq!(zh_texts(&e), ["我", "爱", "不", "几"]);
+        assert_eq!(e.display(), "我爱不几");
+        e.handle_key(&KeyEvent::new(Key::Right, Modifiers::shift()));
+        assert_eq!(e.display(), "我爱北京");
+    }
+
+    #[test]
+    fn chinese_conversion_without_dictionary_is_one_phrase() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "nihao");
+        e.handle_key(&ctrl('k'));
+        assert_eq!(zh_texts(&e), ["nihao"]);
+        e.handle_key(&KeyEvent::new(Key::Left, Modifiers::shift()));
+        assert_eq!(zh_texts(&e), ["nihao"]);
     }
 
     #[test]
