@@ -4,6 +4,11 @@
 # per-language layout is configured here; nothing is hard-coded.
 # Restart the app (or switch the IME off and on) after editing.
 
+# While Shift is held during a composition, show the raw keys (the text
+# Shift+Enter would commit) instead of kana. Display only; composition
+# state is unchanged. Set to false to keep showing kana while Shift is held.
+shift_preview_raw = true
+
 # ---------------------------------------------------------------------------
 # Per-language layouts
 #

@@ -58,13 +58,22 @@ function Install-Machine {
     Write-Step "Installing to $InstallDir"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $target = Join-Path $InstallDir 'sanmi.dll'
+    $old = $null
     if (Test-Path -LiteralPath $target) {
         # A loaded DLL cannot be overwritten, but it can be renamed.
         $old = "$target.old-$(Get-Date -Format yyyyMMddHHmmss)"
         Move-Item -LiteralPath $target -Destination $old
         Write-Note "previous DLL moved to $(Split-Path -Leaf $old) (deleted on a later install)"
     }
-    Copy-Item -LiteralPath $dll -Destination $target
+    try {
+        Copy-Item -LiteralPath $dll -Destination $target
+    } catch {
+        if ($old -and (Test-Path -LiteralPath $old)) {
+            Move-Item -LiteralPath $old -Destination $target -Force
+            Write-Note 'copy failed; previous DLL restored'
+        }
+        throw
+    }
     # Fallback settings for apps that cannot read %APPDATA%.
     Copy-Item -LiteralPath $config -Destination (Join-Path $InstallDir 'config.toml') -Force
     foreach ($t in $tables) { Copy-Item -LiteralPath $t -Destination $InstallDir -Force }

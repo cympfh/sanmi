@@ -8,7 +8,7 @@ use windows::Win32::UI::TextServices::{
     TF_LS_SOLID,
 };
 
-use crate::globals::GUID_ATTR_INPUT;
+use crate::globals::{DllRef, GUID_ATTR_INPUT};
 use crate::sta::StaCell;
 
 pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
@@ -27,7 +27,17 @@ pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
 }
 
 #[implement(ITfDisplayAttributeInfo)]
-pub struct DisplayAttributeInfo;
+pub struct DisplayAttributeInfo {
+    _dll: DllRef,
+}
+
+impl DisplayAttributeInfo {
+    pub fn new() -> Self {
+        DisplayAttributeInfo {
+            _dll: DllRef::new(),
+        }
+    }
+}
 
 impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
     fn GetGUID(&self) -> Result<GUID> {
@@ -59,12 +69,14 @@ impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
 #[implement(IEnumTfDisplayAttributeInfo)]
 pub struct EnumDisplayAttributeInfo {
     index: StaCell<u32>,
+    _dll: DllRef,
 }
 
 impl EnumDisplayAttributeInfo {
     pub fn new(index: u32) -> Self {
         EnumDisplayAttributeInfo {
             index: StaCell::new(index),
+            _dll: DllRef::new(),
         }
     }
 }
@@ -88,7 +100,10 @@ impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
             if out.is_null() {
                 return Err(E_INVALIDARG.into());
             }
-            unsafe { out.add(n as usize).write(Some(DisplayAttributeInfo.into())) };
+            unsafe {
+                out.add(n as usize)
+                    .write(Some(DisplayAttributeInfo::new().into()))
+            };
             n += 1;
             *index += 1;
         }

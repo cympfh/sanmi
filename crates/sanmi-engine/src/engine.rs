@@ -84,6 +84,7 @@ pub enum Response {
 pub struct Engine {
     layouts: Layouts,
     bindings: Bindings,
+    shift_preview_raw: bool,
     comp: Composition,
 }
 
@@ -98,6 +99,7 @@ impl Engine {
         Engine {
             layouts: config.layouts,
             bindings: config.bindings,
+            shift_preview_raw: config.shift_preview_raw,
             comp: Composition::default(),
         }
     }
@@ -106,6 +108,7 @@ impl Engine {
     pub fn set_config(&mut self, config: Config) {
         self.layouts = config.layouts;
         self.bindings = config.bindings;
+        self.shift_preview_raw = config.shift_preview_raw;
     }
 
     pub fn layouts(&self) -> &Layouts {
@@ -146,6 +149,22 @@ impl Engine {
     /// The text shown in the composition. Milestone 1: the Japanese view.
     pub fn display(&self) -> String {
         self.views().japanese.to_string()
+    }
+
+    /// Whether Shift-held compositions should preview the raw English view.
+    pub fn shift_preview_raw(&self) -> bool {
+        self.shift_preview_raw
+    }
+
+    /// Text to show in the composition. If `shift_preview_raw` is on and
+    /// `shift_held`, this is the English view (what Shift+Enter would commit).
+    /// Does not change engine state.
+    pub fn preview_text(&self, shift_held: bool) -> String {
+        if shift_held && self.shift_preview_raw {
+            self.views().english
+        } else {
+            self.display()
+        }
     }
 
     /// The text committed by [`Action::Commit`]. Milestone 1: the Japanese
@@ -332,6 +351,21 @@ mod tests {
                 text: "hello".into()
             }
         );
+    }
+
+    #[test]
+    fn shift_preview_is_display_only() {
+        let mut e = Engine::default();
+        typed(&mut e, "ha");
+        assert_eq!(e.display(), "か");
+        assert_eq!(e.preview_text(false), "か");
+        assert_eq!(e.preview_text(true), "ha");
+        assert_eq!(e.composition().raw_string(), "ha");
+        assert_eq!(e.display(), "か");
+
+        let cfg = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
+        e.set_config(cfg);
+        assert_eq!(e.preview_text(true), "か");
     }
 
     #[test]

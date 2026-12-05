@@ -1,6 +1,7 @@
 use windows::core::{implement, Result};
 use windows::Win32::UI::TextServices::{ITfEditSession, ITfEditSession_Impl};
 
+use crate::globals::DllRef;
 use crate::sta::StaCell;
 
 type Job = Box<dyn FnOnce(u32) -> Result<()>>;
@@ -9,12 +10,14 @@ type Job = Box<dyn FnOnce(u32) -> Result<()>>;
 #[implement(ITfEditSession)]
 pub struct EditSession {
     job: StaCell<Option<Job>>,
+    _dll: DllRef,
 }
 
 impl EditSession {
     pub fn create(job: impl FnOnce(u32) -> Result<()> + 'static) -> ITfEditSession {
         EditSession {
             job: StaCell::new(Some(Box::new(job))),
+            _dll: DllRef::new(),
         }
         .into()
     }

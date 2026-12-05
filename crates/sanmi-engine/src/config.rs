@@ -42,13 +42,30 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// The raw TOML document.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
+    /// Show the raw (English) view while Shift is held during a composition.
+    #[serde(default = "d_true")]
+    pub shift_preview_raw: bool,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
     pub keys: KeysSection,
+}
+
+fn d_true() -> bool {
+    true
+}
+
+impl Default for ConfigFile {
+    fn default() -> Self {
+        ConfigFile {
+            shift_preview_raw: true,
+            layout: LayoutSection::default(),
+            keys: KeysSection::default(),
+        }
+    }
 }
 
 /// `[layout.*]`: one sub-table per language.
@@ -201,6 +218,8 @@ impl Bindings {
 pub struct Config {
     pub layouts: Layouts,
     pub bindings: Bindings,
+    /// Display-only: while Shift is held, show what Shift+Enter would commit.
+    pub shift_preview_raw: bool,
 }
 
 impl Default for Config {
@@ -293,7 +312,11 @@ impl Config {
             english: build_layout(Language::English, &file.layout.english, base_dir)?,
         };
         let bindings = Bindings::from_section(&file.keys)?;
-        Ok(Config { layouts, bindings })
+        Ok(Config {
+            layouts,
+            bindings,
+            shift_preview_raw: file.shift_preview_raw,
+        })
     }
 
     /// Loads settings from a file.
@@ -313,6 +336,7 @@ mod tests {
     #[test]
     fn default_config_loads() {
         let c = Config::default();
+        assert!(c.shift_preview_raw);
         assert!(c.layouts.japanese.table.is_some());
         assert!(c.layouts.chinese.keymap.is_identity());
         assert_eq!(
@@ -396,6 +420,12 @@ mod tests {
         assert_eq!(c.layouts.chinese.keymap.get('q'), '\'');
         assert_eq!(c.layouts.english.keymap.get('a'), 'b');
         assert!(c.layouts.japanese.keymap.is_identity());
+    }
+
+    #[test]
+    fn shift_preview_raw_can_be_disabled() {
+        let c = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
+        assert!(!c.shift_preview_raw);
     }
 
     #[test]

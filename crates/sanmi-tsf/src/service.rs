@@ -46,6 +46,8 @@ enum Edit {
     Update(String),
     Commit(String),
     Cancel,
+    /// End the composition, leaving the current text in the document.
+    Terminate,
 }
 
 impl TextService {
@@ -80,8 +82,10 @@ impl TextService_Impl {
     }
 
     fn deactivate(&self) -> Result<()> {
+        self.finish_composition();
         let (thread_mgr, tid) = {
             let mut st = self.state.borrow_mut();
+            st.eaten.clear();
             st.composition = None;
             st.engine = None;
             (st.thread_mgr.take(), st.client_id)
@@ -97,6 +101,9 @@ impl TextService_Impl {
     }
 
     fn test_key(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        if self.should_preview_shift(wparam) {
+            return true;
+        }
         let Some(ev) = keyconv::translate(wparam, lparam) else {
             return false;
         };
@@ -105,6 +112,9 @@ impl TextService_Impl {
     }
 
     fn key_down(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        if keyconv::is_shift_key(wparam) {
+            return self.on_shift_preview(pic, wparam, true);
+        }
         let Some(ev) = keyconv::translate(wparam, lparam) else {
             return Ok(false);
         };
@@ -117,7 +127,7 @@ impl TextService_Impl {
         };
         let edit = match response {
             Response::NotHandled => return Ok(false),
-            Response::Update { display } => Edit::Update(display),
+            Response::Update { .. } => Edit::Update(self.current_preview()),
             Response::Commit { text } => Edit::Commit(text),
             Response::Cancel => Edit::Cancel,
         };
@@ -128,14 +138,95 @@ impl TextService_Impl {
     }
 
     fn request_edit(&self, context: ITfContext, edit: Edit) -> Result<()> {
+        self.request_edit_flags(context, edit, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE)
+    }
+
+    fn request_edit_flags(
+        &self,
+        context: ITfContext,
+        edit: Edit,
+        flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    ) -> Result<()> {
         let tid = self.state.borrow().client_id;
         let this: ComObject<TextService> = self.to_object();
         let ctx = context.clone();
         let session = EditSession::create(move |ec| this.apply_edit(ec, &ctx, edit));
         unsafe {
-            let hr =
-                context.RequestEditSession(tid, &session, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE)?;
+            let hr = context.RequestEditSession(tid, &session, flags)?;
             hr.ok()
+        }
+    }
+
+    fn is_composing(&self) -> bool {
+        let st = self.state.borrow();
+        st.composition.is_some() || st.engine.as_ref().is_some_and(|e| e.is_composing())
+    }
+
+    fn should_preview_shift(&self, wparam: WPARAM) -> bool {
+        keyconv::is_shift_key(wparam)
+            && self.is_composing()
+            && self
+                .state
+                .borrow()
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.shift_preview_raw())
+    }
+
+    fn current_preview(&self) -> String {
+        let st = self.state.borrow();
+        match st.engine.as_ref() {
+            Some(e) => e.preview_text(keyconv::modifiers().shift),
+            None => String::new(),
+        }
+    }
+
+    /// Shift down/up only updates the displayed text; engine state is unchanged.
+    /// Shift is eaten only while a composition is active (and the option is on).
+    fn on_shift_preview(&self, pic: Ref<ITfContext>, wparam: WPARAM, down: bool) -> Result<bool> {
+        if !self.should_preview_shift(wparam) {
+            return Ok(false);
+        }
+        if down {
+            self.state.borrow_mut().eaten.insert(wparam.0);
+        }
+        let text = self.current_preview();
+        let context = pic.ok()?.clone();
+        self.request_edit(context, Edit::Update(text))?;
+        Ok(true)
+    }
+
+    /// Ends an open composition, leaving the text in the document. If an edit
+    /// session cannot be started, the local state is still dropped.
+    fn finish_composition(&self) {
+        if self.state.borrow().composition.is_none() {
+            if let Some(e) = self.state.borrow_mut().engine.as_mut() {
+                e.reset();
+            }
+            return;
+        }
+        let ctx = self.focus_context();
+        if let Some(ctx) = ctx {
+            if self
+                .request_edit_flags(ctx, Edit::Terminate, TF_ES_SYNC | TF_ES_READWRITE)
+                .is_ok()
+            {
+                return;
+            }
+        }
+        self.abandon_composition();
+    }
+
+    fn focus_context(&self) -> Option<ITfContext> {
+        let tm = self.state.borrow().thread_mgr.clone()?;
+        unsafe { tm.GetFocus().and_then(|doc| doc.GetTop()) }.ok()
+    }
+
+    fn abandon_composition(&self) {
+        let mut st = self.state.borrow_mut();
+        st.composition = None;
+        if let Some(e) = st.engine.as_mut() {
+            e.reset();
         }
     }
 }
@@ -143,6 +234,14 @@ impl TextService_Impl {
 impl TextService_Impl {
     /// Runs inside an edit session.
     fn apply_edit(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
+        let result = self.apply_edit_inner(ec, ctx, edit);
+        if result.is_err() {
+            self.abandon_composition();
+        }
+        result
+    }
+
+    fn apply_edit_inner(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
         match edit {
             Edit::Update(text) => {
                 let comp = self.ensure_composition(ec, ctx)?;
@@ -154,13 +253,24 @@ impl TextService_Impl {
                 self.end_composition(ec, &comp)
             }
             Edit::Cancel => {
-                let comp = self.state.borrow().composition.clone();
-                if let Some(comp) = comp {
-                    unsafe {
-                        let range = comp.GetRange()?;
-                        range.SetText(ec, 0, &[])?;
-                    }
-                    self.end_composition(ec, &comp)?;
+                let Some(comp) = self.state.borrow().composition.clone() else {
+                    return Ok(());
+                };
+                let cleared = (|| unsafe {
+                    let range = comp.GetRange()?;
+                    range.SetText(ec, 0, &[])
+                })();
+                // Always end, even if clearing the range failed.
+                let ended = self.end_composition(ec, &comp);
+                cleared.and(ended)
+            }
+            Edit::Terminate => {
+                let Some(comp) = self.state.borrow().composition.clone() else {
+                    return Ok(());
+                };
+                self.end_composition(ec, &comp)?;
+                if let Some(e) = self.state.borrow_mut().engine.as_mut() {
+                    e.reset();
                 }
                 Ok(())
             }
@@ -244,6 +354,8 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, _foreground: BOOL) -> Result<()> {
+        self.state.borrow_mut().eaten.clear();
+        self.finish_composition();
         Ok(())
     }
 
@@ -259,8 +371,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(self.key_down(pic, wparam, lparam)?.into())
     }
 
-    fn OnKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        Ok(self.state.borrow_mut().eaten.remove(&wparam.0).into())
+    fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        let eaten = self.state.borrow_mut().eaten.remove(&wparam.0);
+        if eaten && keyconv::is_shift_key(wparam) && self.is_composing() {
+            let text = self.current_preview();
+            if let Ok(context) = pic.ok().cloned() {
+                let _ = self.request_edit(context, Edit::Update(text));
+            }
+        }
+        Ok(eaten.into())
     }
 
     fn OnPreservedKey(&self, _pic: Ref<ITfContext>, _guid: *const GUID) -> Result<BOOL> {
@@ -291,7 +410,7 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
             return Err(E_INVALIDARG.into());
         }
         if unsafe { *guid } == GUID_ATTR_INPUT {
-            Ok(DisplayAttributeInfo.into())
+            Ok(DisplayAttributeInfo::new().into())
         } else {
             Err(E_INVALIDARG.into())
         }

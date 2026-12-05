@@ -48,7 +48,7 @@ pub fn translate(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
         }
         _ if (VK_F1.0..=VK_F24.0).contains(&vk.0) => Key::F((vk.0 - VK_F1.0 + 1) as u8),
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_LWIN
-        | VK_RWIN | VK_CAPITAL => return None,
+        | VK_RWIN | VK_CAPITAL | VK_PACKET => return None,
         _ => Key::Char(to_char(vk, scan, mods)?),
     };
     Some(KeyEvent::new(key, mods))
@@ -61,7 +61,8 @@ fn to_char(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
     if mods.shift {
         state[VK_SHIFT.0 as usize] = 0x80;
     }
-    if down(VK_CAPITAL) {
+    // CapsLock is a toggle: the low bit is the lock state, not "currently held".
+    if unsafe { (GetKeyState(VK_CAPITAL.0 as i32) as u16 & 1) != 0 } {
         state[VK_CAPITAL.0 as usize] = 0x01;
     }
     let mut buf = [0u16; 8];
@@ -76,4 +77,12 @@ fn to_char(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
     } else {
         Some(c)
     }
+}
+
+/// Left, right or generic Shift virtual key.
+pub fn is_shift_key(wparam: WPARAM) -> bool {
+    matches!(
+        VIRTUAL_KEY(wparam.0 as u16),
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT
+    )
 }

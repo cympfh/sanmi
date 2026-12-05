@@ -96,18 +96,25 @@ fn unregister_com() -> Result<()> {
     check(e)
 }
 
-struct ComInit;
+struct ComInit {
+    /// True if this call succeeded (S_OK or S_FALSE) and must be balanced.
+    initialized: bool,
+}
 
 impl ComInit {
     fn new() -> Self {
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        ComInit
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        ComInit {
+            initialized: hr.is_ok(),
+        }
     }
 }
 
 impl Drop for ComInit {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
