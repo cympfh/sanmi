@@ -12,9 +12,9 @@ sanmi is **x64 (64-bit) only**.
 
 ## How typing works
 
-- Letters show as typed, so English looks normal: `hello world foo` types exactly that.
-- Space is only a space. It never converts. It keeps what is shown (the letters as typed, or the conversion as shown) and types a space after it.
-- Enter commits what is shown (the letters as typed, or the conversion).
+- Letters show as typed, so English looks normal: `hello world foo` types exactly that. While uncommitted, a parenthetical preview shows the first Japanese and Chinese candidates (`nihao (にはお / 你好)`). That preview is display only: Enter and typing the next text never commit it. Set `[display] hint` to `"kana"` or `"off"` to change it.
+- Space is only a space. It never converts. It keeps the letters as typed (or the conversion) and types a space after them.
+- Enter commits the letters as typed (or the conversion), not the parenthetical preview.
 - The word being typed (since the last space) is what a conversion key converts.
 - While Shift is held, the composition shows the kana reading instead (configurable: `display_default = "raw"` / `"kana"`, `shift_preview = true`).
 

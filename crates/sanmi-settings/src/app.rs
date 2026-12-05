@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, RichText};
-use sanmi_engine::DisplayMode;
+use sanmi_engine::{DisplayMode, HintMode};
 use sanmi_settings::{
     action_label, default_bindings, spec_from_capture, table_kind, Model, Mods, TableKind, ACTIONS,
     LANGS, TABLE_GOGYO, TABLE_ROMAJI,
@@ -593,6 +593,20 @@ impl App {
             &mut self.model.shift_preview,
             "Shift を押している間だけ反対の表示にする (アルファベットならかなを見せる)",
         );
+        ui.add_space(8.0);
+        ui.label(RichText::new("未確定のあいだ、後ろに括弧で見せる").strong());
+        ui.label("確定はしません. キャレットは本文の末尾（括弧の前）に置きます.");
+        ui.radio_value(
+            &mut self.model.hint,
+            HintMode::JaZh,
+            "日本語と中国語の第1候補  (にはお / 你好)",
+        );
+        ui.radio_value(
+            &mut self.model.hint,
+            HintMode::Kana,
+            "かな読みだけ  (こんにちわ)",
+        );
+        ui.radio_value(&mut self.model.hint, HintMode::Off, "見せない");
         ui.add_space(10.0);
         ui.label(RichText::new("候補ウィンドウ").strong());
         let mut n = self.model.page_size();

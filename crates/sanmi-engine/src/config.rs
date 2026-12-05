@@ -56,6 +56,9 @@ pub struct ConfigFile {
     /// Old name of `shift_preview` (still accepted).
     #[serde(default)]
     pub shift_preview_raw: Option<bool>,
+    /// Parenthetical preview while typing. See [`DisplaySection`].
+    #[serde(default)]
+    pub display: DisplaySection,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -82,12 +85,47 @@ impl DisplayMode {
     }
 }
 
+/// What appears in parentheses after the typed keys (display only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum HintMode {
+    /// First Japanese candidate, then first Chinese candidate.
+    #[default]
+    #[serde(rename = "ja+zh")]
+    JaZh,
+    /// The Japanese kana reading.
+    #[serde(rename = "kana")]
+    Kana,
+    /// No parenthetical preview.
+    #[serde(rename = "off")]
+    Off,
+}
+
+impl HintMode {
+    pub fn as_toml(self) -> &'static str {
+        match self {
+            HintMode::JaZh => "ja+zh",
+            HintMode::Kana => "kana",
+            HintMode::Off => "off",
+        }
+    }
+}
+
+/// `[display]`: how the composition is annotated while typing.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplaySection {
+    /// Preview in parentheses while unconverted text is shown.
+    #[serde(default)]
+    pub hint: HintMode,
+}
+
 impl Default for ConfigFile {
     fn default() -> Self {
         ConfigFile {
             display_default: DisplayMode::Raw,
             shift_preview: None,
             shift_preview_raw: None,
+            display: DisplaySection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
         }
@@ -510,6 +548,8 @@ pub struct Config {
     pub display_default: DisplayMode,
     /// While Shift is held, show the other view.
     pub shift_preview: bool,
+    /// Parenthetical preview while typing raw letters.
+    pub hint: HintMode,
 }
 
 impl Default for Config {
@@ -610,6 +650,7 @@ impl Config {
                 .shift_preview
                 .or(file.shift_preview_raw)
                 .unwrap_or(true),
+            hint: file.display.hint,
         })
     }
 
@@ -632,6 +673,7 @@ mod tests {
         let c = Config::default();
         assert!(c.shift_preview);
         assert_eq!(c.display_default, DisplayMode::Raw);
+        assert_eq!(c.hint, HintMode::JaZh);
         // Space has no binding: it always types a space.
         assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
         assert_eq!(
@@ -811,5 +853,26 @@ mod tests {
             Path::new(".")
         )
         .is_err());
+    }
+
+    #[test]
+    fn hint_modes_parse() {
+        assert_eq!(Config::default().hint, HintMode::JaZh);
+        assert_eq!(
+            Config::from_toml_str("", Path::new(".")).unwrap().hint,
+            HintMode::JaZh
+        );
+        for (toml, mode) in [
+            ("[display]\nhint = \"ja+zh\"\n", HintMode::JaZh),
+            ("[display]\nhint = \"kana\"\n", HintMode::Kana),
+            ("[display]\nhint = \"off\"\n", HintMode::Off),
+        ] {
+            assert_eq!(
+                Config::from_toml_str(toml, Path::new(".")).unwrap().hint,
+                mode
+            );
+        }
+        assert!(Config::from_toml_str("[display]\nhint = \"raw\"\n", Path::new(".")).is_err());
+        assert!(Config::from_toml_str("[display]\nunknown = true\n", Path::new(".")).is_err());
     }
 }
