@@ -10,6 +10,7 @@ pub mod engine;
 pub mod kana;
 pub mod keys;
 pub mod layout;
+pub mod zh;
 
 pub use config::{Action, Bindings, Config, ConfigError};
 pub use convert::Candidate;
@@ -20,3 +21,4 @@ pub use engine::{
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};
 pub use layout::{KeyMap, Language, LanguageLayout, Layouts};
+pub use zh::ZhDictionary;

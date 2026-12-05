@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use sanmi_engine::{Config, Dictionary};
+use sanmi_engine::{Config, Dictionary, ZhDictionary};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
@@ -79,6 +79,28 @@ pub fn dictionary() -> Option<Arc<Dictionary>> {
         }
         debug_log("sanmi: no sanmi.dict; conversion offers kana only");
         None
+    })
+    .clone()
+}
+
+/// The Chinese dictionary (`sanmi-zh.dict`), memory-mapped once per process
+/// from next to the DLL.
+pub fn chinese_dictionary() -> Option<Arc<ZhDictionary>> {
+    static DICT: OnceLock<Option<Arc<ZhDictionary>>> = OnceLock::new();
+    DICT.get_or_init(|| {
+        let dir = PathBuf::from(crate::globals::module_path());
+        let p = dir.parent()?.join("sanmi-zh.dict");
+        if !p.is_file() {
+            debug_log("sanmi: no sanmi-zh.dict; Chinese conversion offers the letters only");
+            return None;
+        }
+        match ZhDictionary::open(&p) {
+            Ok(d) => Some(Arc::new(d)),
+            Err(e) => {
+                debug_log(&format!("sanmi: {e}"));
+                None
+            }
+        }
     })
     .clone()
 }

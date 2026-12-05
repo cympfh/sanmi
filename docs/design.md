@@ -94,3 +94,12 @@ tools/gen_romaji.py   romaji.txt の生成スクリプト
 - 候補ウィンドウ: DLL の中で作るポップアップ (WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW)。フォーカスを取らない。位置は `ITfContextView::GetTextExt` で注目している文節の下（取れないときはキャレット）。色はシステムの window / highlight 色。1 ページの数は数字キーの数。
 - Ctrl+I: 読み（未確定の英字は解決できるものだけかなにし、残りはそのまま）を全角カタカナにして確定する。変換中は注目している文節だけを読みのカタカナにし、ほかの文節はそのまま確定する。
 - 制約: ストアアプリや検索ボックスなど immersive な画面では候補ウィンドウが出ないことがある。Shift を押すと生のキーのプレビューになり、そのあいだ候補ウィンドウは隠れる（Shift+← → を押すと文節表示に戻る）。
+
+## マイルストーン 4 の実装（中国語）
+
+- 辞書: `tools/build_zh_dict.sh` が jieba の `dict.txt`（単語と頻度, MIT）と、mozillazg/pinyin-data（Unihan 由来の一字ごとの読み, MIT / Unicode License V3）、mozillazg/phrase-pinyin-data（熟語の読み, MIT）をコミットと SHA-256 固定で取ってきて、`sanmi-dictgen --zh` で `sanmi-zh.dict`（約 9 MB）を作る。GPL のデータ（rime, SKK, CC-CEDICT）は使わない。熟語の読みがあればそれを、なければ一字ごとの読みの組み合わせ（kMandarin の読みが第一、ほかは少し高いコスト、kHanyuPinyin にしかない古い読みはもっと高い）を使う。コストは頻度の -log。jieba にない熟語（中国人など）は、jieba の単語への最良の分け方のコストの 0.85 倍。`tools/zh_extra.txt` は jieba が低く数えている日常語（你好 など）の頻度を上げる、sanmi 自前の表。
+- 中身: 声調なしピンインを `'` でつないだ読み（`zhong'guo'ren`）→ 単語の fst と、使われている音節の表。DLL の隣に置き、メモリマップで開く。
+- 変換 (`zh.rs`): 中国語の見え方（QWERTY の生のキー）を fst に沿ってたどる。音節は全部打っても、音節の頭だけ（`h`, `zh`, `zho`）でもよい。打った分がそれだけで完全な音節なら省略とはみなさない（`xian` は `xiang` ではない）が、一字の音節 `a` `e` `o` は省略にもなる。`z` `c` `s` は `zh` `ch` `sh` にも当たる。`'` は音節の区切りを強制する。単語のコストに、単語ごとの小さなコストと、省略した音節ごとのコスト（一音節語の省略はさらに高い）を足し、ユニグラムのラティスで上位 N 文を出す。どの単語にも入らない文字はそのまま、`,` `.` などは全角の中国語の句読点にする。最後の候補は打ったままの英字。
+- キー: `convert_chinese`（初期値は左 Alt と Ctrl+Space）。中国語の変換中は Space / Shift+Space / 左 Alt で候補を巡回し、Enter で確定、Esc / Backspace で変換前の見え方に戻る。右 Alt を押すと日本語の変換に切り替わる。文全体が一つの文節で、文節の伸縮はない。Ctrl+I は日本語の読みのカタカナで確定する。
+- Alt キー: Windows 11 では、Alt を押している間のキーはキーイベントシンクに届かず、Alt の key-down 自体も届かない（届くのは Alt の key-up だけ）。そこで、key-down を受け取っていない Alt の key-up で Alt の割り当て（左 Alt = 中国語、右 Alt = 日本語）を実行し、その key-up を食う（メニューバーは開かない）。Alt+Tab など、合成中に Alt と別のキーを押した場合も最後の key-up で変換が走るが、害はない。key-down が届く環境ではそちらで動き、key-up は二重に扱わない。
+- 制約: 学習・文脈（バイグラム）はない。頻度は jieba（ニュース寄り）なので、日常語の簡略ピンインは `zh_extra.txt` で補っている。前方の単語だけ選んで残りを続けて変換する、中国語 IME によくある部分確定はまだない。

@@ -90,6 +90,7 @@ impl TextService_Impl {
             st.client_id = tid;
             let mut engine = Engine::new(settings::load());
             engine.set_dictionary(settings::dictionary());
+            engine.set_chinese_dictionary(settings::chinese_dictionary());
             st.engine = Some(engine);
             st.eaten.clear();
         }
@@ -140,6 +141,16 @@ impl TextService_Impl {
         };
         let st = self.state.borrow();
         st.engine.as_ref().is_some_and(|e| e.test_key(&ev))
+    }
+
+    /// Windows 11 does not pass keys pressed while Alt is held to the key
+    /// event sink, and that includes the Alt key-down itself; only the Alt
+    /// key-up arrives. So an Alt binding (convert_chinese = LAlt,
+    /// convert_japanese = RAlt) acts on the key-up when its key-down was not
+    /// seen. (Alt+Tab and the like while composing also end with an Alt
+    /// key-up and so convert too; harmless.)
+    fn alt_up_acts(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        keyconv::is_alt_key(wparam) && self.is_composing() && self.test_key(wparam, lparam)
     }
 
     fn key_down(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
@@ -559,25 +570,34 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(self.test_key(wparam, lparam).into())
     }
 
-    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        Ok(self
+    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        let eaten = self
             .state
             .borrow()
             .eaten
-            .contains(&keyconv::eaten_key(wparam))
-            .into())
+            .contains(&keyconv::eaten_key(wparam));
+        Ok((eaten || self.alt_up_acts(wparam, lparam)).into())
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         Ok(self.key_down(pic, wparam, lparam)?.into())
     }
 
-    fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let eaten = self
             .state
             .borrow_mut()
             .eaten
             .remove(&keyconv::eaten_key(wparam));
+        if !eaten && self.alt_up_acts(wparam, lparam) {
+            // The Alt key-down never reached us; act on its key-up instead.
+            let handled = self.key_down(pic, wparam, lparam)?;
+            self.state
+                .borrow_mut()
+                .eaten
+                .remove(&keyconv::eaten_key(wparam));
+            return Ok(handled.into());
+        }
         if eaten && keyconv::is_shift_key(wparam) && self.is_composing() {
             let edit = self.preview_edit();
             if let Ok(context) = pic.ok().cloned() {

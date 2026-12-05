@@ -13,6 +13,7 @@ use crate::dict::Dictionary;
 use crate::kana::{to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
+use crate::zh::ZhDictionary;
 
 /// The raw keystrokes of the current composition.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,6 +96,7 @@ pub struct Engine {
     shift_preview_raw: bool,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
+    zh_dict: Option<Arc<ZhDictionary>>,
     conv: Option<Conversion>,
 }
 
@@ -116,6 +118,8 @@ impl Segment {
 /// An active conversion: the input split into phrases, one focused.
 #[derive(Debug, Clone)]
 pub struct Conversion {
+    /// The language this conversion reads the keys as.
+    pub language: Language,
     graph: InputGraph,
     lattice: Option<Lattice>,
     pub segments: Vec<Segment>,
@@ -182,6 +186,7 @@ impl Engine {
             shift_preview_raw: config.shift_preview_raw,
             comp: Composition::default(),
             dict: None,
+            zh_dict: None,
             conv: None,
         }
     }
@@ -194,6 +199,16 @@ impl Engine {
 
     pub fn dictionary(&self) -> Option<&Arc<Dictionary>> {
         self.dict.as_ref()
+    }
+
+    /// Sets the Chinese (pinyin) dictionary. Without one, Chinese conversion
+    /// offers only the typed letters.
+    pub fn set_chinese_dictionary(&mut self, dict: Option<Arc<ZhDictionary>>) {
+        self.zh_dict = dict;
+    }
+
+    pub fn chinese_dictionary(&self) -> Option<&Arc<ZhDictionary>> {
+        self.zh_dict.as_ref()
     }
 
     /// The active conversion, if any.
@@ -407,6 +422,7 @@ impl Engine {
         let dict = self.dict.clone();
         let lattice = dict.as_deref().map(|d| Lattice::new(d, &graph));
         let mut conv = Conversion {
+            language: Language::Japanese,
             graph,
             lattice,
             segments: Vec::new(),
@@ -417,6 +433,33 @@ impl Engine {
         if !conv.segments.is_empty() {
             self.conv = Some(conv);
         }
+    }
+
+    /// Converts the Chinese view (pinyin) as one phrase with the N best
+    /// sentences as candidates.
+    fn start_chinese_conversion(&mut self) {
+        let pinyin = self.views().chinese;
+        let candidates = crate::zh::convert(self.zh_dict.as_deref(), &pinyin, CANDIDATE_LIMIT);
+        if candidates.is_empty() {
+            return;
+        }
+        let graph = InputGraph::new(&KanaView { pieces: Vec::new() }, None);
+        self.conv = Some(Conversion {
+            language: Language::Chinese,
+            graph,
+            lattice: None,
+            segments: vec![Segment {
+                start: 0,
+                end: 0,
+                candidates,
+                index: 0,
+            }],
+            focus: 0,
+        });
+    }
+
+    fn converting_as(&self, lang: Language) -> bool {
+        self.conv.as_ref().is_some_and(|c| c.language == lang)
     }
 
     fn cycle(&mut self, forward: bool) {
@@ -451,6 +494,9 @@ impl Engine {
     fn resize(&mut self, longer: bool) {
         let dict = self.dict.clone();
         let Some(c) = self.conv.as_mut() else { return };
+        if c.language != Language::Japanese {
+            return;
+        }
         let n = c.graph.len();
         let seg = &c.segments[c.focus];
         let (start, end) = (seg.start, seg.end);
@@ -507,6 +553,19 @@ impl Engine {
     fn act(&mut self, action: Action) -> Response {
         let converting = self.conv.is_some();
         match action {
+            Action::ConvertJapanese if converting && !self.converting_as(Language::Japanese) => {
+                self.start_conversion();
+                self.update()
+            }
+            Action::ConvertChinese => {
+                if self.converting_as(Language::Chinese) {
+                    self.cycle(true);
+                } else {
+                    self.conv = None;
+                    self.start_chinese_conversion();
+                }
+                self.update()
+            }
             Action::ConvertAuto | Action::ConvertJapanese | Action::NextCandidate => {
                 if converting {
                     self.cycle(true);
@@ -550,6 +609,7 @@ impl Engine {
             }
             Action::CommitKatakana => {
                 let text = match self.conv.take() {
+                    Some(c) if c.language != Language::Japanese => to_katakana(&self.commit_text()),
                     Some(c) => c
                         .segments
                         .iter()
@@ -567,8 +627,6 @@ impl Engine {
                 self.comp.clear();
                 Response::Commit { text }
             }
-            // Chinese conversion arrives in a later milestone.
-            Action::ConvertChinese => self.update(),
             Action::Commit => {
                 let text = match self.conv.take() {
                     Some(c) => c.text(),
@@ -1152,6 +1210,78 @@ mod tests {
             Response::Commit {
                 text: "漢字にヘンカンする".into()
             }
+        );
+    }
+
+    fn zh_engine() -> Engine {
+        let mut e = romaji_fixture();
+        e.set_chinese_dictionary(Some(Arc::new(crate::zh::tests::fixture())));
+        e
+    }
+
+    #[test]
+    fn left_alt_converts_chinese() {
+        let lalt = KeyEvent::plain(Key::LAlt);
+        let mut e = zh_engine();
+        typed(&mut e, "nh");
+        assert!(e.test_key(&lalt));
+        assert_eq!(e.handle_key(&lalt), converted("你好"));
+        assert_eq!(e.conversion().unwrap().language, Language::Chinese);
+        // Space / LAlt cycle, Shift+Space goes back.
+        let first = e.conversion().unwrap().candidates().to_vec();
+        assert!(first.len() >= 2, "{first:?}");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted(&first[1])
+        );
+        e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift()));
+        assert_eq!(e.display(), "你好");
+        // Esc goes back to the typed (Japanese) view; Enter commits.
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Escape)),
+            update(&e.views().japanese.to_string())
+        );
+        assert!(e.conversion().is_none());
+        e.handle_key(&lalt);
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "你好".into()
+            }
+        );
+        assert!(!e.is_composing());
+    }
+
+    #[test]
+    fn chinese_and_japanese_conversion_switch() {
+        let mut e = zh_engine();
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        typed(&mut e, "kanji");
+        e.handle_key(&KeyEvent::plain(Key::RAlt));
+        assert_eq!(e.conversion().unwrap().language, Language::Japanese);
+        e.handle_key(&KeyEvent::plain(Key::LAlt));
+        assert_eq!(e.conversion().unwrap().language, Language::Chinese);
+        // `k` is no word of the zh fixture and passes through.
+        assert_eq!(e.display(), "k安几");
+        e.handle_key(&KeyEvent::plain(Key::RAlt));
+        assert_eq!(e.conversion().unwrap().language, Language::Japanese);
+        // Typing during a Chinese conversion commits it.
+        let mut z = zh_engine();
+        typed(&mut z, "zgr");
+        z.handle_key(&KeyEvent::plain(Key::LAlt));
+        assert_eq!(
+            z.handle_key(&KeyEvent::ch('n')),
+            Response::CommitAndUpdate {
+                text: "中国人".into(),
+                display: "n".into()
+            }
+        );
+        // Without a Chinese dictionary: the typed letters.
+        let mut n = romaji_fixture();
+        typed(&mut n, "nihao");
+        assert_eq!(
+            n.handle_key(&KeyEvent::plain(Key::LAlt)),
+            converted("nihao")
         );
     }
 }

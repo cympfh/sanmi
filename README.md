@@ -6,7 +6,7 @@ A Windows 11 IME (TSF text input processor) written in Rust for writing Japanese
 
 ## Status
 
-Milestone 2: Japanese kana-kanji conversion with the Mozc OSS dictionary. Keystrokes become kana through a pluggable kana table; Space converts. Unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese and English conversion are not there yet.
+Milestone 2: Japanese kana-kanji conversion with the Mozc OSS dictionary. Keystrokes become kana through a pluggable kana table; Space converts. Unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Milestone 4: Chinese conversion from toneless pinyin with Left Alt (or Ctrl+Space), including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list. English conversion is not there yet.
 
 sanmi is **x64 (64-bit) only**.
 
@@ -26,7 +26,7 @@ While sanmi is the selected input method, Latin letters go into the composition;
 | Shift (hold) | preview the raw keys (release to show kana or the selected candidate again). Shift+Space is still previous candidate. |
 | Backspace | delete the last keystroke; while converting: back to kana |
 | Escape | cancel; while converting: back to kana |
-| Left Alt | Chinese conversion (no-op for now) |
+| Left Alt / Ctrl+Space | Chinese conversion (pinyin, 简拼). Again: next candidate |
 
 Conversion splits the text into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing while converting commits and starts a new composition.
 
@@ -34,7 +34,6 @@ All bindings are configurable in `config.toml`.
 
 ## Planned
 
-- Chinese / toneless pinyin conversion, including abbreviated pinyin (`nh` → 你好)
 - A merged candidate list across Japanese, Chinese and English, with segments that may mix languages
 - English spelling correction that only adds candidates; the raw spelling stays the first English candidate
 
