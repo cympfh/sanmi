@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
-use sanmi_engine::{CompositionDisplay, Engine, Response, SegmentView};
+use sanmi_engine::{Engine, Response, SegmentView};
 use windows::core::{implement, ComObject, IUnknownImpl, Interface, Ref, Result, BOOL, GUID};
 use windows::Win32::Foundation::{E_INVALIDARG, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -15,9 +15,8 @@ use windows::Win32::UI::TextServices::*;
 use crate::candwin::CandidateWindow;
 use crate::display_attr::{DisplayAttributeInfo, EnumDisplayAttributeInfo};
 use crate::edit::EditSession;
-use crate::globals::{
-    wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_HINT, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT,
-};
+use crate::globals::{wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT};
+use crate::hintwin::HintWindow;
 use crate::langbar::LangBarButton;
 use crate::sta::StaCell;
 use crate::{keyconv, settings};
@@ -35,10 +34,12 @@ struct State {
     attr_atom: Option<u32>,
     converted_atom: Option<u32>,
     segment_atom: Option<u32>,
-    hint_atom: Option<u32>,
     engine: Option<Engine>,
     /// Created on first use; destroyed on deactivation.
     candidates: Option<CandidateWindow>,
+    /// Floating hints: Chinese first candidate above, Japanese below.
+    hint_above: Option<HintWindow>,
+    hint_below: Option<HintWindow>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
     /// The taskbar icon (right click: settings).
@@ -66,13 +67,13 @@ pub struct TextService {
 
 /// What an edit session should do with the composition.
 enum Edit {
-    /// Show text being typed (not converted). `hint` is a display-only suffix.
-    Update(CompositionDisplay),
+    /// Show text being typed (not converted).
+    Update(String),
     /// Show a conversion: phrases, one focused, and the candidate window.
     Segments(Vec<SegmentView>),
     Commit(String),
     /// Commit the first text, then start a new composition with the second.
-    CommitAndStart(String, CompositionDisplay),
+    CommitAndStart(String, String),
     Cancel,
     /// End the composition, leaving the current text in the document.
     Terminate,
@@ -119,12 +120,10 @@ impl TextService_Impl {
             let atom = categories.RegisterGUID(&GUID_ATTR_INPUT)?;
             let converted = categories.RegisterGUID(&GUID_ATTR_CONVERTED)?;
             let segment = categories.RegisterGUID(&GUID_ATTR_SEGMENT)?;
-            let hint = categories.RegisterGUID(&GUID_ATTR_HINT)?;
             let mut st = self.state.borrow_mut();
             st.attr_atom = Some(atom);
             st.converted_atom = Some(converted);
             st.segment_atom = Some(segment);
-            st.hint_atom = Some(hint);
         }
         // The taskbar icon is optional; failing to add it is not fatal.
         if let Ok(items) = thread_mgr.cast::<ITfLangBarItemMgr>() {
@@ -176,7 +175,12 @@ impl TextService_Impl {
             st.composition = None;
             st.composition_ctx = None;
             st.engine = None;
-            (st.thread_mgr.take(), st.client_id, st.candidates.take())
+            let hints = (st.hint_above.take(), st.hint_below.take());
+            (
+                st.thread_mgr.take(),
+                st.client_id,
+                (st.candidates.take(), hints),
+            )
         };
         drop(window);
         let langbar = self.state.borrow_mut().langbar.take();
@@ -238,25 +242,12 @@ impl TextService_Impl {
                     .and_then(|e| e.segment_view());
                 match segments {
                     Some(s) if converted => Edit::Segments(s),
-                    _ if converted => Edit::Update(CompositionDisplay {
-                        text: display,
-                        hint: None,
-                    }),
+                    _ if converted => Edit::Update(display),
                     _ => self.preview_edit(),
                 }
             }
             Response::Commit { text } => Edit::Commit(text),
-            Response::CommitAndUpdate { text, .. } => {
-                let shift = keyconv::modifiers().shift;
-                let next = self
-                    .state
-                    .borrow()
-                    .engine
-                    .as_ref()
-                    .map(|e| e.composition_display(shift))
-                    .unwrap_or_default();
-                Edit::CommitAndStart(text, next)
-            }
+            Response::CommitAndUpdate { text, display } => Edit::CommitAndStart(text, display),
             Response::Cancel => Edit::Cancel,
         };
         self.state
@@ -331,9 +322,9 @@ impl TextService_Impl {
         match st.engine.as_ref() {
             Some(e) => match e.segment_view() {
                 Some(s) => Edit::Segments(s),
-                None => Edit::Update(e.composition_display(shift)),
+                None => Edit::Update(e.preview_text(shift)),
             },
-            None => Edit::Update(CompositionDisplay::default()),
+            None => Edit::Update(String::new()),
         }
     }
 
@@ -343,6 +334,7 @@ impl TextService_Impl {
     /// state is still dropped.
     fn finish_composition(&self) {
         self.hide_candidates();
+        self.hide_hints();
         if self.state.borrow().composition.is_none() {
             if let Some(e) = self.state.borrow_mut().engine.as_mut() {
                 e.reset();
@@ -377,6 +369,7 @@ impl TextService_Impl {
     /// not left open in the document.
     fn abandon_composition(&self, ec: Option<u32>) {
         self.hide_candidates();
+        self.hide_hints();
         let comp = {
             let mut st = self.state.borrow_mut();
             st.composition_ctx = None;
@@ -408,49 +401,38 @@ impl TextService_Impl {
             self.hide_candidates();
         }
         match edit {
-            Edit::Update(display) => {
+            Edit::Update(text) => {
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &display, Style::Input)
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Input)?;
+                self.show_hints(ec, ctx, &comp);
+                Ok(())
             }
             Edit::Segments(segments) => {
+                self.hide_hints();
                 let comp = self.ensure_composition(ec, ctx)?;
                 let text: String = segments.iter().map(|s| s.text.as_str()).collect();
-                self.set_composition_text(
-                    ec,
-                    ctx,
-                    &comp,
-                    &CompositionDisplay { text, hint: None },
-                    Style::Segment,
-                )?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Segment)?;
                 let focused = self.mark_focused(ec, ctx, &comp, &segments)?;
                 self.show_candidates(ec, ctx, focused.as_ref());
                 Ok(())
             }
             Edit::Commit(text) => {
+                self.hide_hints();
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(
-                    ec,
-                    ctx,
-                    &comp,
-                    &CompositionDisplay { text, hint: None },
-                    Style::Committed,
-                )?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
                 self.end_composition(ec, &comp)
             }
             Edit::CommitAndStart(text, display) => {
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(
-                    ec,
-                    ctx,
-                    &comp,
-                    &CompositionDisplay { text, hint: None },
-                    Style::Committed,
-                )?;
+                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
                 self.end_composition(ec, &comp)?;
                 let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &display, Style::Input)
+                self.set_composition_text(ec, ctx, &comp, &display, Style::Input)?;
+                self.show_hints(ec, ctx, &comp);
+                Ok(())
             }
             Edit::Cancel => {
+                self.hide_hints();
                 let Some(comp) = self.state.borrow().composition.clone() else {
                     return Ok(());
                 };
@@ -463,25 +445,16 @@ impl TextService_Impl {
                 cleared.and(ended)
             }
             Edit::Terminate => {
+                self.hide_hints();
                 let Some(comp) = self.state.borrow().composition.clone() else {
                     return Ok(());
                 };
-                // Always write the text that would be committed (never the
-                // parenthetical preview, and ignoring a Shift preview).
-                let text = self
-                    .state
-                    .borrow()
-                    .engine
-                    .as_ref()
-                    .map(|e| e.finish_text(false));
+                // Shift may be held, in which case the composition is showing
+                // raw letters. Put back the kana (or the selected candidate)
+                // so those letters are not left in the document.
+                let text = self.state.borrow().engine.as_ref().map(|e| e.display());
                 if let Some(text) = text {
-                    let _ = self.set_composition_text(
-                        ec,
-                        ctx,
-                        &comp,
-                        &CompositionDisplay { text, hint: None },
-                        Style::Committed,
-                    );
+                    let _ = self.set_composition_text(ec, ctx, &comp, &text, Style::Committed);
                 }
                 self.end_composition(ec, &comp)?;
                 if let Some(e) = self.state.borrow_mut().engine.as_mut() {
@@ -514,56 +487,33 @@ impl TextService_Impl {
         ec: u32,
         ctx: &ITfContext,
         comp: &ITfComposition,
-        display: &CompositionDisplay,
+        text: &str,
         style: Style,
     ) -> Result<()> {
-        let (atom, hint_atom) = {
+        let atom = {
             let st = self.state.borrow();
             match style {
-                Style::Input => (st.attr_atom, st.hint_atom),
-                Style::Segment => (st.segment_atom, None),
-                Style::Committed => (None, None),
+                Style::Input => st.attr_atom,
+                Style::Segment => st.segment_atom,
+                Style::Committed => None,
             }
         };
-        let shown = display.shown();
-        let text_len = display.text_utf16_len() as i32;
         unsafe {
             let range = comp.GetRange()?;
-            range.SetText(ec, 0, &wide(&shown))?;
+            range.SetText(ec, 0, &wide(text))?;
             let prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
             match atom {
                 Some(atom) => {
-                    let text_range = range.Clone()?;
-                    if display.hint.is_some() {
-                        // Restrict the input attribute to the real text.
-                        let mut moved = 0i32;
-                        text_range.Collapse(ec, TF_ANCHOR_START)?;
-                        text_range.ShiftEnd(ec, text_len, &mut moved, std::ptr::null())?;
-                    }
                     let mut var = VARIANT::default();
                     (*var.Anonymous.Anonymous).vt = VT_I4;
                     (*var.Anonymous.Anonymous).Anonymous.lVal = atom as i32;
-                    prop.SetValue(ec, &text_range, &var)?;
-                    if let (Some(hint), Some(hatom)) = (display.hint.as_ref(), hint_atom) {
-                        let _ = hint;
-                        let hint_range = range.Clone()?;
-                        let mut moved = 0i32;
-                        hint_range.Collapse(ec, TF_ANCHOR_START)?;
-                        hint_range.ShiftStart(ec, text_len, &mut moved, std::ptr::null())?;
-                        let mut var = VARIANT::default();
-                        (*var.Anonymous.Anonymous).vt = VT_I4;
-                        (*var.Anonymous.Anonymous).Anonymous.lVal = hatom as i32;
-                        prop.SetValue(ec, &hint_range, &var)?;
-                    }
+                    prop.SetValue(ec, &range, &var)?;
                 }
                 None => prop.Clear(ec, &range)?,
             }
-            // Caret stays at the end of the real text (before the preview).
+            // Put the caret at the end of the composition.
             let caret = range.Clone()?;
-            caret.Collapse(ec, TF_ANCHOR_START)?;
-            let mut moved = 0i32;
-            caret.ShiftStart(ec, text_len, &mut moved, std::ptr::null())?;
-            caret.Collapse(ec, TF_ANCHOR_START)?;
+            caret.Collapse(ec, TF_ANCHOR_END)?;
             let sel = TF_SELECTION {
                 range: ManuallyDrop::new(Some(caret)),
                 style: TF_SELECTIONSTYLE {
@@ -646,6 +596,72 @@ impl TextService_Impl {
         }
     }
 
+    /// Shows the floating hints for the current composition: the Chinese
+    /// first candidate above it, the Japanese one (or the kana) below.
+    /// Display only; failures just hide them.
+    fn show_hints(&self, ec: u32, ctx: &ITfContext, comp: &ITfComposition) {
+        let shift = keyconv::modifiers().shift;
+        let hints = self
+            .state
+            .borrow()
+            .engine
+            .as_ref()
+            .map(|e| e.hints(shift))
+            .unwrap_or_default();
+        if hints.is_empty() {
+            self.hide_hints();
+            return;
+        }
+        let rect = unsafe {
+            (|| {
+                let range = comp.GetRange().ok()?;
+                let view = ctx.GetActiveView().ok()?;
+                let mut rc = RECT::default();
+                let mut clipped = BOOL::default();
+                view.GetTextExt(ec, &range, &mut rc, &mut clipped).ok()?;
+                (rc.bottom > rc.top || rc.right > rc.left).then_some(rc)
+            })()
+        }
+        .or_else(crate::candwin::caret_rect);
+        let Some(rect) = rect else {
+            self.hide_hints();
+            return;
+        };
+        let mut st = self.state.borrow_mut();
+        for (text, above) in [(hints.above, true), (hints.below, false)] {
+            let slot = if above {
+                &mut st.hint_above
+            } else {
+                &mut st.hint_below
+            };
+            match text {
+                Some(t) => {
+                    if slot.is_none() {
+                        *slot = HintWindow::new();
+                    }
+                    if let Some(w) = slot.as_ref() {
+                        w.show(&t, rect, above);
+                    }
+                }
+                None => {
+                    if let Some(w) = slot.as_ref() {
+                        w.hide();
+                    }
+                }
+            }
+        }
+    }
+
+    fn hide_hints(&self) {
+        let st = self.state.borrow();
+        for w in [st.hint_above.as_ref(), st.hint_below.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            w.hide();
+        }
+    }
+
     fn hide_candidates(&self) {
         if let Some(w) = self.state.borrow().candidates.as_ref() {
             w.hide();
@@ -722,26 +738,11 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 }
 
 impl ITfCompositionSink_Impl for TextService_Impl {
-    fn OnCompositionTerminated(&self, ec: u32, comp: Ref<ITfComposition>) -> Result<()> {
-        // The application ended the composition (e.g. focus moved). Strip
-        // the parenthetical preview if we still own the engine state, then
-        // drop it. This cookie may already be unusable; failures are ignored.
+    fn OnCompositionTerminated(&self, _ec: u32, _comp: Ref<ITfComposition>) -> Result<()> {
+        // The application ended the composition (e.g. focus moved). Whatever
+        // text is shown stays in the document; drop our state.
         self.hide_candidates();
-        let text = {
-            let st = self.state.borrow();
-            st.engine
-                .as_ref()
-                .filter(|e| e.is_composing())
-                .map(|e| e.finish_text(false))
-        };
-        if let Some(text) = text {
-            if let Ok(comp) = comp.ok() {
-                let _ = (|| unsafe {
-                    let range = comp.GetRange()?;
-                    range.SetText(ec, 0, &wide(&text))
-                })();
-            }
-        }
+        self.hide_hints();
         let mut st = self.state.borrow_mut();
         st.composition = None;
         st.composition_ctx = None;
