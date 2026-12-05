@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
-use sanmi_engine::{Engine, Response, SegmentView};
+use sanmi_engine::{Engine, SegmentView};
 use windows::core::{implement, ComObject, IUnknownImpl, Interface, Ref, Result, BOOL, GUID};
-use windows::Win32::Foundation::{E_INVALIDARG, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, E_UNEXPECTED, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::TextServices::*;
@@ -15,6 +15,7 @@ use windows::Win32::UI::TextServices::*;
 use crate::candwin::CandidateWindow;
 use crate::display_attr::{DisplayAttributeInfo, EnumDisplayAttributeInfo};
 use crate::edit::EditSession;
+use crate::flow::{self, Document, Edit, Style};
 use crate::globals::{wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT};
 use crate::hintwin::HintWindow;
 use crate::langbar::LangBarButton;
@@ -63,28 +64,6 @@ const CONFIG_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 pub struct TextService {
     state: StaCell<State>,
     _dll: DllRef,
-}
-
-/// What an edit session should do with the composition.
-enum Edit {
-    /// Show text being typed (not converted).
-    Update(String),
-    /// Show a conversion: phrases, one focused, and the candidate window.
-    Segments(Vec<SegmentView>),
-    Commit(String),
-    /// Commit the first text, then start a new composition with the second.
-    CommitAndStart(String, String),
-    Cancel,
-    /// End the composition, leaving the current text in the document.
-    Terminate,
-}
-
-/// How composition text is decorated.
-#[derive(Clone, Copy)]
-enum Style {
-    Input,
-    Segment,
-    Committed,
 }
 
 impl TextService {
@@ -227,34 +206,15 @@ impl TextService_Impl {
         let Some(ev) = keyconv::translate(wparam, lparam) else {
             return Ok(false);
         };
-        let response = {
+        let edit = {
             let mut st = self.state.borrow_mut();
             let Some(engine) = st.engine.as_mut() else {
                 return Ok(false);
             };
-            engine.handle_key(&ev)
+            flow::key_edit(engine, &ev, keyconv::modifiers().shift)
         };
-        let edit = match response {
-            Response::NotHandled => return Ok(false),
-            // A conversion/candidate Update keeps its text even if Shift is
-            // held (Shift+Space = previous candidate). Other updates use the
-            // Shift raw-key preview when it is on.
-            Response::Update { display, converted } => {
-                let segments = self
-                    .state
-                    .borrow()
-                    .engine
-                    .as_ref()
-                    .and_then(|e| e.segment_view());
-                match segments {
-                    Some(s) if converted => Edit::Segments(s),
-                    _ if converted => Edit::Update(display),
-                    _ => self.preview_edit(),
-                }
-            }
-            Response::Commit { text } => Edit::Commit(text),
-            Response::CommitAndUpdate { text, display } => Edit::CommitAndStart(text, display),
-            Response::Cancel => Edit::Cancel,
+        let Some(edit) = edit else {
+            return Ok(false);
         };
         self.state
             .borrow_mut()
@@ -324,14 +284,7 @@ impl TextService_Impl {
     /// always shown as its phrases.
     fn preview_edit(&self) -> Edit {
         let st = self.state.borrow();
-        let shift = keyconv::modifiers().shift;
-        match st.engine.as_ref() {
-            Some(e) => match e.segment_view() {
-                Some(s) => Edit::Segments(s),
-                None => Edit::Update(e.preview_text(shift)),
-            },
-            None => Edit::Update(String::new()),
-        }
+        flow::preview_edit(st.engine.as_ref(), keyconv::modifiers().shift)
     }
 
     /// Ends an open composition, leaving the non-preview text in the document.
@@ -403,74 +356,15 @@ impl TextService_Impl {
     }
 
     fn apply_edit_inner(&self, ec: u32, ctx: &ITfContext, edit: Edit) -> Result<()> {
-        if !matches!(edit, Edit::Segments(_)) {
-            self.hide_candidates();
-        }
-        match edit {
-            Edit::Update(text) => {
-                let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, Style::Input)?;
-                self.show_hints(ec, ctx, &comp);
-                Ok(())
-            }
-            Edit::Segments(segments) => {
-                self.hide_hints();
-                let comp = self.ensure_composition(ec, ctx)?;
-                let text: String = segments.iter().map(|s| s.text.as_str()).collect();
-                self.set_composition_text(ec, ctx, &comp, &text, Style::Segment)?;
-                let focused = self.mark_focused(ec, ctx, &comp, &segments)?;
-                self.show_candidates(ec, ctx, focused.as_ref());
-                Ok(())
-            }
-            Edit::Commit(text) => {
-                self.hide_hints();
-                let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
-                self.end_composition(ec, &comp)
-            }
-            Edit::CommitAndStart(text, display) => {
-                let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &text, Style::Committed)?;
-                self.end_composition(ec, &comp)?;
-                let comp = self.ensure_composition(ec, ctx)?;
-                self.set_composition_text(ec, ctx, &comp, &display, Style::Input)?;
-                self.show_hints(ec, ctx, &comp);
-                Ok(())
-            }
-            Edit::Cancel => {
-                self.hide_hints();
-                let Some(comp) = self.state.borrow().composition.clone() else {
-                    return Ok(());
-                };
-                let cleared = (|| unsafe {
-                    let range = comp.GetRange()?;
-                    range.SetText(ec, 0, &[])
-                })();
-                // Always end, even if clearing the range failed.
-                let ended = self.end_composition(ec, &comp);
-                cleared.and(ended)
-            }
-            Edit::Terminate => {
-                self.hide_hints();
-                let Some(comp) = self.state.borrow().composition.clone() else {
-                    return Ok(());
-                };
-                // Shift may be held, in which case the composition is showing
-                // raw letters. Put back the kana (or the selected candidate)
-                // so those letters are not left in the document.
-                let text = self.state.borrow().engine.as_ref().map(|e| e.display());
-                if let Some(text) = text {
-                    let _ = self.set_composition_text(ec, ctx, &comp, &text, Style::Committed);
-                }
-                self.end_composition(ec, &comp)?;
-                if let Some(e) = self.state.borrow_mut().engine.as_mut() {
-                    // What was written above is what the user got: learn it.
-                    e.learn_conversion();
-                    e.reset();
-                }
-                Ok(())
-            }
-        }
+        flow::apply_edit(&mut TsfDocument { svc: self, ec, ctx }, edit)
+    }
+
+    fn current_composition(&self) -> Result<ITfComposition> {
+        self.state
+            .borrow()
+            .composition
+            .clone()
+            .ok_or_else(|| windows::core::Error::from(E_UNEXPECTED))
     }
 
     fn ensure_composition(&self, ec: u32, ctx: &ITfContext) -> Result<ITfComposition> {
@@ -687,6 +581,76 @@ impl TextService_Impl {
         st.composition_ctx = None;
         drop(st);
         unsafe { comp.EndComposition(ec) }
+    }
+}
+
+/// [`flow::Document`] over TSF: the composition of [`State`] in `ctx`,
+/// inside the edit session `ec`.
+struct TsfDocument<'a> {
+    svc: &'a TextService_Impl,
+    ec: u32,
+    ctx: &'a ITfContext,
+}
+
+impl Document for TsfDocument<'_> {
+    type Error = windows::core::Error;
+
+    fn has_composition(&self) -> bool {
+        self.svc.state.borrow().composition.is_some()
+    }
+
+    fn start_composition(&mut self) -> Result<()> {
+        self.svc.ensure_composition(self.ec, self.ctx).map(|_| ())
+    }
+
+    fn set_composition_text(&mut self, text: &str, style: Style) -> Result<()> {
+        let comp = self.svc.current_composition()?;
+        self.svc
+            .set_composition_text(self.ec, self.ctx, &comp, text, style)
+    }
+
+    fn mark_segments(&mut self, segments: &[SegmentView]) -> Result<()> {
+        let comp = self.svc.current_composition()?;
+        let focused = self.svc.mark_focused(self.ec, self.ctx, &comp, segments)?;
+        self.svc
+            .show_candidates(self.ec, self.ctx, focused.as_ref());
+        Ok(())
+    }
+
+    fn clear_composition(&mut self) -> Result<()> {
+        let comp = self.svc.current_composition()?;
+        unsafe { comp.GetRange()?.SetText(self.ec, 0, &[]) }
+    }
+
+    fn end_composition(&mut self) -> Result<()> {
+        let comp = self.svc.current_composition()?;
+        self.svc.end_composition(self.ec, &comp)
+    }
+
+    fn final_text(&self) -> Option<String> {
+        self.svc.state.borrow().engine.as_ref().map(|e| e.display())
+    }
+
+    fn learn_and_reset_engine(&mut self) {
+        if let Some(e) = self.svc.state.borrow_mut().engine.as_mut() {
+            // What was written is what the user got: learn it.
+            e.learn_conversion();
+            e.reset();
+        }
+    }
+
+    fn show_hints(&mut self) {
+        if let Ok(comp) = self.svc.current_composition() {
+            self.svc.show_hints(self.ec, self.ctx, &comp);
+        }
+    }
+
+    fn hide_hints(&mut self) {
+        self.svc.hide_hints();
+    }
+
+    fn hide_candidates(&mut self) {
+        self.svc.hide_candidates();
     }
 }
 

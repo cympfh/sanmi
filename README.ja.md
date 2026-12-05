@@ -64,13 +64,15 @@ IME がないときと同じように打てて、変換は明示的にします�
 ## ビルド
 
 ```sh
-cargo test --workspace                       # エンジンのテスト（OS を問わない）
+cargo test --workspace                       # エンジンのテストと、TSF の層のキー操作のテスト（モックの文書。OS を問わない）
 cargo build -p sanmi-tsf --release           # Windows (MSVC) で target/release/sanmi.dll を作る
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # Linux から mingw-w64 でクロスビルドする
 cargo build -p sanmi-settings --release      # Windows で設定画面 target/release/sanmi-settings.exe を作る
 ```
 
 CI は `windows-latest` で DLL と設定画面 `sanmi-settings.exe` をビルドし、それらとスクリプト・初期設定をまとめて `sanmi-windows-x64` という成果物 (artifact) にします。
+
+テストは [docs/testing.md](docs/testing.md) に書いてあります。プルリクエストごとに、`crates/sanmi-tsf/src/flow_tests.rs` がキー操作を TSF の層のロジックに流し、モックの文書で結果を確かめます。インストールの直後には、`tools/smoke/smoke.ps1` が実機の新しいウィンドウに打ち込んで確かめます。
 
 ## インストール (Windows, x64)
 
@@ -87,6 +89,8 @@ TSF のテキストサービスの登録には、最初の一回だけ管理者�
 3. Win+Space で sanmi（日本語の下にあります）を選びます。すでに開いていたアプリは再起動してください。
 
 アンインストールは `.\uninstall.ps1` です。`-Purge`（`-p`）を付けると `%APPDATA%\sanmi` も消します。
+
+テスト用の PC では、成果物の `launch-install.cmd` を使うと、インストールのあとにスモークテストを走らせます（数秒、テスト用のウィンドウに打ち込みます）。失敗したら、前のビルドを入れ直します。スモークテストを飛ばすには `launch-install.cmd -NoSmoke` とします。詳しくは [docs/testing.md](docs/testing.md) を読んでください。
 
 ## 設定
 

@@ -31,7 +31,7 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy -p sanmi-tsf -p sanmi-settings --release -- -D warnings
-      - run: cargo test -p sanmi-engine
+      - run: cargo test -p sanmi-engine -p sanmi-tsf
       - run: cargo build -p sanmi-tsf -p sanmi-settings --release
       - name: Build dictionary (Mozc OSS)
         shell: bash
@@ -46,7 +46,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          foreach ($f in Get-ChildItem scripts -Filter *.ps1) {
+          foreach ($f in @(Get-ChildItem scripts -Filter *.ps1) + @(Get-ChildItem tools/smoke -Filter *.ps1)) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
             if ($errors) { $failed = $true; $errors | ForEach-Object { Write-Host "$($f.Name): $_" } }
@@ -60,7 +60,8 @@ jobs:
           Copy-Item target/release/sanmi.dll $out
           Copy-Item target/release/sanmi-settings.exe $out
           Copy-Item assets/icon/sanmi.ico $out
-          Copy-Item scripts/*.ps1 $out
+          Copy-Item scripts/*.ps1, scripts/launch-install.cmd $out
+          Copy-Item tools/smoke/smoke.ps1 $out
           Copy-Item config/default.toml $out
           Copy-Item crates/sanmi-engine/data/gogyo.txt, crates/sanmi-engine/data/romaji.txt $out
           Copy-Item target/dict/* $out
