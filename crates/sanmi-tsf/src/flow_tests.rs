@@ -18,8 +18,8 @@ use std::sync::Arc;
 use sanmi_engine::dict::{Builder, FLAG_ATTACH};
 use sanmi_engine::zh::ZhBuilder;
 use sanmi_engine::{
-    Config, Dictionary, Engine, Key, KeyEvent, Learner, Modifiers, Response, SegmentView,
-    ZhDictionary,
+    Config, Dictionary, EnDictionary, Engine, Key, KeyEvent, Learner, Modifiers, Response,
+    SegmentView, ZhDictionary,
 };
 
 use crate::flow::{self, Document, Style};
@@ -417,10 +417,22 @@ fn zh_dict() -> Arc<ZhDictionary> {
 
 /// Settings from `toml` over the defaults (`raw` display, `ja+zh` hints,
 /// gogyo), with both dictionaries.
+fn en_dict() -> Arc<EnDictionary> {
+    let words: [(&str, u64); 5] = [
+        ("the", 23_000_000),
+        ("receive", 88_000),
+        ("hello", 33_000),
+        ("world", 800_000),
+        ("don't", 300_000),
+    ];
+    Arc::new(EnDictionary::from_entries(words.iter().map(|(w, c)| (w.to_string(), *c))).unwrap())
+}
+
 fn ime_with(toml: &str) -> Ime {
     let mut e = Engine::new(Config::from_toml_str(toml, Path::new(".")).unwrap());
     e.set_dictionary(Some(ja_dict()));
     e.set_chinese_dictionary(Some(zh_dict()));
+    e.set_english_dictionary(Some(en_dict()));
     Ime::new(e)
 }
 
@@ -553,6 +565,65 @@ fn ctrl_e_goes_back_to_the_keys() {
     i.assert_doc("", Some(KONNICHIWA));
     i.key(Key::Enter);
     i.assert_doc(KONNICHIWA, None);
+}
+
+/// Spelling correction is only ever a candidate: typing and Enter keep the
+/// typed spelling, Ctrl+E shows it first, and only a further Ctrl+E selects
+/// the correction.
+#[test]
+fn ctrl_e_offers_corrections_raw_first() {
+    let mut i = ime();
+    i.typ("teh");
+    i.assert_doc("", Some("teh"));
+    i.ctrl('e');
+    i.assert_doc("", Some("teh"));
+    assert!(i.app.candidates_shown);
+    i.key(Key::Enter);
+    i.assert_doc("teh", None);
+    assert!(i.app.shortcuts.is_empty(), "{:?}", i.app.shortcuts);
+
+    // Ctrl+E again moves to the correction; Enter commits it.
+    let mut i = ime();
+    i.typ("teh").ctrl('e').ctrl('e');
+    i.assert_doc("", Some("the"));
+    i.key(Key::Enter);
+    i.assert_doc("the", None);
+
+    // Capitalization is kept.
+    let mut i = ime();
+    i.typ("Teh").ctrl('e').ctrl('e');
+    i.assert_doc("", Some("The"));
+    i.key(Key::Enter);
+    i.assert_doc("The", None);
+    let mut i = ime();
+    i.typ("RECIEVE").ctrl('e').ctrl('e');
+    i.assert_doc("", Some("RECEIVE"));
+}
+
+#[test]
+fn english_correction_only_covers_the_last_word_and_does_not_commit() {
+    let mut i = ime();
+    i.typ("hello")
+        .key(Key::Space)
+        .typ("wrold")
+        .ctrl('e')
+        .ctrl('e');
+    i.assert_doc("hello ", Some("world"));
+    // Typing on commits the selected word, like any conversion.
+    i.typ("x");
+    i.assert_doc("hello world", Some("x"));
+}
+
+#[test]
+fn known_english_words_are_left_alone() {
+    let mut i = ime();
+    i.typ("hello").ctrl('e').ctrl('e');
+    i.assert_doc("", Some("hello"));
+    i.key(Key::Enter);
+    i.assert_doc("hello", None);
+    let mut i = ime();
+    i.typ("dont").ctrl('e').ctrl('e');
+    i.assert_doc("", Some("don't"));
 }
 
 #[test]

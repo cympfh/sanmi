@@ -347,6 +347,8 @@ $cases = @(
     @{ name = 'half-width katakana (chord eaten)'; steps = @("text:$jaWord", 'key:hkata', 'key:commit'); expect = '^' + $hk + '$' },
     @{ name = 'katakana, then English back to keys'; steps = @("text:$jaWord", 'key:kata', "check:^$fk$", 'key:en', 'key:commit');
        expect = '^' + [regex]::Escape($jaWord) + '$' },
+    @{ name = 'English: the typed spelling is the default'; steps = @('text:teh', 'key:en', 'key:commit'); expect = '^teh$' },
+    @{ name = 'English: the correction is a candidate'; steps = @('text:teh', 'key:en', 'key:en', 'key:commit'); expect = '^the$' },
     @{ name = 'Shift+Enter commits the keys'; steps = @('text:nihao', 'key:raw'); expect = '^nihao$' },
     @{ name = 'Backspace and cancel'; steps = @('text:abcd', 'key:bs', 'key:bs', 'text:x', 'key:commit', 'vk:Enter', 'text:zzz', 'key:cancel', 'text:ok', 'key:commit');
        expect = '^abx$'; extra = '^ok$' }

@@ -59,6 +59,7 @@ PR #13 の動き（ヒントを合成の文字列に書き込む）を `flow.rs`
 | 中国語 | `nihao` Ctrl+K Enter | 漢字二文字 |
 | 半角カタカナ | `hgnlsksma` Ctrl+O Enter | `ｺﾝﾆﾁﾜ` |
 | カタカナから英語 | `hgnlsksma` Ctrl+I Ctrl+E Enter | 打ちかけで `コンニチワ`、確定は `hgnlsksma` |
+| 英語のつづり補正 | `teh` Ctrl+E Enter、`teh` Ctrl+E Ctrl+E Enter | `teh`（打った綴りが既定）と `the`（2回目の Ctrl+E で補正候補） |
 | Shift+Enter | `nihao` Shift+Enter | `nihao` |
 | Backspace と Esc | `abcd` BS BS `x` Enter、`zzz` Esc `ok` Enter | `abx` と `ok` |
 
