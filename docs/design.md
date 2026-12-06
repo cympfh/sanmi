@@ -165,6 +165,8 @@ Mozc の OSS 辞書には、ここ数年の言葉や作品名が少ない。そ�
 
 浮き候補（`hintwin.rs`）と候補の小窓（`candwin.rs`）は、合成の画面上の位置を `ITfContextView::GetTextExt` で聞いて、その近くに出す。メモ帳や Chromium は、文字を置いた同じ編集セッションの中でも答えてくれる。Firefox は文字を置いたあとでレイアウトを計算するので、そのセッションの中では `TS_E_NOLAYOUT`（Windows のバージョンによっては `E_FAIL`）を返す（Firefox の `TSFTextStore::GetTextExt`）。以前の sanmi はここで諦めて、システムキャレットを探した。Firefox はシステムキャレットを作らないので、位置が決まらず、窓を隠していた。
 
+実機でも確かめた（`MOZ_LOG=IMEHandler:4,sync` で Firefox 161 のログを取った）。キーを一つ打つたびに、`GetTextExt() returned TS_E_NOLAYOUT` が返り、そのすぐあとに Firefox が `OnLayoutChange` を TSF に送る。送ったあとの `GetTextExt` は成功する。つまり、通知を待って聞き直せば位置は取れる。
+
 Microsoft IME は、Firefox がこの答えを返さないように Firefox 側で作り込んである（`MaybeHackNoErrorLayoutBugs`）。ほかの IME は、位置が取れなければ `ITfTextLayoutSink` でアプリのレイアウト通知を待ち、通知が来たらもう一度聞く。Firefox は `TS_E_NOLAYOUT` を一度返すと、あとで必ずこの通知を送る。sanmi は次のようにした。
 
 - 合成を始めたとき、その文脈に `ITfTextLayoutSink` をつなぐ（`watch_layout`）。合成が終わるとき、フォーカスが外れたとき、アプリが合成を終わらせたときに外す（`forget_layout`）。
