@@ -6,6 +6,16 @@
 
 ## [未リリース]
 
+## [0.3.1] - 2026-12-06
+
+### 変更
+
+- Ctrl+U を「かなの読みとしてすぐ確定」から、Ctrl+I / Ctrl+O と同じ「ひらがなに変換（確定はしない）」に変えた。割り当て名は `convert_hiragana`。古い `commit_hiragana` も読める。
+
+### 修正
+
+- 0.3.0 の Ctrl+U は、ひらがなにしたあとすぐ確定していた。変換したあとに Enter で確定し、ほかの変換キーも使えるようにした。変換中も合成全体のかな読みになる（Ctrl+I が注目している文節だけを変えるのとは、そこだけ違う）。
+
 ## [0.3.0] - 2026-12-06
 
 ### 追加
@@ -54,7 +64,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.3.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/cympfh/sanmi/releases/tag/v0.3.1
 [0.3.0]: https://github.com/cympfh/sanmi/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cympfh/sanmi/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cympfh/sanmi/releases/tag/v0.1.0

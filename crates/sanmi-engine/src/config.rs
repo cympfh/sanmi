@@ -294,13 +294,18 @@ pub struct KeysSection {
     pub register: Vec<String>,
     #[serde(default = "d_convert_halfwidth_katakana")]
     pub convert_halfwidth_katakana: Vec<String>,
-    /// Commit the Japanese kana reading immediately (Ctrl+U).
-    #[serde(default = "d_commit_hiragana")]
-    pub commit_hiragana: Vec<String>,
+    /// Convert the whole composition to the Japanese kana reading (Ctrl+U).
+    /// Does not commit.
+    #[serde(default = "d_convert_hiragana")]
+    pub convert_hiragana: Vec<String>,
     /// Old name of `convert_katakana` (still accepted; used when
     /// `convert_katakana` is not set).
     #[serde(default)]
     pub commit_katakana: Option<Vec<String>>,
+    /// Old name of `convert_hiragana` (still accepted; used when
+    /// `convert_hiragana` is not set).
+    #[serde(default)]
+    pub commit_hiragana: Option<Vec<String>>,
 }
 
 fn v(s: &[&str]) -> Vec<String> {
@@ -363,7 +368,7 @@ fn d_convert_katakana() -> Vec<String> {
 fn d_convert_halfwidth_katakana() -> Vec<String> {
     v(&["Ctrl+O"])
 }
-fn d_commit_hiragana() -> Vec<String> {
+fn d_convert_hiragana() -> Vec<String> {
     v(&["Ctrl+U"])
 }
 
@@ -403,7 +408,7 @@ impl KeysSection {
         "convert_english",
         "convert_katakana",
         "convert_halfwidth_katakana",
-        "commit_hiragana",
+        "convert_hiragana",
         "commit",
         "commit_english",
         "backspace",
@@ -428,7 +433,7 @@ impl KeysSection {
             "convert_english" => &self.convert_english,
             "convert_katakana" => &self.convert_katakana,
             "convert_halfwidth_katakana" => &self.convert_halfwidth_katakana,
-            "commit_hiragana" => &self.commit_hiragana,
+            "convert_hiragana" => &self.convert_hiragana,
             "commit" => &self.commit,
             "commit_english" => &self.commit_english,
             "backspace" => &self.backspace,
@@ -476,6 +481,11 @@ impl KeysSection {
                 k.convert_katakana = old.clone();
             }
         }
+        if let Some(old) = &self.commit_hiragana {
+            if k.convert_hiragana == d.convert_hiragana {
+                k.convert_hiragana = old.clone();
+            }
+        }
         k
     }
 }
@@ -503,8 +513,9 @@ impl Default for KeysSection {
             convert_katakana: d_convert_katakana(),
             register: d_register(),
             convert_halfwidth_katakana: d_convert_halfwidth_katakana(),
-            commit_hiragana: d_commit_hiragana(),
+            convert_hiragana: d_convert_hiragana(),
             commit_katakana: None,
+            commit_hiragana: None,
         }
     }
 }
@@ -550,10 +561,9 @@ pub enum Action {
     ConvertKatakana,
     /// Like [`Action::ConvertKatakana`], half-width.
     ConvertHalfwidthKatakana,
-    /// Commit the Japanese kana reading of the whole composition
-    /// immediately (pending `n` becomes `ん`). Does not learn a kanji
-    /// candidate.
-    CommitHiragana,
+    /// Convert the whole composition to the Japanese kana reading
+    /// (pending `n` becomes `ん`). Does not commit.
+    ConvertHiragana,
     /// Register the composition's reading in the user dictionary: the
     /// word is typed next (SKK style) and Enter registers and commits it.
     Register,
@@ -611,7 +621,7 @@ impl Bindings {
                 &keys.convert_halfwidth_katakana,
                 Action::ConvertHalfwidthKatakana,
             ),
-            (&keys.commit_hiragana, Action::CommitHiragana),
+            (&keys.convert_hiragana, Action::ConvertHiragana),
         ];
         let parse = |s: &String| -> Result<KeySpec, ConfigError> {
             s.parse().map_err(|e| ConfigError::Key(format!("{e}")))

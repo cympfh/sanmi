@@ -27,7 +27,7 @@ sanmi is **x64 (64-bit) only**.
 | Ctrl+E | convert the word as English: back to the raw letters, undoing a conversion. Again: spelling corrections (the raw spelling stays first). Enter commits |
 | Ctrl+I | convert to full-width katakana (while converting: the focused phrase only) |
 | Ctrl+O | convert to half-width katakana (likewise) |
-| Ctrl+U | commit the Japanese kana reading immediately (the whole composition, also after a conversion). Does not learn a kanji candidate |
+| Ctrl+U | convert to hiragana (the whole composition, also after a conversion). Enter commits |
 | Space | type a space (whatever is shown stays as is) |
 | Enter | commit what is shown |
 | Shift+Enter | commit the raw keys (Ctrl+E, then Enter) |
