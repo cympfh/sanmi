@@ -35,3 +35,15 @@ mod service;
 mod settings;
 #[cfg(windows)]
 mod sta;
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn version_includes_commit_metadata() {
+        let v = env!("SANMI_VERSION");
+        assert!(
+            v.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+")),
+            "SANMI_VERSION should be <cargo>+<commit>, got {v}"
+        );
+    }
+}

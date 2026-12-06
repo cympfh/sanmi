@@ -28,7 +28,7 @@ function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan;
 function Write-Ok([string]$msg)   { Write-Host "    $msg" -ForegroundColor Green; Write-SanmiLog "    $msg" }
 function Write-Note([string]$msg) { Write-Host "    $msg" -ForegroundColor Yellow; Write-SanmiLog "    $msg" }
 
-# FileVersion from the DLL's VERSIONINFO (same number as Cargo.toml).
+# FileVersion from the DLL's VERSIONINFO (Cargo version plus the git commit, e.g. 0.1.0+3c9a2ca).
 function Get-SanmiVersion([string]$DllPath) {
     if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath)) { return 'unknown' }
     try {

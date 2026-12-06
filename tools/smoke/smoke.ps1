@@ -264,6 +264,7 @@ Add-Type -TypeDefinition $native
 $started = Get-Date
 $report = [ordered]@{
     result   = 'ERROR'
+    version  = 'unknown'
     target   = $null
     started  = $started.ToString('yyyy-MM-ddTHH:mm:ssK')
     dll      = $null
@@ -428,7 +429,14 @@ try {
     $installed = Join-Path $env:ProgramFiles 'sanmi\sanmi.dll'
     if (-not (Test-Path -LiteralPath $installed)) { throw "sanmi is not installed ($installed)" }
     $di = Get-Item -LiteralPath $installed
-    $report.dll = [ordered]@{ path = $installed; size = $di.Length; modified = $di.LastWriteTime.ToString('yyyy-MM-ddTHH:mm:ssK') }
+    $ver = $null
+    try {
+        $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($installed).FileVersion
+        if ($ver) { $ver = $ver.Trim() }
+    } catch {}
+    if (-not $ver -or $ver -match '^0(\.0)+$') { $ver = 'unknown' }
+    $report.version = $ver
+    $report.dll = [ordered]@{ path = $installed; version = $ver; size = $di.Length; modified = $di.LastWriteTime.ToString('yyyy-MM-ddTHH:mm:ssK') }
 
     $target = $Target
     if ($target -eq 'auto') {

@@ -15,7 +15,7 @@ use sanmi_settings::{
 const WARN: Color32 = Color32::from_rgb(170, 30, 20);
 const OK: Color32 = Color32::from_rgb(20, 110, 40);
 const ACCENT: Color32 = Color32::from_rgb(0, 95, 135);
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("SANMI_VERSION");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {

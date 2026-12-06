@@ -160,7 +160,7 @@ fn popup_menu(pt: POINT) -> Option<u32> {
             let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(w.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let ver = wide_z(&format!("sanmi {}", env!("CARGO_PKG_VERSION")));
+        let ver = wide_z(&format!("sanmi {}", env!("SANMI_VERSION")));
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(ver.as_ptr()));
         // TrackPopupMenu needs a window of this thread.
         let class = wide_z("STATIC");
