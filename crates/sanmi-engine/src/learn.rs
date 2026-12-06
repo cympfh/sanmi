@@ -507,6 +507,12 @@ impl FileLock {
                     }
                     std::thread::sleep(Duration::from_millis(15));
                 }
+                // Windows: creating a lock file that another holder is just
+                // deleting fails with ACCESS_DENIED (delete pending).
+                // Retry those like a held lock.
+                Err(e) if is_transient_io(&e) && start.elapsed() <= LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 Err(_) => return None,
             }
         }
