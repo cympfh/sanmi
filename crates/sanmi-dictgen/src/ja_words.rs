@@ -1,34 +1,29 @@
 //! Builds `sanmi-dict.dict`: the user's own word list (the `sanmi-dict`
-//! repository, `words.tsv`), for words that the Mozc dictionary and
-//! `sanmi-ja-extra.dict` mostly lack.
+//! repository, `words.tsv`).
 //!
 //! Input: a TSV file, or a directory of `*.tsv` files, with
-//! `reading TAB word [TAB note]` per line (`#` starts a comment line; the
-//! reading is hiragana). The Mozc `dictionary_oss` directory gives the POS
-//! ids and the id count of `sanmi.dict`. The file uses the same layout as
-//! `sanmi-ja-extra.dict` (`SANMIJEX`), with a flat cost: at run time the
-//! engine ranks these words below every other candidate of the reading.
-//!
-//! Entries may overlap with the Mozc dictionary or `sanmi-ja-extra.dict`;
-//! the engine drops a word another dictionary already has for the reading.
+//! `reading TAB word [TAB cost [TAB note]]` per line (`#` starts a comment
+//! line; the reading is hiragana). The cost is an integer in the scale of
+//! the main dictionary (smaller is preferred); without one the word costs
+//! [`DEFAULT_COST`]. `--main sanmi.dict` gives the POS id count and the
+//! POS id of a common noun, which every word gets. The file uses the same
+//! layout as `sanmi-ja-extra.dict` (`SANMIJEX`); the engine merges its
+//! words with the other dictionaries by cost.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sanmi_engine::jaextra::{ExtraBuilder, Meta};
 
-/// Revision of the build rules (bump when the cost or POS choice changes).
+/// Revision of the build rules (bump when the POS choice or the default
+/// cost changes).
 pub const RULES_REV: u32 = 1;
 
-/// Flat cost of every entry. The engine ranks the words below the other
-/// candidates of the reading anyway (`convert::WORDS_MARGIN`); this only
-/// orders them among themselves and against unknown nodes.
-const COST: i16 = 9_000;
+/// Cost of a word whose line has none.
+pub const DEFAULT_COST: i16 = 5_000;
 
-/// The POS of every word: a common noun.
-const POS: &str = "名詞,一般,*,*,*,*,*";
-
-pub type Entries = BTreeMap<(String, String), String>;
+/// (reading, word) -> cost.
+pub type Entries = BTreeMap<(String, String), i16>;
 
 fn is_hiragana(c: char) -> bool {
     ('\u{3041}'..='\u{3096}').contains(&c) || c == 'ー'
@@ -47,7 +42,7 @@ fn tsv_files(input: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     Ok(v)
 }
 
-/// Parses the files into (reading, word) -> note.
+/// Parses the files. A repeated (reading, word) keeps its first line.
 pub fn parse(input: &Path) -> Result<Entries, Box<dyn std::error::Error>> {
     let mut out = Entries::new();
     for path in tsv_files(input)? {
@@ -61,7 +56,14 @@ pub fn parse(input: &Path) -> Result<Entries, Box<dyn std::error::Error>> {
             let mut cols = line.split('\t');
             let reading = cols.next().unwrap_or("");
             let word = cols.next().ok_or_else(|| at("needs reading TAB word"))?;
-            let note = cols.next().unwrap_or("");
+            let cost = match cols.next().map(str::trim) {
+                None | Some("") => DEFAULT_COST,
+                Some(c) => c
+                    .parse::<i16>()
+                    .ok()
+                    .filter(|c| *c >= 0)
+                    .ok_or_else(|| at("the cost must be an integer from 0 to 32767"))?,
+            };
             if reading.is_empty() || !reading.chars().all(is_hiragana) {
                 return Err(at("the reading must be hiragana").into());
             }
@@ -69,54 +71,22 @@ pub fn parse(input: &Path) -> Result<Entries, Box<dyn std::error::Error>> {
                 return Err(at("the word is empty or has spaces around it").into());
             }
             out.entry((reading.to_string(), word.to_string()))
-                .or_insert_with(|| note.to_string());
+                .or_insert(cost);
         }
     }
     Ok(out)
 }
 
-/// POS id of the nouns and the id count, from the Mozc sources.
-fn mozc_ids(mozc: &Path) -> Result<(usize, u16), Box<dyn std::error::Error>> {
-    use std::io::BufRead;
-    let f = std::io::BufReader::new(std::fs::File::open(
-        mozc.join("connection_single_column.txt"),
-    )?);
-    let ids: usize = f
-        .lines()
-        .next()
-        .ok_or("empty connection file")??
-        .trim()
-        .parse()?;
-    for line in std::fs::read_to_string(mozc.join("id.def"))?.lines() {
-        if let Some((id, pos)) = line.split_once(' ') {
-            if pos == POS {
-                return Ok((ids, id.parse()?));
-            }
-        }
-    }
-    Err(format!("Mozc id.def has no {POS}").into())
-}
-
 pub fn run(
     input: &Path,
-    mozc: &Path,
-    main: Option<&Path>,
+    main: &Path,
     output: &Path,
     extra_meta: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let entries = parse(input)?;
-    let (ids, lid) = mozc_ids(mozc)?;
-    if let Some(p) = main {
-        let d = sanmi_engine::Dictionary::open(p)?;
-        if d.ids() != ids {
-            return Err(format!(
-                "{} has {} POS ids, the Mozc sources {ids}",
-                p.display(),
-                d.ids()
-            )
-            .into());
-        }
-    }
+    let d = sanmi_engine::Dictionary::open(main)?;
+    // `unknown_id` is the first common-noun POS id of the main dictionary.
+    let (ids, lid) = (d.ids(), d.unknown_id());
     let mut meta = Meta::new();
     meta.set("source", "sanmi-dict");
     for (k, v) in extra_meta {
@@ -126,8 +96,8 @@ pub fn run(
     meta.set("entries", &entries.len().to_string());
     meta.set("license", "CC0-1.0 (cympfh/sanmi-dict)");
     let mut b = ExtraBuilder::new(ids, meta);
-    for (reading, word) in entries.keys() {
-        b.add(reading, lid, lid, COST, word);
+    for ((reading, word), cost) in &entries {
+        b.add(reading, lid, lid, *cost, word);
     }
     let bytes = b.build()?;
     std::fs::write(output, &bytes)?;
@@ -153,17 +123,17 @@ mod tests {
     }
 
     #[test]
-    fn parses_comments_notes_and_duplicates() {
+    fn parses_comments_costs_notes_and_duplicates() {
         let p = write(
             "ok",
-            "# comment\n\nどっかー\tDocker\tコンテナ\nどっかー\tDocker\nらすと\tRust\n",
+            "# comment\n\nどっかー\tDocker\t3000\tコンテナ\nどっかー\tDocker\t9\nらすと\tRust\nふぉー\tFoo\t\tメモ\n",
         );
         let e = parse(&p).unwrap();
-        assert_eq!(e.len(), 2);
-        assert_eq!(
-            e[&("どっかー".to_string(), "Docker".to_string())],
-            "コンテナ"
-        );
+        assert_eq!(e.len(), 3);
+        let k = |r: &str, w: &str| (r.to_string(), w.to_string());
+        assert_eq!(e[&k("どっかー", "Docker")], 3000);
+        assert_eq!(e[&k("らすと", "Rust")], DEFAULT_COST);
+        assert_eq!(e[&k("ふぉー", "Foo")], DEFAULT_COST);
     }
 
     #[test]
@@ -171,5 +141,7 @@ mod tests {
         assert!(parse(&write("kata", "ドッカー\tDocker\n")).is_err());
         assert!(parse(&write("one", "どっかー\n")).is_err());
         assert!(parse(&write("sp", "どっかー\t Docker\n")).is_err());
+        assert!(parse(&write("cost", "どっかー\tDocker\tabc\n")).is_err());
+        assert!(parse(&write("neg", "どっかー\tDocker\t-1\n")).is_err());
     }
 }

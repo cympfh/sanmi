@@ -69,7 +69,7 @@ Register a word on the spot, SKK style: type its reading, press Ctrl+R, type the
 
 ### sanmi-dict (your own word list)
 
-[`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict) (CC0) is a hand-written list of your own words, mostly ones that Mozc and SudachiDict lack. 「辞書を更新」 in the settings screen also downloads its latest release (`sanmi-dict.dict`) into `%APPDATA%\sanmi`, and `[dict] sanmi_dict` in `config.toml` (the checkbox 「sanmi-dict を使う」) turns it on or off (default on). Its words rank below every other candidate of the same reading, so they never displace a common word; your user dictionary (Ctrl+R) still comes first.
+[`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict) (CC0) is a hand-written word list of your own. Each word carries its own cost, so it is merged with the other dictionaries by score. 「辞書を更新」 in the settings screen also downloads its latest release (`sanmi-dict.dict`) into `%APPDATA%\sanmi`, and `[dict] sanmi_dict` in `config.toml` (the checkbox 「sanmi-dict を使う」) turns it on or off (default on). Your user dictionary (Ctrl+R) still comes first.
 
 ## Planned
 

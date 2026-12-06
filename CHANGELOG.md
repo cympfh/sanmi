@@ -8,7 +8,7 @@
 
 ### 追加
 
-- 自分用の単語表 [`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)（`sanmi-dict.dict`）を使えるようにした。Mozc にも追加辞書（SudachiDict）にもない語を集めたもので、設定画面の「辞書を更新」が追加辞書のあとに最新のリリースもダウンロードして `%APPDATA%\sanmi` に置く。この辞書の語は、同じ読みのほかの候補（Mozc、追加辞書）よりかならず後ろに出る。ユーザー辞書と学習した語は今までどおり先頭。使うかどうかは `[dict] sanmi_dict`（初期値 true）と設定画面の「sanmi-dict を使う」で決める。環境変数 `SANMI_DICT=none` でも使わなくなる。
+- 自分用の単語表 [`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)（`sanmi-dict.dict`）を使えるようにした。設定画面の「辞書を更新」が追加辞書のあとに最新のリリースもダウンロードして `%APPDATA%\sanmi` に置く。語ごとにコストを持ち、主辞書や追加辞書の語とコストで混ざる。ユーザー辞書と学習した語は今までどおり先頭。使うかどうかは `[dict] sanmi_dict`（初期値 true）と設定画面の「sanmi-dict を使う」で決める。環境変数 `SANMI_DICT=none` でも使わなくなる。
 - `sanmi-dictgen --ja-words`（`words.tsv` から `sanmi-dict.dict` を作る）。
 
 ## [0.3.1] - 2026-12-06
