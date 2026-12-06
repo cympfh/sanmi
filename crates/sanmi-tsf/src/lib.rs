@@ -27,6 +27,7 @@ mod hintwin;
 mod keyconv;
 #[cfg(windows)]
 mod langbar;
+pub mod mode;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]

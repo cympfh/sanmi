@@ -38,6 +38,8 @@ function Uninstall-Machine {
     foreach ($k in @("HKLM:\SOFTWARE\Classes\CLSID\$SanmiClsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$SanmiClsid")) {
         if (Test-Path $k) { Remove-Item -Recurse -Force $k }
     }
+    # The mode icon remembers the last conversion language here.
+    Remove-Item -Path 'HKCU:\Software\sanmi' -Recurse -Force -ErrorAction SilentlyContinue
     # Close the settings screen so its exe can be deleted.
     Get-Process -Name 'sanmi-settings' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } |

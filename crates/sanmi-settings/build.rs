@@ -15,6 +15,7 @@ fn main() {
     let ico = ico.canonicalize().expect("assets/icon/sanmi.ico");
     win32_versioninfo::compile(&win32_versioninfo::VersionResource {
         icon: &ico,
+        extra_icons: &[],
         original_filename: "sanmi-settings.exe",
         file_description: "sanmi settings",
         file_type: 1,

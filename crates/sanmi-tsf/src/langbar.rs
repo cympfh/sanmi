@@ -1,25 +1,43 @@
-//! The sanmi icon in the taskbar (the Windows 8+ input mode indicator).
+//! The mode icon of the taskbar indicator (the Windows 8+ input indicator).
 //!
-//! Windows shows the first language bar item whose GUID is
-//! `GUID_LBI_INPUTMODE`. Right clicking it calls `OnClick(TF_LBI_CLK_RIGHT)`
-//! (`InitMenu` is not used there), so the menu is shown here with
-//! `TrackPopupMenu`. Its commands only start other programs: the settings
-//! screen (`sanmi-settings.exe` next to the DLL) or Notepad on the settings
-//! file. No window of ours runs inside the app.
+//! The indicator in the system tray has two icons by design: the IME's
+//! branding icon (the profile icon registered with the text service: the
+//! sanmi mark) and, on its left, the *mode icon*, which the IME supplies
+//! through the language bar item whose GUID is `GUID_LBI_INPUTMODE`
+//! (Microsoft's IME requirements; only the first such item is shown). Both
+//! used to be the sanmi mark, which looked like a duplicated icon. The mode
+//! icon now shows the language of the last conversion (あ / 中 / A, see
+//! [`crate::mode`]).
+//!
+//! A click opens the settings. Right clicking calls
+//! `OnClick(TF_LBI_CLK_RIGHT)` (`InitMenu` is not used there), so the menu
+//! is shown here with `TrackPopupMenu`. Its commands only start other
+//! programs: the settings screen (`sanmi-settings.exe` next to the DLL) or
+//! Notepad on the settings file. No window of ours runs inside the app.
+//!
+//! With `[taskbar] mode_indicator = false` the mode icon stays the sanmi mark.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
 
-use windows::core::{implement, Interface, Ref, Result, BOOL, BSTR, GUID, HRESULT, PCWSTR};
+use windows::core::{
+    implement, ComObject, Interface, Ref, Result, BOOL, BSTR, GUID, HRESULT, PCWSTR,
+};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::System::Registry::{
+    RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::globals::{module, module_path, wide_z, CLSID_SANMI, IDI_SANMI, SERVICE_NAME};
+use crate::mode::Mode;
 use crate::settings;
 use crate::sta::StaCell;
 
@@ -35,15 +53,125 @@ const SETTINGS_TITLE: &str = "sanmi 設定";
 #[implement(ITfLangBarItemButton, ITfLangBarItem, ITfSource)]
 pub struct LangBarButton {
     sink: StaCell<Option<ITfLangBarItemSink>>,
+    /// Show the conversion language (`[taskbar] mode_indicator`).
+    follow_mode: StaCell<bool>,
+    /// The mode icon this button last told the shell about (`None`: the
+    /// plain sanmi mark).
+    shown: StaCell<Option<Mode>>,
 }
 
 impl LangBarButton {
-    pub fn create() -> ITfLangBarItemButton {
-        LangBarButton {
+    pub fn create(follow_mode: bool) -> ComObject<LangBarButton> {
+        let button = LangBarButton {
             sink: StaCell::new(None),
-        }
-        .into()
+            follow_mode: StaCell::new(follow_mode),
+            shown: StaCell::new(None),
+        };
+        *button.shown.borrow_mut() = button.current();
+        ComObject::new(button)
     }
+
+    /// Follows the setting; tells the shell if the icon changes.
+    pub fn set_follow_mode(&self, follow: bool) {
+        if *self.follow_mode.borrow() != follow {
+            *self.follow_mode.borrow_mut() = follow;
+            self.notify();
+        }
+    }
+
+    /// Records `mode` as the last conversion language (shared by every app
+    /// thread of this process, and remembered for apps started later) and
+    /// refreshes the icon if it changed.
+    pub fn note_mode(&self, mode: Mode) {
+        set_shared_mode(mode);
+        self.notify();
+    }
+
+    fn current(&self) -> Option<Mode> {
+        self.follow_mode.borrow().then(shared_mode)
+    }
+
+    fn tooltip(&self) -> String {
+        match self.current() {
+            Some(mode) => format!("{} (クリックで設定)", mode.label()),
+            None => "sanmi (クリックで設定)".to_string(),
+        }
+    }
+
+    fn notify(&self) {
+        let now = self.current();
+        if *self.shown.borrow() == now {
+            return;
+        }
+        *self.shown.borrow_mut() = now;
+        let sink = self.sink.borrow().clone();
+        if let Some(sink) = sink {
+            let _ = unsafe { sink.OnUpdate(TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_TEXT) };
+        }
+    }
+}
+
+/// The last conversion language of this process. New processes start from
+/// what the previous one left in the registry, so a new app opens with the
+/// mode last used (an app's own conversions then change it for that app).
+static SHARED_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
+
+const MODE_KEY: &str = "Software\\sanmi";
+const MODE_VALUE: &str = "Mode";
+
+fn shared_mode() -> Mode {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        SHARED_MODE.store(read_stored_mode().to_u8(), Ordering::Relaxed);
+    });
+    Mode::from_u8(SHARED_MODE.load(Ordering::Relaxed))
+}
+
+fn set_shared_mode(mode: Mode) {
+    if shared_mode() == mode {
+        return;
+    }
+    SHARED_MODE.store(mode.to_u8(), Ordering::Relaxed);
+    write_stored_mode(mode);
+}
+
+fn read_stored_mode() -> Mode {
+    let key = wide_z(MODE_KEY);
+    let name = wide_z(MODE_VALUE);
+    let mut v = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut len),
+        )
+    };
+    if r.0 == 0 {
+        Mode::from_u8(v.min(255) as u8)
+    } else {
+        Mode::default()
+    }
+}
+
+fn write_stored_mode(mode: Mode) {
+    let key = wide_z(MODE_KEY);
+    let name = wide_z(MODE_VALUE);
+    let v = mode.to_u8() as u32;
+    let _ = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            REG_DWORD.0,
+            Some(&v as *const u32 as *const _),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
 }
 
 const SINK_COOKIE: u32 = 0x5a4e;
@@ -78,7 +206,7 @@ impl ITfLangBarItem_Impl for LangBarButton_Impl {
     }
 
     fn GetTooltipString(&self) -> Result<BSTR> {
-        Ok(BSTR::from("sanmi (右クリックで設定)"))
+        Ok(BSTR::from(self.tooltip()))
     }
 }
 
@@ -88,6 +216,8 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
             if let Some(cmd) = popup_menu(*pt) {
                 run_command(cmd);
             }
+        } else if click == TF_LBI_CLK_LEFT {
+            open_settings();
         }
         Ok(())
     }
@@ -117,11 +247,14 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
     }
 
     fn GetIcon(&self) -> Result<HICON> {
-        icon()
+        match self.current() {
+            Some(mode) => mode_icon(mode).or_else(|_| icon()),
+            None => icon(),
+        }
     }
 
     fn GetText(&self) -> Result<BSTR> {
-        Ok(BSTR::from(SERVICE_NAME))
+        Ok(BSTR::from(self.tooltip()))
     }
 }
 
@@ -288,6 +421,22 @@ fn icon() -> Result<HICON> {
         return Ok(HICON(h.0));
     }
     drawn_icon(size)
+}
+
+/// The mode icon (あ / 中 / A) from the DLL's resources. The caller frees it.
+fn mode_icon(mode: Mode) -> Result<HICON> {
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    let h = unsafe {
+        LoadImageW(
+            Some(module().into()),
+            PCWSTR(mode.icon_id() as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
+    }?;
+    Ok(HICON(h.0))
 }
 
 fn drawn_icon(size: i32) -> Result<HICON> {

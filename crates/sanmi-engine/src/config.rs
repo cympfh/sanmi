@@ -66,6 +66,9 @@ pub struct ConfigFile {
     /// Remembering the user's conversion choices. See [`LearningSection`].
     #[serde(default)]
     pub learning: LearningSection,
+    /// The taskbar indicator. See [`TaskbarSection`].
+    #[serde(default)]
+    pub taskbar: TaskbarSection,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -147,6 +150,24 @@ pub struct LearningSection {
     pub enabled: bool,
 }
 
+/// `[taskbar]`: the input indicator in the taskbar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskbarSection {
+    /// Show the language of the last conversion (あ / 中 / A) as the mode
+    /// icon of the indicator. Off: the mode icon is the plain sanmi mark.
+    #[serde(default = "default_true")]
+    pub mode_indicator: bool,
+}
+
+impl Default for TaskbarSection {
+    fn default() -> Self {
+        TaskbarSection {
+            mode_indicator: true,
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -165,6 +186,7 @@ impl Default for ConfigFile {
             shift_preview_raw: None,
             display: DisplaySection::default(),
             syllable_separator: default_syllable_separator(),
+            taskbar: TaskbarSection::default(),
             learning: LearningSection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
@@ -642,6 +664,8 @@ pub struct Config {
     pub learning: bool,
     /// Japanese and Chinese punctuation maps.
     pub punct: PunctSettings,
+    /// The taskbar mode icon follows the last conversion language.
+    pub mode_indicator: bool,
 }
 
 impl Default for Config {
@@ -786,6 +810,7 @@ impl Config {
             syllable_separator: parse_syllable_separator(&file.syllable_separator)?,
             learning: file.learning.enabled,
             punct,
+            mode_indicator: file.taskbar.mode_indicator,
         })
     }
 
@@ -1000,6 +1025,16 @@ mod tests {
         let c = Config::from_toml_str("syllable_separator = \"*\"\n", Path::new(".")).unwrap();
         assert_eq!(c.syllable_separator, Some('*'));
         assert!(Config::from_toml_str("syllable_separator = \"ab\"\n", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn taskbar_mode_indicator_defaults_on_and_can_be_turned_off() {
+        assert!(Config::default().mode_indicator);
+        let c = Config::from_toml_str("", Path::new(".")).unwrap();
+        assert!(c.mode_indicator);
+        let c =
+            Config::from_toml_str("[taskbar]\nmode_indicator = false\n", Path::new(".")).unwrap();
+        assert!(!c.mode_indicator);
     }
 
     #[test]
