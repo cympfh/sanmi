@@ -50,6 +50,15 @@ enabled = true
 [taskbar]
 mode_indicator = true
 
+# The sanmi-dict word list (words that Mozc and SudachiDict lack,
+# https://github.com/cympfh/sanmi-dict): 辞書を更新 in the settings screen
+# downloads it into %APPDATA%\sanmi\sanmi-dict.dict. Its words always rank
+# below the other candidates of a reading (Mozc, SudachiDict), and your
+# user dictionary comes before all of them.
+# false: do not use it (the file is kept).
+[dict]
+sanmi_dict = true
+
 # User dictionary: words you register (Ctrl+R while typing, or the
 # settings screen) are kept in %APPDATA%\sanmi\user_dict.tsv. They always
 # come first for their reading, are never forgotten, and work even with

@@ -222,6 +222,34 @@ const LEARNED_BASE_PER_UNIT: i32 = 300;
 const LEARNED_BONUS: i32 = 1_500;
 const LEARNED_BONUS_PER_UNIT: i32 = 600;
 const LEARNED_BONUS_PER_USE: i32 = 300;
+/// How much dearer than the dearest other word of the same span a word of
+/// `sanmi-dict.dict` costs.
+pub const WORDS_MARGIN: i32 = 300;
+
+/// `nodes[from..]` were just added from `sanmi-dict.dict`, `nodes[base..from]`
+/// are the other words starting at the same unit. Raises each new node's
+/// cost above every other word with the same end, and drops a word that
+/// another dictionary already has for the span.
+fn rank_below(nodes: &mut Vec<Node>, base: usize, from: usize) {
+    let mut dearest: HashMap<usize, i32> = HashMap::new();
+    let mut seen: std::collections::HashSet<(usize, String)> = Default::default();
+    for n in &nodes[base..from] {
+        let d = dearest.entry(n.end).or_insert(i32::MIN);
+        *d = (*d).max(n.cost);
+        seen.insert((n.end, n.surface.clone()));
+    }
+    let added = nodes.split_off(from);
+    for mut n in added {
+        if seen.contains(&(n.end, n.surface.clone())) {
+            continue;
+        }
+        if let Some(&d) = dearest.get(&n.end) {
+            n.cost = n.cost.max(d + WORDS_MARGIN);
+        }
+        nodes.push(n);
+    }
+}
+
 /// Learned surfaces tried per reading.
 const LEARNED_PER_SPAN: usize = 3;
 
@@ -334,14 +362,39 @@ impl Lattice {
         user: Option<&WordIndex>,
         extra: Option<&ExtraDictionary>,
     ) -> Self {
+        Self::new_with_words(dict, g, user, extra, None)
+    }
+
+    /// Like [`new_full`](Self::new_full), plus `sanmi-dict.dict` (`words`):
+    /// the user's own word list for words the other dictionaries lack. A
+    /// word of it costs at least [`WORDS_MARGIN`] more than every other
+    /// non-learned word of the same reading and span, so it is always the
+    /// last candidate of a reading that already has a conversion, and a
+    /// name never displaces a common word. A reading nothing else has
+    /// keeps its own cost, so the word wins there. (The user dictionary and
+    /// learned words still come before everything.)
+    pub fn new_with_words(
+        dict: &Dictionary,
+        g: &InputGraph,
+        user: Option<&WordIndex>,
+        extra: Option<&ExtraDictionary>,
+        words: Option<&ExtraDictionary>,
+    ) -> Self {
         let extra = extra.filter(|x| x.fits(dict));
+        let words = words.filter(|x| x.fits(dict));
         let n = g.len();
         let mut nodes: Vec<Node> = Vec::new();
         let main_entries = |off: u64| dict.entries_at(off);
         for start in 0..n {
+            let base = nodes.len();
             lookup_from(dict.fst(), &main_entries, g, start, &mut nodes);
             if let Some(x) = extra {
                 lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
+            }
+            if let Some(x) = words {
+                let known = nodes.len();
+                lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
+                rank_below(&mut nodes, base, known);
             }
             if let Some(u) = user.filter(|u| !u.is_empty()) {
                 learned_from(dict, extra, g, start, u, &mut nodes);
@@ -712,6 +765,60 @@ pub(crate) mod tests {
         let view = kana_view("ちいかわにへんかんする");
         let c = candidates_full(Some(&d), &view, None, 3, None, Some(&x));
         assert_eq!(c[0], "ちいかわに変換する");
+    }
+
+    fn words(ids: usize) -> ExtraDictionary {
+        let mut b = crate::jaextra::ExtraBuilder::new(ids, crate::jaextra::Meta::new());
+        // Cheap, but must still rank below the main dictionary's words.
+        b.add("かんじ", 1, 1, 100, "幹事長");
+        b.add("かんじ", 1, 1, 100, "漢字");
+        b.add("ちいかわ", 1, 1, 100, "ちいかわ");
+        b.add("らすと", 1, 1, 9000, "Rust");
+        ExtraDictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn texts(
+        d: &Dictionary,
+        input: &str,
+        x: Option<&ExtraDictionary>,
+        w: Option<&ExtraDictionary>,
+    ) -> Vec<String> {
+        let g = InputGraph::new(&kana_view(input), None);
+        Lattice::new_with_words(d, &g, None, x, w)
+            .candidates(d, 0, g.len(), 10)
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    }
+
+    #[test]
+    fn sanmi_dict_ranks_below_existing_candidates() {
+        let d = fixture();
+        let w = words(d.ids());
+        // The reading has main-dictionary words: they stay first, in
+        // order, and the new word comes after all of them.
+        let c = texts(&d, "かんじ", None, Some(&w));
+        assert_eq!(&c[..3], ["漢字", "感じ", "幹事"]);
+        assert!(c.contains(&"幹事長".to_string()));
+        assert_eq!(c.iter().filter(|t| *t == "漢字").count(), 1);
+        // The same word in the supplementary dictionary and here: once.
+        let x = extra(d.ids());
+        let c = texts(&d, "かんじ", Some(&x), Some(&w));
+        assert_eq!(c[0], "漢字");
+        assert_eq!(c.iter().filter(|t| *t == "幹児").count(), 1);
+        assert!(
+            c.iter().position(|t| t == "幹事長") > c.iter().position(|t| t == "幹児"),
+            "{c:?}"
+        );
+        // A reading nothing else has: the word is the conversion.
+        let c = texts(&d, "らすとにへんかんする", None, Some(&w));
+        assert_eq!(c[0], "Rustに変換する");
+        // Turned off or built for other POS ids: no effect.
+        assert!(texts(&d, "らすと", None, None).iter().all(|t| t != "Rust"));
+        let other = words(d.ids() + 1);
+        assert!(texts(&d, "らすと", None, Some(&other))
+            .iter()
+            .all(|t| t != "Rust"));
     }
 
     #[test]

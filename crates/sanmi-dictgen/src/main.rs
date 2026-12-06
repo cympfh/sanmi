@@ -21,6 +21,13 @@
 //! `--meta key=value` is recorded in the file header (`version`, `mozc`).
 //! See `ja_extra.rs`.
 //!
+//! With `--ja-words`, builds `sanmi-dict.dict` (the user's own word list,
+//! `words.tsv` of the `sanmi-dict` repository) from a TSV file or a
+//! directory of them; `--mozc <dir>` gives the POS ids and `--main
+//! sanmi.dict` is checked against them. `--ja-words-check` lists the
+//! entries that `--main sanmi.dict` (and `--extra sanmi-ja-extra.dict`)
+//! already has; with `--strict` they are an error. See `ja_words.rs`.
+//!
 //! With `--zh-count`, writes those bigram counts from plain-text corpora
 //! (`corpus/*.txt` beside `dict.txt` and OpenCC `TSCharacters.txt`). See
 //! `zh_count.rs`.
@@ -33,12 +40,15 @@ use sanmi_engine::dict::Builder;
 
 mod en;
 mod ja_extra;
+mod ja_words;
 mod zh;
 mod zh_count;
 
 fn usage() -> ExitCode {
     eprintln!("usage: sanmi-dictgen [--zh | --en | --zh-count] -i <source dir> -o <output dict>");
     eprintln!("       sanmi-dictgen --ja-extra -i <sudachi dir> --mozc <mozc dir> [--main sanmi.dict] [--meta k=v]... -o <output dict>");
+    eprintln!("       sanmi-dictgen --ja-words -i <words.tsv|dir> --mozc <mozc dir> [--main sanmi.dict] [--meta k=v]... -o <output dict>");
+    eprintln!("       sanmi-dictgen --ja-words-check -i <words.tsv|dir> --main sanmi.dict [--extra sanmi-ja-extra.dict] [--strict]");
     ExitCode::from(2)
 }
 
@@ -49,6 +59,10 @@ fn main() -> ExitCode {
     let mut zh_count = false;
     let mut en = false;
     let mut ja_extra = false;
+    let mut ja_words = false;
+    let mut ja_words_check = false;
+    let mut strict = false;
+    let mut extra: Option<PathBuf> = None;
     let mut mozc: Option<PathBuf> = None;
     let mut main_dict: Option<PathBuf> = None;
     let mut meta: Vec<(String, String)> = Vec::new();
@@ -61,6 +75,10 @@ fn main() -> ExitCode {
             "--zh-count" => zh_count = true,
             "--en" => en = true,
             "--ja-extra" => ja_extra = true,
+            "--ja-words" => ja_words = true,
+            "--ja-words-check" => ja_words_check = true,
+            "--strict" => strict = true,
+            "--extra" => extra = args.next().map(PathBuf::from),
             "--mozc" => mozc = args.next().map(PathBuf::from),
             "--main" => main_dict = args.next().map(PathBuf::from),
             "--meta" => match args.next().as_deref().and_then(|kv| kv.split_once('=')) {
@@ -71,10 +89,27 @@ fn main() -> ExitCode {
             _ => return usage(),
         }
     }
+    if ja_words_check {
+        let (Some(input), Some(main)) = (input, main_dict) else {
+            return usage();
+        };
+        return match ja_words::check(&input, &main, extra.as_deref(), strict) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("sanmi-dictgen: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (Some(input), Some(output)) = (input, output) else {
         return usage();
     };
-    let result = if ja_extra {
+    let result = if ja_words {
+        match mozc {
+            Some(m) => ja_words::run(&input, &m, main_dict.as_deref(), &output, &meta),
+            None => return usage(),
+        }
+    } else if ja_extra {
         match mozc {
             Some(m) => ja_extra::run(&input, &m, main_dict.as_deref(), &output, &meta),
             None => return usage(),

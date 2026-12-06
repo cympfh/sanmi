@@ -67,6 +67,10 @@ Register a word on the spot, SKK style: type its reading, press Ctrl+R, type the
 - A monthly GitHub Actions workflow (`.github/workflows/ja-extra-dict.yml`) checks for a new SudachiDict release and opens a pull request that moves the pin. On main, the dictionary is published as the assets of the [`ja-extra-dict` release](https://github.com/cympfh/sanmi/releases/tag/ja-extra-dict).
 - In the settings screen, 追加辞書 shows the version in use and has 辞書を更新: it downloads the published file into `%APPDATA%\sanmi`, checks its SHA-256 and header, and swaps it in. The IME uses that copy when it is newer than the installed one and picks it up within seconds, without restarting apps.
 
+### sanmi-dict (your own word list)
+
+[`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict) (CC0) is a hand-written list of words that neither Mozc nor SudachiDict has. 「辞書を更新」 in the settings screen also downloads its latest release (`sanmi-dict.dict`) into `%APPDATA%\sanmi`, and `[dict] sanmi_dict` in `config.toml` (the checkbox 「sanmi-dict を使う」) turns it on or off (default on). Its words rank below every other candidate of the same reading, so they never displace a common word; your user dictionary (Ctrl+R) still comes first.
+
 ## Planned
 
 - A merged candidate list across Japanese, Chinese and English, with segments that may mix languages

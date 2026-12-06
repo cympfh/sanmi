@@ -174,6 +174,12 @@ Mozc の OSS 辞書には、ここ数年の言葉や作品名が少ない。そ�
 - 設定画面の「辞書を更新」は、`.sha256` と辞書を `URLDownloadToFileW` でダウンロードし、SHA-256、ヘッダー、埋め込みのチェックサム、fst、品詞 ID の数を確かめる。使っている辞書より新しい（版、次に `rev` が大きい）ときだけ、`%APPDATA%\sanmi\sanmi-ja-extra.dict` に置く。置き換えは、一時ファイルに書いてから名前を変える。使用中の辞書はアプリがメモリマップしているので上書きも削除もできないが、名前は変えられる。そこで古いファイルを `*.old-<時刻>` に移してから新しいファイルの名前を付け、移したファイルは次の更新のときに消す（どのアプリも使っていなければ消える）。
 - IME（`settings::ja_extra_dictionary`）は、DLL の隣のファイルと `%APPDATA%` のファイルを、入力していないときに 2 秒に一度 `stat` する。変わっていれば、新しいほうを開く（同じ版ならインストールしたほう）。開けないファイルや品詞 ID が合わないファイルは飛ばす。環境変数 `SANMI_JA_EXTRA=none` で使わなくなる。
 
+### sanmi-dict（自分用の単語表）
+
+- リポジトリ `cympfh/sanmi-dict`（CC0）の `words.tsv`（`読み TAB 表記 [TAB メモ]`）を `sanmi-dictgen --ja-words` が `sanmi-dict.dict` にする。形式は追加辞書と同じ（`SANMIJEX`）で、品詞はすべて「名詞,一般」、コストは一律 9,000。Mozc にも追加辞書にもない語だけを置く決まりで、`sanmi-dictgen --ja-words-check`（`--strict` で CI を落とす）が、Mozc か追加辞書にすでにある（読みと表記が同じ）項目を探す。
+- 順位は次のとおり。ユーザー辞書（Ctrl+R）と学習した語が先頭、そのあとに Mozc、追加辞書（SudachiDict）、いちばん後ろに sanmi-dict。`Lattice::new_with_words` が、`sanmi-dict.dict` の語のコストを「同じ読み・同じ範囲にある、ほかの辞書の語のうち最も高いコスト + `WORDS_MARGIN`（300）」まで引き上げる。だから、同じ読みにほかの候補があれば必ずその後ろに出て、普通の語を押しのけない。ほかに何もない読みでは、そのままのコストで勝つ。ほかの辞書にすでにある表記は落とす。品詞 ID の数が `sanmi.dict` と合わないファイルは使わない。
+- 設定画面の「辞書を更新」は、追加辞書のあとに最新リリースの `sanmi-dict.dict`（`https://github.com/cympfh/sanmi-dict/releases/latest/download/`）を同じ手順で `%APPDATA%\sanmi\sanmi-dict.dict` に置く。片方が失敗しても、もう片方は更新する。IME は 2 秒に一度ファイルを見て、新しい版を使う（`settings::sanmi_dictionary`）。スイッチは `config.toml` の `[dict] sanmi_dict`（初期値 true、設定画面の「sanmi-dict を使う」）。環境変数 `SANMI_DICT=none` でも使わなくなる。インストーラは `sanmi-dict.dict` を同梱しない。
+
 ## 浮き候補の位置（Firefox で出なかった問題）
 
 浮き候補（`hintwin.rs`）と候補の小窓（`candwin.rs`）は、合成の画面上の位置を `ITfContextView::GetTextExt` で聞いて、その近くに出す。メモ帳や Chromium は、文字を置いた同じ編集セッションの中でも答えてくれる。Firefox は文字を置いたあとでレイアウトを計算するので、そのセッションの中では `TS_E_NOLAYOUT`（Windows のバージョンによっては `E_FAIL`）を返す（Firefox の `TSFTextStore::GetTextExt`）。以前の sanmi はここで諦めて、システムキャレットを探した。Firefox はシステムキャレットを作らないので、位置が決まらず、窓を隠していた。

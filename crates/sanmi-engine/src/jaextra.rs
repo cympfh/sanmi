@@ -32,6 +32,9 @@ const FORMAT: u32 = 1;
 pub const HEADER_LEN: usize = 8 + 4 + 4 + 32 + 4 + 8 + 8;
 /// File name, both next to the DLL and in `%APPDATA%\sanmi`.
 pub const FILE_NAME: &str = "sanmi-ja-extra.dict";
+/// The user's own word list (`sanmi-dict` repository): the same format,
+/// built by `sanmi-dictgen --ja-words`, ranked below every other candidate.
+pub const WORDS_FILE_NAME: &str = "sanmi-dict.dict";
 
 /// The `key=value` metadata of a file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -320,6 +323,17 @@ pub fn install_user_copy(
     bytes: &[u8],
     main: Option<&Dictionary>,
 ) -> Result<Meta, DictError> {
+    install_user_copy_as(dir, FILE_NAME, bytes, main)
+}
+
+/// [`install_user_copy`] for any of the dictionary files
+/// ([`FILE_NAME`], [`WORDS_FILE_NAME`]).
+pub fn install_user_copy_as(
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    main: Option<&Dictionary>,
+) -> Result<Meta, DictError> {
     let meta = verify(bytes)?;
     if let Some(m) = main {
         let ids = u32_at(bytes, 12) as usize;
@@ -332,15 +346,15 @@ pub fn install_user_copy(
     }
     let io = |e: std::io::Error| DictError(e.to_string());
     std::fs::create_dir_all(dir).map_err(io)?;
-    cleanup_old(dir);
-    let target = dir.join(FILE_NAME);
-    let tmp = dir.join(format!("{FILE_NAME}.download"));
+    cleanup_old_as(dir, file_name);
+    let target = dir.join(file_name);
+    let tmp = dir.join(format!("{file_name}.download"));
     std::fs::write(&tmp, bytes).map_err(io)?;
     if target.exists() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let aside = dir.join(format!("{FILE_NAME}.old-{stamp}"));
+        let aside = dir.join(format!("{file_name}.old-{stamp}"));
         if let Err(e) = std::fs::rename(&target, &aside) {
             let _ = std::fs::remove_file(&tmp);
             return Err(io(e));
@@ -356,10 +370,15 @@ pub fn install_user_copy(
 /// Deletes copies moved aside by [`install_user_copy`] (those still mapped
 /// by some app stay until a later run).
 pub fn cleanup_old(dir: &Path) {
+    cleanup_old_as(dir, FILE_NAME);
+}
+
+/// [`cleanup_old`] for any of the dictionary files.
+pub fn cleanup_old_as(dir: &Path, file_name: &str) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
-    let prefix = format!("{FILE_NAME}.old-");
+    let prefix = format!("{file_name}.old-");
     for e in rd.flatten() {
         if e.file_name().to_string_lossy().starts_with(&prefix) {
             let _ = std::fs::remove_file(e.path());
