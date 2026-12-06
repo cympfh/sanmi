@@ -75,7 +75,7 @@ jobs:
           if (Test-Path -LiteralPath "dist/$name.zip") { Remove-Item -LiteralPath "dist/$name.zip" }
           tar -a -c -f "dist/$name.zip" -C dist $name
           $hash = (Get-FileHash -LiteralPath "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "${hash}  $name.zip" | Out-File -FilePath "dist/$name.zip.sha256" -Encoding ascii -NoNewline
+          "${hash}  $name.zip" | Out-File -FilePath "dist/$name.zip.sha256" -Encoding ascii
           Write-Host "SHA-256 $hash"
 
       - name: Notes from CHANGELOG
