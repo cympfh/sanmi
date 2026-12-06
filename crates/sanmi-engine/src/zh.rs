@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use crate::dict::DictError;
 use crate::learn::WordIndex;
+use crate::numerals;
 
 const MAGIC: &[u8; 8] = b"SANMIZH\0";
 const VERSION: u32 = 2;
@@ -810,11 +811,18 @@ fn edges(
         } else {
             0
         };
+        let numeric_punct = (c == '.' || c == ',')
+            && ((i > 0 && input.chars[i - 1].is_ascii_digit())
+                || (i + 1 < n && input.chars[i + 1].is_ascii_digit()));
         out.push(Edge {
             start: i,
             end: i + 1,
             cost,
-            surface: punct(c).to_string(),
+            surface: if numeric_punct {
+                c.to_string()
+            } else {
+                punct(c).to_string()
+            },
             known: false,
             sylends: vec![i + 1],
         });
@@ -958,6 +966,11 @@ impl ZhLattice {
     /// Number of letters.
     pub fn len(&self) -> usize {
         self.n
+    }
+
+    /// The typed character at letter index `i` (separators already removed).
+    pub fn input_char(&self, i: usize) -> Option<char> {
+        self.letters.get(i).copied()
     }
 
     /// The typed letters `start..end` (lowercase, without `'`).
@@ -1137,9 +1150,9 @@ impl ZhLattice {
             if out.len() >= limit {
                 out.pop();
             }
-            out.push(raw);
+            out.push(raw.clone());
         }
-        out
+        numerals::merge_zh(&raw, out)
     }
 }
 
@@ -1214,6 +1227,7 @@ pub(crate) mod tests {
             ("tian an men", 1000, "天安门"),
             ("tian", 800, "天"),
             ("men", 800, "门"),
+            ("yue", 700, "月"),
         ];
         for (r, c, s) in words {
             let syl: Vec<&str> = r.split(' ').collect();
