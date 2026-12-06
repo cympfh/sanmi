@@ -13,6 +13,7 @@ pub mod kana;
 pub mod keys;
 pub mod layout;
 pub mod learn;
+pub mod numerals;
 pub mod userdict;
 pub mod zh;
 
