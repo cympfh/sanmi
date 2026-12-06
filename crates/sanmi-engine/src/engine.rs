@@ -1169,14 +1169,14 @@ impl Engine {
 
     /// Smart conversion (Space): converts the keys as the language they
     /// read best as (see [`crate::smart`]); English commits them as typed
-    /// followed by a space. While converting: the next candidate.
+    /// followed by a space. While converting: commits the conversion
+    /// and types a space.
     fn smart_convert(&mut self) -> Response {
         if self.comp.is_empty() {
             return self.space(false);
         }
         if self.conv.is_some() {
-            self.cycle(true);
-            return self.update();
+            return self.space(false);
         }
         match self.smart_language() {
             Language::Japanese => {

@@ -154,9 +154,9 @@ preset = "fullwidth"
 [keys]
 # Space is smart conversion: Japanese or Chinese (as if Ctrl+J / Ctrl+K
 # were pressed), or for English the keys as typed and a space. While
-# converting it is the next candidate. With nothing typed it is a space.
-# Shift+Space is always a space (finishing what is shown).
-# smart_convert = [] makes Space a plain space again.
+# converting it commits the conversion and types a space. With nothing
+# typed it is a space. Shift+Space is always a space (finishing what
+# is shown). smart_convert = [] makes Space a plain space again.
 smart_convert    = ["Space"]
 convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Again: next candidate
 convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate

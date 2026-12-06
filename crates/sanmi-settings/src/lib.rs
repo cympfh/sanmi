@@ -28,7 +28,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     ActionInfo {
         name: "smart_convert",
         label: "スマート変換",
-        help: "打ったキーを日本語 / 中国語 / 英語のどれかに. 英語なら空白を入れる. 変換中は次の候補",
+        help: "打ったキーを日本語 / 中国語 / 英語のどれかに. 英語なら空白を入れる. 変換中は確定して空白を入れる",
     },
     ActionInfo {
         name: "convert_japanese",

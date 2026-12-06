@@ -351,21 +351,34 @@ fn space_commits_english_with_a_space() {
 }
 
 #[test]
-fn space_while_converting_is_the_next_candidate() {
+fn space_while_converting_commits_with_a_space() {
     let mut e = engine("");
     typed(&mut e, "kana");
     e.handle_key(&ctrl('j'));
+    let shown = e.conversion().unwrap().text();
+    // Down still goes to the next candidate.
     let mut next = e.clone();
-    let want = next.handle_key(&ctrl('j'));
-    assert_eq!(e.handle_key(&space()), want);
+    next.handle_key(&KeyEvent::plain(Key::Down));
+    assert_ne!(next.conversion().unwrap().text(), shown);
+    assert_eq!(
+        e.handle_key(&space()),
+        Response::Commit {
+            text: format!("{shown} ")
+        }
+    );
+    assert!(!e.is_composing());
     // Chinese too.
     let mut e = engine("");
     typed(&mut e, "ni");
     e.handle_key(&ctrl('k'));
-    let mut next = e.clone();
-    let want = next.handle_key(&ctrl('k'));
-    assert_eq!(e.handle_key(&space()), want);
-    assert_eq!(e.conversion_language(), Some(Language::Chinese));
+    let shown = e.conversion().unwrap().text();
+    assert_eq!(
+        e.handle_key(&space()),
+        Response::Commit {
+            text: format!("{shown} ")
+        }
+    );
+    assert!(!e.is_composing());
 }
 
 #[test]
