@@ -17,10 +17,7 @@ pub struct VersionResource<'a> {
 /// Workspace root (`CARGO_MANIFEST_DIR/../..` for both Windows crates).
 fn workspace_root() -> PathBuf {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    manifest
-        .join("../..")
-        .canonicalize()
-        .unwrap_or(manifest)
+    manifest.join("../..").canonicalize().unwrap_or(manifest)
 }
 
 fn emit_rerun(workspace: &Path) {
