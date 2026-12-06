@@ -61,6 +61,7 @@ if ($CheckSource) {
     Write-Output $dll
     exit 0
 }
+$version = Get-SanmiVersion $dll
 $config  = Find-File 'default.toml' $confDirs
 $settingsExe = $null
 try { $settingsExe = Find-File 'sanmi-settings.exe' $dllDirs } catch { }
@@ -76,7 +77,7 @@ foreach ($name in 'sanmi.dict', 'MOZC_LICENSE.txt', 'MOZC_DICTIONARY_README.txt'
 }
 
 function Install-Machine {
-    Write-Step "Installing to $InstallDir"
+    Write-Step "Installing sanmi $version to $InstallDir"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $target = Join-Path $InstallDir 'sanmi.dll'
     $old = $null
@@ -201,4 +202,4 @@ if (Invoke-InstallLayoutOrTip $SanmiTip 0) {
     Write-Note 'InstallLayoutOrTip failed; add it in Settings > Time & language > Language & region > Japanese > Keyboards.'
 }
 Write-Host ''
-Write-Host 'Done. Apps that were already open pick up sanmi after a restart.' -ForegroundColor Green
+Write-Host "Done. sanmi $version installed. Apps that were already open pick up sanmi after a restart." -ForegroundColor Green

@@ -21,6 +21,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Check CHANGELOG notes for the workspace version
+        run: tools/changelog_notes.sh "$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)" > /dev/null
 
   windows:
     name: Build DLL (Windows)
@@ -59,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          foreach ($f in @(Get-ChildItem scripts -Filter *.ps1) + @(Get-ChildItem tools/smoke -Filter *.ps1)) {
+          foreach ($f in @(Get-ChildItem scripts -Filter *.ps1) + @(Get-ChildItem tools/smoke -Filter *.ps1) + @(Get-Item tools/package_windows.ps1)) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
             if ($errors) { $failed = $true; $errors | ForEach-Object { Write-Host "$($f.Name): $_" } }
@@ -70,18 +72,7 @@ jobs:
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke/test-run-install.ps1
       - name: Package
         shell: pwsh
-        run: |
-          $out = "dist/sanmi"
-          New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item target/release/sanmi.dll $out
-          Copy-Item target/release/sanmi-settings.exe $out
-          Copy-Item assets/icon/sanmi.ico $out
-          Copy-Item scripts/*.ps1, scripts/launch-install.cmd $out
-          Copy-Item tools/smoke/smoke.ps1 $out
-          Copy-Item config/default.toml $out
-          Copy-Item crates/sanmi-engine/data/gogyo.txt, crates/sanmi-engine/data/romaji.txt $out
-          Copy-Item target/dict/* $out
-          Copy-Item README.md, README.ja.md, LICENSE, THIRD_PARTY_NOTICES.md $out
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/package_windows.ps1 -OutDir dist/sanmi
       - uses: actions/upload-artifact@v7
         with:
           name: sanmi-windows-x64

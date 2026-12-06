@@ -6,7 +6,7 @@ A Windows 11 IME (TSF text input processor) written in Rust for writing Japanese
 
 ## Status
 
-Typing works like having no IME, and conversion is explicit. Japanese kana-kanji conversion uses the Mozc OSS dictionary; keystrokes are read through a pluggable kana table, and unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese conversion reads toneless pinyin, including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list, ranked with a word bigram model counted from Common Voice (CC0) and Tatoeba (CC BY 2.0 FR) sentences. English conversion is not there yet.
+Typing works like having no IME, and conversion is explicit. Japanese kana-kanji conversion uses the Mozc OSS dictionary; keystrokes are read through a pluggable kana table, and unfinished keys and consonant-only input act as wildcards for a kana row (gogyo `hh` → 書く, 聞く, ...). Chinese conversion reads toneless pinyin, including abbreviated pinyin (`nh` → 你好, `zgr` → 中国人), using the jieba word list, ranked with a word bigram model counted from Common Voice (CC0) and Tatoeba (CC BY 2.0 FR) sentences. English conversion (Ctrl+E) keeps the typed spelling first and offers spelling corrections.
 
 sanmi is **x64 (64-bit) only**.
 
@@ -85,7 +85,7 @@ crates/sanmi-tsf      Windows-only TSF text service, builds sanmi.dll
 crates/sanmi-settings settings screen (sanmi-settings.exe, egui); its file editing is tested on any OS
 config/default.toml   default settings, documents every option
 scripts/              install.ps1 / uninstall.ps1
-docs/                 design notes, registration research
+docs/                 design notes, registration, testing, [release](docs/release.md)
 ```
 
 ## Build
@@ -101,7 +101,7 @@ cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict 
 cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.dict hh makajs
 ```
 
-CI builds the DLL and `sanmi-settings.exe` on `windows-latest` and uploads them, the scripts and the default files as the `sanmi-windows-x64` artifact.
+A tag `vX.Y.Z` builds the same set and publishes it as a [GitHub Release](https://github.com/cympfh/sanmi/releases) (`sanmi-X.Y.Z-windows-x64.zip`, with SHA-256). The procedure is in [docs/release.md](docs/release.md). CI also uploads a `sanmi-windows-x64` artifact on every push to main.
 
 Tests: [docs/testing.md](docs/testing.md) (Japanese). `crates/sanmi-tsf/src/flow_tests.rs` replays key sequences through the TSF-side logic against a mock document on every PR; `tools/smoke/smoke.ps1` types into a fresh window on a real Windows machine right after install.
 
@@ -109,7 +109,7 @@ Tests: [docs/testing.md](docs/testing.md) (Japanese). `crates/sanmi-tsf/src/flow
 
 Registering a TSF text service needs administrator rights once; there is no fully per-user registration (see [docs/registration.md](docs/registration.md)). Adding it to your input methods is per user.
 
-1. Download the `sanmi-windows-x64` artifact from a CI run and unzip it (or build it yourself).
+1. Download `sanmi-*-windows-x64.zip` from [Releases](https://github.com/cympfh/sanmi/releases) and unzip it (or build it yourself). A CI run's `sanmi-windows-x64` artifact is the same set of files, without a version number.
 2. In that folder run:
 
    ```powershell

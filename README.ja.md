@@ -8,7 +8,7 @@ English: [README.md](README.md)
 
 ## 現状
 
-IME がないときと同じように打てて、変換は明示的にします。日本語のかな漢字変換は Mozc の OSS 辞書を使います。打ったキーはかなテーブルで読み、かなになっていないキーや子音だけの入力は、その行のどれかとして変換します（gogyo の `hh` から「書く」「聞く」など）。中国語は声調なしピンインから変換し、簡略ピンインも使えます（`nh` で「你好」、`zgr` で「中国人」）。辞書は jieba の単語表で、並び順は Common Voice（CC0）と Tatoeba（CC BY 2.0 FR）の文から数えた単語バイグラムで決めます。英語の変換はまだありません。
+IME がないときと同じように打てて、変換は明示的にします。日本語のかな漢字変換は Mozc の OSS 辞書を使います。打ったキーはかなテーブルで読み、かなになっていないキーや子音だけの入力は、その行のどれかとして変換します（gogyo の `hh` から「書く」「聞く」など）。中国語は声調なしピンインから変換し、簡略ピンインも使えます（`nh` で「你好」、`zgr` で「中国人」）。辞書は jieba の単語表で、並び順は Common Voice（CC0）と Tatoeba（CC BY 2.0 FR）の文から数えた単語バイグラムで決めます。英語は Ctrl+E で、打った綴りを先頭に残したままつづり補正の候補を出します。
 
 **x64（64ビット）専用**です。
 
@@ -91,7 +91,7 @@ tools/build_ja_extra_dict.sh                 # SudachiDict を取ってきて ta
 cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
 ```
 
-CI は `windows-latest` で DLL と設定画面 `sanmi-settings.exe` をビルドし、それらとスクリプト・初期設定をまとめて `sanmi-windows-x64` という成果物 (artifact) にします。
+`vX.Y.Z` のタグを付けると、同じ一式が [GitHub Releases](https://github.com/cympfh/sanmi/releases) に `sanmi-X.Y.Z-windows-x64.zip`（SHA-256 付き）として載ります。手順は [docs/release.md](docs/release.md) にあります。CI は main への push のたびに、`sanmi-windows-x64` という成果物 (artifact) にもまとめます。
 
 テストは [docs/testing.md](docs/testing.md) に書いてあります。プルリクエストごとに、`crates/sanmi-tsf/src/flow_tests.rs` がキー操作を TSF の層のロジックに流し、モックの文書で結果を確かめます。インストールの直後には、`tools/smoke/smoke.ps1` が実機の新しいウィンドウに打ち込んで確かめます。
 
@@ -99,7 +99,7 @@ CI は `windows-latest` で DLL と設定画面 `sanmi-settings.exe` をビル�
 
 TSF のテキストサービスの登録には、最初の一回だけ管理者権限が必要です。ユーザー単位だけで完結する登録方法はありません（[docs/registration.md](docs/registration.md)）。入力方式の一覧への追加はユーザー単位で、管理者権限は要りません。
 
-1. CI の実行結果から `sanmi-windows-x64` をダウンロードして展開します（自分でビルドしてもかまいません）。
+1. [Releases](https://github.com/cympfh/sanmi/releases) から `sanmi-*-windows-x64.zip` をダウンロードして展開します（自分でビルドしてもかまいません）。CI の実行結果にある `sanmi-windows-x64` も同じ内容ですが、バージョン番号は付いていません。
 2. 展開したフォルダで次を実行します。
 
    ```powershell

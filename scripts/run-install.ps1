@@ -105,10 +105,14 @@ function Invoke-Smoke([string]$out) {
 }
 
 $source = Get-Source $here
+. (Join-Path $here 'common.ps1')
+$dllHere = Join-Path $here 'sanmi.dll'
+$version = Get-SanmiVersion $dllHere
 $started = Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'
-"=== sanmi install start $started ($source) ===" | Out-File -FilePath $log -Encoding utf8
+"=== sanmi $version install start $started ($source) ===" | Out-File -FilePath $log -Encoding utf8
 $result = [ordered]@{
     source = $source
+    version = $version
     started = $started
     previous = $null
     install_exit = $null
@@ -194,7 +198,7 @@ if ($code -ne 0) {
 $ended = Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'
 $result.ended = $ended
 $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resultFile -Encoding UTF8
-"=== sanmi install end $ended exit=$($result.exit) smoke=$($result.smoke) ===" | Out-File -FilePath $log -Append -Encoding utf8
+"=== sanmi $version install end $ended exit=$($result.exit) smoke=$($result.smoke) ===" | Out-File -FilePath $log -Append -Encoding utf8
 Set-Content -LiteralPath $exitFile -Value $result.exit -Encoding ascii
 if ($result.exit -ne 0) {
     Write-Host "Install exit $($result.exit) (see install.log). This window will close in 20 seconds." -ForegroundColor Red
