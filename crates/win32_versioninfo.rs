@@ -20,7 +20,7 @@ fn workspace_root() -> PathBuf {
     manifest
         .join("../..")
         .canonicalize()
-        .unwrap_or_else(|_| manifest)
+        .unwrap_or(manifest)
 }
 
 fn emit_rerun(workspace: &Path) {
