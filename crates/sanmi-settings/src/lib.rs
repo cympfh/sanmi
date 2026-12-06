@@ -51,9 +51,9 @@ pub const ACTIONS: &[ActionInfo] = &[
         help: "変換中は選んでいる文節だけ",
     },
     ActionInfo {
-        name: "commit_hiragana",
-        label: "ひらがなで確定",
-        help: "かなの読みとして即確定する (変換中も全体の読み). 漢字の候補は覚えない",
+        name: "convert_hiragana",
+        label: "ひらがなに変換",
+        help: "合成全体のかな読み. 確定はしない",
     },
     ActionInfo {
         name: "commit",
@@ -569,6 +569,9 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
                 // The old name would otherwise take over again.
                 t.remove("commit_katakana");
             }
+            if a.name == "convert_hiragana" {
+                t.remove("commit_hiragana");
+            }
         }
     }
     Ok(doc.to_string())
@@ -980,6 +983,19 @@ mod tests {
             .insert("convert_katakana".into(), vec!["Ctrl+I".into()]);
         let out = apply(text, &old, &new).unwrap();
         assert!(!out.contains("commit_katakana"));
+        assert_eq!(Model::from_toml(&out).unwrap(), new);
+    }
+
+    #[test]
+    fn hiragana_old_name_is_removed() {
+        let text = "[keys]\ncommit_hiragana = [\"F8\"]\n";
+        let old = Model::from_toml(text).unwrap();
+        assert_eq!(old.bindings("convert_hiragana"), ["F8"]);
+        let mut new = old.clone();
+        new.keys
+            .insert("convert_hiragana".into(), vec!["Ctrl+U".into()]);
+        let out = apply(text, &old, &new).unwrap();
+        assert!(!out.contains("commit_hiragana"));
         assert_eq!(Model::from_toml(&out).unwrap(), new);
     }
 

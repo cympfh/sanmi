@@ -449,20 +449,25 @@ fn ctrl_u_does_not_learn_a_kanji_candidate() {
     assert_eq!(e.display(), "幹事");
     assert_eq!(
         e.handle_key(&ctrl('u')),
-        Response::Commit {
-            text: "かんじ".into()
+        Response::Update {
+            display: "かんじ".into(),
+            converted: true
         }
     );
+    // Converting to hiragana does not itself learn the earlier kanji pick.
     assert!(l.lock().unwrap().is_empty());
+    assert_eq!(commit(&mut e), "かんじ");
 
-    // Next time the default still leads.
+    // 幹事 was not learned.
     type_str(&mut e, "kanji");
     e.handle_key(&ctrl('j'));
-    assert_eq!(texts(&e), ["漢字"]);
+    assert_ne!(texts(&e)[0], "幹事");
 
-    // Raw romaji + Ctrl+U also learns nothing.
+    // Raw romaji + Ctrl+U also learns nothing (and does not commit).
     e.reset();
+    let before = l.lock().unwrap().len();
     type_str(&mut e, "kanji");
     e.handle_key(&ctrl('u'));
-    assert!(l.lock().unwrap().is_empty());
+    assert!(e.is_composing());
+    assert_eq!(l.lock().unwrap().len(), before);
 }

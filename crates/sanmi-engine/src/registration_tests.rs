@@ -431,7 +431,7 @@ fn old_default_candidate_keys_get_ctrl_n_and_p() {
 }
 
 #[test]
-fn ctrl_u_confirms_hiragana_into_the_registered_word() {
+fn ctrl_u_converts_hiragana_inside_registration() {
     let d = dict();
     let mut e = engine(&d);
     type_str(&mut e, "sanmi");
@@ -439,10 +439,19 @@ fn ctrl_u_confirms_hiragana_into_the_registered_word() {
     type_str(&mut e, "kanji");
     e.handle_key(&ctrl('j'));
     assert_eq!(e.display(), "[登録] さんみ：漢字");
-    // Ctrl+U commits the kana reading into the word, not the kanji, and
-    // stays in registration.
+    // Ctrl+U converts the inner composition to the kana reading, like
+    // Ctrl+I, and does not yet put it into the word or register.
     assert!(matches!(e.handle_key(&ctrl('u')), Response::Update { .. }));
     assert!(e.is_registering());
+    assert!(e.conversion().is_some());
+    assert_eq!(e.display(), "[登録] さんみ：かんじ");
+    // Enter confirms the piece into the word; a second Enter registers.
+    assert!(matches!(
+        e.handle_key(&key(Key::Enter)),
+        Response::Update { .. }
+    ));
+    assert!(e.is_registering());
+    assert!(e.conversion().is_none());
     assert_eq!(e.display(), "[登録] さんみ：かんじ");
     assert_eq!(commit(&mut e), "かんじ");
     assert!(d
