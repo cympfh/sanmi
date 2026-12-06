@@ -12,10 +12,13 @@ pub mod kana;
 pub mod keys;
 pub mod layout;
 pub mod learn;
+pub mod userdict;
 pub mod zh;
 
 #[cfg(test)]
 mod learning_tests;
+#[cfg(test)]
+mod registration_tests;
 
 pub use config::{Action, Bindings, Config, ConfigError, DisplayMode, HintMode};
 pub use convert::Candidate;
@@ -31,4 +34,5 @@ pub use learn::{
     history_location, history_location_from_env, HistoryLocation, Learner, SharedLearner, Snapshot,
     WordIndex,
 };
+pub use userdict::{SharedUserDict, UserDict};
 pub use zh::ZhDictionary;

@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use sanmi_engine::{Config, Dictionary, EnDictionary, Learner, SharedLearner, ZhDictionary};
+use sanmi_engine::{
+    Config, Dictionary, EnDictionary, Learner, SharedLearner, SharedUserDict, UserDict,
+    ZhDictionary,
+};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
@@ -146,11 +149,42 @@ pub fn learner() -> Option<SharedLearner> {
         .clone()
 }
 
-/// Saves new history after the debounce and picks up other processes'.
+/// The user dictionary (`%APPDATA%\\sanmi\\user_dict.tsv`), one per process
+/// and shared by every text service in it. `SANMI_USER_DICT=none` keeps
+/// it in memory only (the smoke test: registering works, nothing is read
+/// or written).
+pub fn user_dict() -> Option<SharedUserDict> {
+    static DICT: OnceLock<Option<SharedUserDict>> = OnceLock::new();
+    DICT.get_or_init(|| {
+        use sanmi_engine::learn::HistoryLocation;
+        Some(
+            match sanmi_engine::userdict::location_from_env() {
+                HistoryLocation::Disabled => UserDict::in_memory(),
+                HistoryLocation::Path(p) => UserDict::open(&p),
+                HistoryLocation::Default => match appdata() {
+                    Some(a) => {
+                        UserDict::open(&sanmi_engine::userdict::user_dict_path(&a.join("sanmi")))
+                    }
+                    None => UserDict::in_memory(),
+                },
+            }
+            .shared(),
+        )
+    })
+    .clone()
+}
+
+/// Saves new history after the debounce and picks up other processes'
+/// history and user dictionary changes.
 pub fn learner_tick() {
     if let Some(l) = learner() {
         if let Ok(mut l) = l.lock() {
             l.tick();
+        }
+    }
+    if let Some(d) = user_dict() {
+        if let Ok(mut d) = d.lock() {
+            d.tick();
         }
     }
 }

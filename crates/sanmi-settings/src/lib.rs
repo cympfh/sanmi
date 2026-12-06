@@ -104,6 +104,11 @@ pub const ACTIONS: &[ActionInfo] = &[
         help: "並び順が 1 番目, 2 番目, ... に対応. キーの数が 1 ページの候補数",
     },
     ActionInfo {
+        name: "register",
+        label: "単語を登録",
+        help: "打っている読みを辞書に登録 (続けて単語を打って Enter). 何も打っていなければアプリへ",
+    },
+    ActionInfo {
         name: "next_page",
         label: "次のページ",
         help: "変換中だけ",
@@ -578,6 +583,31 @@ pub fn save(path: &Path, old: &Model, new: &Model) -> Result<Saved, Error> {
 }
 
 /// `%APPDATA%\sanmi\config.toml`.
+/// `YYYY-MM-DD` (UTC) of Unix seconds, for the user dictionary list.
+pub fn format_date(secs: u64) -> String {
+    if secs == 0 {
+        return "-".into();
+    }
+    // Days to civil date (Howard Hinnant's algorithm).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Whether a user dictionary entry matches the list's search text
+/// (reading or word, ignoring case).
+pub fn entry_matches(e: &sanmi_engine::userdict::Entry, filter: &str) -> bool {
+    let f = filter.trim().to_lowercase();
+    f.is_empty() || e.reading.to_lowercase().contains(&f) || e.word.to_lowercase().contains(&f)
+}
+
 pub fn default_config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(appdata).join("sanmi").join("config.toml"))
@@ -865,5 +895,21 @@ mod tests {
         let out = apply(&out, &loaded, &new).unwrap();
         assert!(out.contains("syllable_separator = \"\""), "{out}");
         assert_eq!(Model::from_toml(&out).unwrap().syllable_separator, "");
+    }
+
+    #[test]
+    fn dates_and_filter() {
+        assert_eq!(format_date(0), "-");
+        assert_eq!(format_date(86_400), "1970-01-02");
+        assert_eq!(format_date(1_796_515_200), "2026-12-06");
+        let e = sanmi_engine::userdict::Entry {
+            lang: sanmi_engine::Language::English,
+            reading: "Nagato".into(),
+            word: "Nagato".into(),
+            added: 0,
+        };
+        assert!(entry_matches(&e, ""));
+        assert!(entry_matches(&e, "naga"));
+        assert!(!entry_matches(&e, "x"));
     }
 }

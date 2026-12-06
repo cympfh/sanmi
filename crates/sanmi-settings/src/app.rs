@@ -21,6 +21,7 @@ enum Section {
     Keys,
     Layout,
     Display,
+    Dictionary,
 }
 
 /// A key being recorded for `action` (replacing binding `index`, or a new one).
@@ -55,6 +56,12 @@ struct App {
     /// Learned entries in the history file (None: unknown).
     history_count: Option<usize>,
     confirm_clear: bool,
+    /// The user dictionary as last read (None: not read yet).
+    dict: Option<sanmi_engine::userdict::Entries>,
+    dict_filter: String,
+    add_lang: sanmi_engine::Language,
+    add_reading: String,
+    add_word: String,
 }
 
 fn usage() -> ! {
@@ -171,6 +178,11 @@ impl App {
             allow_close: false,
             history_count: None,
             confirm_clear: false,
+            dict: None,
+            dict_filter: String::new(),
+            add_lang: sanmi_engine::Language::Japanese,
+            add_reading: String::new(),
+            add_word: String::new(),
         }
     }
 
@@ -721,6 +733,141 @@ impl App {
         }
     }
 
+    /// The user dictionary file next to the settings file.
+    fn dict_path(&self) -> PathBuf {
+        sanmi_engine::userdict::user_dict_path(
+            self.path.parent().unwrap_or(std::path::Path::new(".")),
+        )
+    }
+
+    fn dictionary_ui(&mut self, ui: &mut egui::Ui) {
+        use sanmi_engine::userdict::{self, language_label};
+        use sanmi_engine::Language;
+        ui.heading("ユーザー辞書");
+        ui.label(
+            "登録した単語は, その読みで変換するといつも最初の候補になり, 消えることはありません              (学習をオフにしても使われます). 英語の単語は綴りの補正を受けません.              入力中に Ctrl+R でも登録できます (読みを打って Ctrl+R, 単語を打って Enter).",
+        );
+        ui.label(
+            RichText::new(
+                "この画面での追加と削除はすぐにファイルに書き込まれます (「保存」は不要).",
+            )
+            .color(ACCENT),
+        );
+        let path = self.dict_path();
+        if self.dict.is_none() {
+            self.dict = Some(userdict::read_entries(&path));
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("単語を追加").strong());
+        let mut add = false;
+        ui.horizontal(|ui| {
+            for lang in [Language::Japanese, Language::Chinese, Language::English] {
+                ui.radio_value(&mut self.add_lang, lang, language_label(lang));
+            }
+        });
+        let hint = match self.add_lang {
+            Language::Japanese => "よみ (ひらがな)",
+            Language::Chinese => "ピンイン (声調なし, 例 nihao)",
+            Language::English => "綴り",
+        };
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.add_reading)
+                    .hint_text(hint)
+                    .desired_width(180.0),
+            );
+            ui.label("→");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.add_word)
+                    .hint_text("単語")
+                    .desired_width(220.0),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            add = ui.button("追加").clicked() || enter;
+        });
+        if add {
+            let lang = self.add_lang;
+            let reading = self.add_reading.trim().to_string();
+            let word = self.add_word.trim().to_string();
+            if !userdict::storable(lang, &userdict::normalize_reading(lang, &reading), &word) {
+                self.status = Some((
+                    "追加できません: 読みと単語を入れてください (中国語の読みはアルファベットだけ)"
+                        .into(),
+                    true,
+                ));
+            } else if userdict::add_to_file(&path, lang, &reading, &word) {
+                self.status = Some((format!("「{word}」を登録しました"), false));
+                self.add_reading.clear();
+                self.add_word.clear();
+                self.dict = None;
+            } else {
+                self.status = Some((
+                    "登録できませんでした (他のアプリが使用中かも). もう一度試してください".into(),
+                    true,
+                ));
+            }
+        }
+        ui.add_space(10.0);
+        let count = self.dict.as_ref().map_or(0, |d| d.len());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("登録済み: {count} 語")).strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.dict_filter)
+                    .hint_text("検索 (読み・単語)")
+                    .desired_width(200.0),
+            );
+            if ui.button("読み直す").clicked() {
+                self.dict = None;
+            }
+        });
+        let Some(entries) = self.dict.clone() else {
+            return;
+        };
+        if entries.is_empty() {
+            ui.label("まだ登録した単語はありません.");
+            return;
+        }
+        let mut remove = None;
+        egui::Grid::new("user_dict")
+            .striped(true)
+            .num_columns(5)
+            .spacing(egui::vec2(16.0, 4.0))
+            .show(ui, |ui| {
+                ui.label(RichText::new("言語").strong());
+                ui.label(RichText::new("読み").strong());
+                ui.label(RichText::new("単語").strong());
+                ui.label(RichText::new("登録日").strong());
+                ui.label("");
+                ui.end_row();
+                // Newest first.
+                for e in entries
+                    .iter()
+                    .rev()
+                    .filter(|e| sanmi_settings::entry_matches(e, &self.dict_filter))
+                {
+                    ui.label(language_label(e.lang));
+                    ui.label(&e.reading);
+                    ui.label(&e.word);
+                    ui.label(sanmi_settings::format_date(e.added));
+                    if ui.button("削除").clicked() {
+                        remove = Some(e.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(e) = remove {
+            if userdict::remove_from_file(&path, e.lang, &e.reading, &e.word) {
+                self.status = Some((format!("「{}」を削除しました", e.word), false));
+            } else {
+                self.status = Some((
+                    "削除できませんでした (他のアプリが使用中かも). もう一度試してください".into(),
+                    true,
+                ));
+            }
+            self.dict = None;
+        }
+    }
+
     fn close_modal(&mut self, ctx: &egui::Context) {
         if !self.confirm_close {
             return;
@@ -814,6 +961,7 @@ impl eframe::App for App {
                 (Section::Keys, "キー割り当て"),
                 (Section::Layout, "キー配列"),
                 (Section::Display, "表示"),
+                (Section::Dictionary, "ユーザー辞書"),
             ] {
                 ui.selectable_value(&mut self.section, s, RichText::new(label).size(17.0));
                 ui.add_space(4.0);
@@ -830,6 +978,7 @@ impl eframe::App for App {
                 Section::Keys => self.keys_ui(ui),
                 Section::Layout => self.layout_ui(ui),
                 Section::Display => self.display_ui(ui),
+                Section::Dictionary => self.dictionary_ui(ui),
             });
         });
 

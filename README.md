@@ -23,20 +23,21 @@ sanmi is **x64 (64-bit) only**.
 |---|---|
 | Ctrl+J | convert the word as Japanese. Again: next candidate |
 | Ctrl+K | convert the word as Chinese (pinyin, 简拼). Again: next candidate |
-| Ctrl+E | convert the word as English: back to the raw letters, undoing a conversion (later: spelling candidates, raw first). Enter commits |
+| Ctrl+E | convert the word as English: back to the raw letters, undoing a conversion. Again: spelling corrections (the raw spelling stays first). Enter commits |
 | Ctrl+I | convert to full-width katakana (while converting: the focused phrase only) |
 | Ctrl+O | convert to half-width katakana (likewise) |
 | Space | type a space (whatever is shown stays as is) |
 | Enter | commit what is shown |
 | Shift+Enter | commit the raw keys (Ctrl+E, then Enter) |
 | Shift (hold) | show the kana reading (display only) |
-| Down, Tab / Up, Shift+Tab | while converting: next / previous candidate of the focused phrase |
+| Down, Tab, Ctrl+N / Up, Shift+Tab, Ctrl+P | while converting: next / previous candidate of the focused phrase (wraps around) |
 | Left / Right | while converting: focus the previous / next phrase |
 | Shift+Left / Shift+Right | while converting: shrink / extend the focused phrase |
 | 1-9 | while converting: pick from the candidate window (then the next phrase; on the last phrase, commit) |
 | PageUp / PageDown | while converting: previous / next candidate page |
 | Backspace | delete the last keystroke; while converting: back to the keys as typed |
 | Escape | cancel; while converting: back to the keys as typed |
+| Ctrl+R | register the word in the user dictionary (see below) |
 
 Conversion splits Japanese into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing a letter while converting commits the conversion and starts a new word. Alt keys are not bound by default and always reach the application.
 
@@ -46,10 +47,19 @@ All bindings are configurable in `config.toml`. Space has no binding by default.
 
 What you commit from a conversion is remembered per phrase, reading and language (Japanese and Chinese; English stays raw). The chosen surface becomes the first candidate next time (more uses and more recent use rank higher), and a phrase you chose also acts as a dictionary entry, so it shapes whole sentences and their segmentation. The history (at most 10,000 entries, least recently used dropped first) is `%APPDATA%\sanmi\history`, a plain TSV file. Every app shares it: saves merge under a lock file and other processes reload it when it changes. Nothing is learned in password fields. `[learning] enabled = false` turns learning off (the history is kept); the settings screen has the toggle and a button that erases the history.
 
+### User dictionary
+
+Register a word on the spot, SKK style: type its reading, press Ctrl+R, type the word, press Enter. The composition shows `[登録] reading：word` meanwhile (`[登録 中]` for Chinese, `[登録 英]` for English). The word is typed with sanmi itself: every conversion key works inside, and Ctrl+R inside registers another word (nested, `[[登録]]`). Enter registers the word and commits it to the document; Escape returns to the composition as it was before Ctrl+R; Enter with an empty word does the same. The registration line itself never reaches the document, even if focus moves away (then the text shown before Ctrl+R is left).
+
+- The language is that of the last conversion of the composition (Ctrl+J Japanese, Ctrl+K Chinese, Ctrl+E English); Japanese if it was not converted. The reading is the kana, the toneless pinyin letters, or the English spelling.
+- English registration starts with the spelling already typed as the word, so Ctrl+E Ctrl+R Enter registers a word (a name, say) that is never spell-corrected again. A different word (`btw` → `by the way`) becomes the second Ctrl+E candidate, after the spelling.
+- Registered words come first for their reading, also inside longer Japanese and Chinese input, are never dropped, and work with learning off. When Ctrl+J (or Ctrl+K) finds nothing but kana (or the letters), a small window above the composition shows "Ctrl+R で登録".
+- Ctrl+R with nothing composed goes to the application (browser reload still works).
+- The words are in `%APPDATA%\sanmi\user_dict.tsv` (`lang TAB reading TAB word TAB added`), written under a lock file like the history and shared by every app. The settings screen (ユーザー辞書) lists, searches, adds and deletes them.
+
 ## Planned
 
 - A merged candidate list across Japanese, Chinese and English, with segments that may mix languages
-- English spelling correction that only adds candidates; the raw spelling stays the first English candidate
 
 ## Design
 

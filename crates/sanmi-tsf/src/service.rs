@@ -88,6 +88,7 @@ impl TextService_Impl {
             engine.set_dictionary(settings::dictionary());
             engine.set_chinese_dictionary(settings::chinese_dictionary());
             engine.set_learner(settings::learner());
+            engine.set_user_dict(settings::user_dict());
             engine.set_english_dictionary(settings::english_dictionary());
             st.engine = Some(engine);
             st.eaten.clear();
@@ -628,7 +629,12 @@ impl Document for TsfDocument<'_> {
     }
 
     fn final_text(&self) -> Option<String> {
-        self.svc.state.borrow().engine.as_ref().map(|e| e.display())
+        self.svc
+            .state
+            .borrow()
+            .engine
+            .as_ref()
+            .map(|e| e.final_text())
     }
 
     fn learn_and_reset_engine(&mut self) {
@@ -717,11 +723,31 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 }
 
 impl ITfCompositionSink_Impl for TextService_Impl {
-    fn OnCompositionTerminated(&self, _ec: u32, _comp: Ref<ITfComposition>) -> Result<()> {
+    fn OnCompositionTerminated(&self, ec: u32, comp: Ref<ITfComposition>) -> Result<()> {
         // The application ended the composition (e.g. focus moved). Whatever
         // text is shown stays in the document; drop our state.
         self.hide_candidates();
         self.hide_hints();
+        // Except a registration line (`[登録] ...`): put back what was
+        // there before Ctrl+R.
+        let fallback = {
+            let st = self.state.borrow();
+            st.engine
+                .as_ref()
+                .filter(|e| e.is_registering())
+                .map(|e| e.final_text())
+        };
+        if let (Some(text), Some(comp)) = (fallback, comp.as_ref()) {
+            unsafe {
+                if let Ok(range) = comp.GetRange() {
+                    let _ = range.SetText(ec, 0, &wide(&text));
+                    let ctx = self.state.borrow().composition_ctx.clone();
+                    if let Some(prop) = ctx.and_then(|c| c.GetProperty(&GUID_PROP_ATTRIBUTE).ok()) {
+                        let _ = prop.Clear(ec, &range);
+                    }
+                }
+            }
+        }
         let mut st = self.state.borrow_mut();
         st.composition = None;
         st.composition_ctx = None;
