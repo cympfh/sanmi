@@ -42,6 +42,14 @@ hint = "ja+zh"
 [learning]
 enabled = true
 
+# The taskbar indicator has two icons: the sanmi mark, and a mode icon
+# to its left. sanmi converts on demand (Ctrl+J / Ctrl+K / Ctrl+E), so the
+# mode icon shows the language of the last conversion (あ / 中 / A; あ
+# until you convert). Click it to open the settings.
+# false: the mode icon is the plain sanmi mark.
+[taskbar]
+mode_indicator = true
+
 # User dictionary: words you register (Ctrl+R while typing, or the
 # settings screen) are kept in %APPDATA%\sanmi\user_dict.tsv. They always
 # come first for their reading, are never forgotten, and work even with

@@ -556,6 +556,29 @@ fn ctrl_k_converts_without_committing() {
 }
 
 #[test]
+fn the_indicator_mode_follows_the_conversion_language() {
+    use crate::mode::Mode;
+    let mut i = ime();
+    // Nothing converted yet: no conversion language to show.
+    i.typ(KONNICHIWA);
+    assert_eq!(Mode::of_engine(&i.engine), None);
+    i.ctrl('j');
+    assert_eq!(Mode::of_engine(&i.engine), Some(Mode::Japanese));
+    i.key(Key::Enter);
+    // Committed: nothing in progress, the shown mode stays what it was.
+    assert_eq!(Mode::of_engine(&i.engine), None);
+    i.typ("nihao").ctrl('k');
+    assert_eq!(Mode::of_engine(&i.engine), Some(Mode::Chinese));
+    i.key(Key::Enter);
+    i.typ("hello").ctrl('e');
+    assert_eq!(Mode::of_engine(&i.engine), Some(Mode::English));
+    i.key(Key::Enter);
+    // Katakana conversion is Japanese.
+    i.typ(KONNICHIWA).ctrl('i');
+    assert_eq!(Mode::of_engine(&i.engine), Some(Mode::Japanese));
+}
+
+#[test]
 fn katakana_chords_convert_without_committing() {
     let mut i = ime();
     i.typ(KONNICHIWA).ctrl('i');

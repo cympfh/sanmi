@@ -138,6 +138,7 @@ pub struct Engine {
     hint: HintMode,
     syllable_separator: Option<char>,
     punct: PunctSettings,
+    mode_indicator: bool,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
@@ -324,6 +325,7 @@ impl Engine {
             hint: config.hint,
             syllable_separator: config.syllable_separator,
             punct: config.punct,
+            mode_indicator: config.mode_indicator,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
@@ -527,6 +529,7 @@ impl Engine {
         self.syllable_separator = config.syllable_separator;
         self.learning = config.learning;
         self.punct = config.punct;
+        self.mode_indicator = config.mode_indicator;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -536,6 +539,17 @@ impl Engine {
 
     pub fn composition(&self) -> &Composition {
         &self.comp
+    }
+
+    /// Whether the taskbar mode icon follows the conversion language
+    /// (`[taskbar] mode_indicator`).
+    pub fn mode_indicator(&self) -> bool {
+        self.mode_indicator
+    }
+
+    /// The language of the conversion in progress (none unless converting).
+    pub fn conversion_language(&self) -> Option<Language> {
+        self.conv.as_ref().map(|c| c.language)
     }
 
     pub fn is_composing(&self) -> bool {

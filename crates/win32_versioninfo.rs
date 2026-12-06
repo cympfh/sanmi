@@ -8,6 +8,10 @@ use std::process::Command;
 
 pub struct VersionResource<'a> {
     pub icon: &'a Path,
+    /// More icon resources `(resource id, .ico)`. They get ids above the main
+    /// icon's, so the main icon stays icon index 0 of the file (what the
+    /// registered profile points at).
+    pub extra_icons: &'a [(u16, &'a Path)],
     pub original_filename: &'a str,
     pub file_description: &'a str,
     /// `1` = application, `2` = DLL (`VFT_APP` / `VFT_DLL`).
@@ -114,8 +118,19 @@ pub fn compile(res: &VersionResource<'_>) {
     let ico = res.icon.display().to_string().replace('\\', "/");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let rc = out.join("version.rc");
+    let extra: String = res
+        .extra_icons
+        .iter()
+        .map(|(id, p)| {
+            format!(
+                "{id} ICON \"{}\"\n",
+                p.display().to_string().replace('\\', "/")
+            )
+        })
+        .collect();
     let body = format!(
         "101 ICON \"{ico}\"\n\
+         {extra}\
          \n\
          1 VERSIONINFO\n\
          FILEVERSION {a},{b},{c},{d}\n\

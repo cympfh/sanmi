@@ -21,6 +21,7 @@ use crate::flow::{self, Document, Edit, Style};
 use crate::globals::{wide, DllRef, GUID_ATTR_CONVERTED, GUID_ATTR_INPUT, GUID_ATTR_SEGMENT};
 use crate::hintwin::HintWindow;
 use crate::langbar::LangBarButton;
+use crate::mode::Mode;
 use crate::sta::StaCell;
 use crate::{keyconv, settings};
 
@@ -54,8 +55,8 @@ struct State {
     layout_sink: Option<(ITfSource, u32)>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
-    /// The taskbar icon (right click: settings).
-    langbar: Option<ITfLangBarItemButton>,
+    /// The taskbar mode icon (click: settings).
+    langbar: Option<ComObject<LangBarButton>>,
     /// The settings file the engine was built from, and when it was last
     /// checked for changes.
     config_stamp: Option<settings::Stamp>,
@@ -121,10 +122,21 @@ impl TextService_Impl {
             st.segment_atom = Some(segment);
         }
         // The taskbar icon is optional; failing to add it is not fatal.
-        if let Ok(items) = thread_mgr.cast::<ITfLangBarItemMgr>() {
-            let button = LangBarButton::create();
-            if unsafe { items.AddItem(&button) }.is_ok() {
-                self.state.borrow_mut().langbar = Some(button);
+        // Only once per text service (TSF could activate it again without a
+        // deactivation in between), so the indicator never shows it twice.
+        let follow = self
+            .state
+            .borrow()
+            .engine
+            .as_ref()
+            .is_none_or(|e| e.mode_indicator());
+        if self.state.borrow().langbar.is_none() {
+            if let Ok(items) = thread_mgr.cast::<ITfLangBarItemMgr>() {
+                let button = LangBarButton::create(follow);
+                let item: ITfLangBarItemButton = button.to_interface();
+                if unsafe { items.AddItem(&item) }.is_ok() {
+                    self.state.borrow_mut().langbar = Some(button);
+                }
             }
         }
         Ok(())
@@ -171,8 +183,14 @@ impl TextService_Impl {
         }
         st.config_stamp = Some(stamp);
         let config = settings::load();
+        let follow = config.mode_indicator;
         if let Some(e) = st.engine.as_mut() {
             e.set_config(config);
+        }
+        let langbar = st.langbar.clone();
+        drop(st);
+        if let Some(button) = langbar {
+            button.set_follow_mode(follow);
         }
         settings::debug_log("sanmi: settings reloaded");
     }
@@ -198,8 +216,9 @@ impl TextService_Impl {
         let langbar = self.state.borrow_mut().langbar.take();
         if let (Some(tm), Some(button)) = (thread_mgr.as_ref(), langbar) {
             if let Ok(items) = tm.cast::<ITfLangBarItemMgr>() {
+                let item: ITfLangBarItemButton = button.to_interface();
                 unsafe {
-                    let _ = items.RemoveItem(&button);
+                    let _ = items.RemoveItem(&item);
                 }
             }
         }
@@ -233,16 +252,25 @@ impl TextService_Impl {
         let Some(ev) = keyconv::translate(wparam, lparam) else {
             return Ok(false);
         };
+        let mode;
         let edit = {
             let mut st = self.state.borrow_mut();
             let Some(engine) = st.engine.as_mut() else {
                 return Ok(false);
             };
-            flow::key_edit(engine, &ev, keyconv::modifiers().shift)
+            let edit = flow::key_edit(engine, &ev, keyconv::modifiers().shift);
+            mode = Mode::of_engine(engine);
+            edit
         };
         let Some(edit) = edit else {
             return Ok(false);
         };
+        if let Some(mode) = mode {
+            let langbar = self.state.borrow().langbar.clone();
+            if let Some(button) = langbar {
+                button.note_mode(mode);
+            }
+        }
         self.state
             .borrow_mut()
             .eaten
