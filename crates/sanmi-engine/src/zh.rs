@@ -40,6 +40,7 @@ use std::sync::Arc;
 use crate::dict::DictError;
 use crate::learn::WordIndex;
 use crate::numerals;
+use crate::punct::PunctMap;
 
 const MAGIC: &[u8; 8] = b"SANMIZH\0";
 const VERSION: u32 = 2;
@@ -633,18 +634,10 @@ impl Walker<'_> {
     }
 }
 
-fn punct(c: char) -> char {
-    match c {
-        ',' => '，',
-        '.' => '。',
-        '?' => '？',
-        '!' => '！',
-        ':' => '：',
-        ';' => '；',
-        '(' => '（',
-        ')' => '）',
-        '\\' => '、',
-        c => c,
+fn punct(c: char, map: Option<&PunctMap>) -> String {
+    match map {
+        Some(m) => m.map_char(c),
+        None => PunctMap::zh_default().map_char(c),
     }
 }
 
@@ -750,11 +743,33 @@ fn learned_edges(
 }
 
 /// All words found in `input`, plus pass-through edges for every character.
+/// Splits `start..end` so each punctuation character is its own span
+/// and neighbouring non-punctuation stays together.
+fn split_range_on_punct(letters: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end {
+        if crate::punct::is_punct_char(letters[i]) {
+            out.push((i, i + 1));
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < end && !crate::punct::is_punct_char(letters[j]) {
+            j += 1;
+        }
+        out.push((i, j));
+        i = j;
+    }
+    out
+}
+
 fn edges(
     dict: Option<&ZhDictionary>,
     input: &Input,
     split: &[bool],
     user: Option<&WordIndex>,
+    punct_map: Option<&PunctMap>,
 ) -> Vec<Edge> {
     let n = input.chars.len();
     let mut out = Vec::new();
@@ -821,7 +836,7 @@ fn edges(
             surface: if numeric_punct {
                 c.to_string()
             } else {
-                punct(c).to_string()
+                punct(c, punct_map)
             },
             known: false,
             sylends: vec![i + 1],
@@ -881,13 +896,25 @@ impl ZhLattice {
         separator: Option<char>,
         user: Option<&WordIndex>,
     ) -> Option<Self> {
+        Self::with_user_punct(dict, pinyin, separator, user, None)
+    }
+
+    /// [`with_user`] with a punctuation map. `None` uses the default
+    /// Chinese full-width table.
+    pub fn with_user_punct(
+        dict: Option<&ZhDictionary>,
+        pinyin: &str,
+        separator: Option<char>,
+        user: Option<&WordIndex>,
+        punct_map: Option<&PunctMap>,
+    ) -> Option<Self> {
         let input = Input::with_separator(pinyin, separator);
         let n = input.chars.len();
         if n == 0 {
             return None;
         }
         let split = split_boundaries(dict, &input);
-        let edges = edges(dict, &input, &split, user);
+        let edges = edges(dict, &input, &split, user, punct_map);
         let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         for (i, e) in edges.iter().enumerate() {
@@ -1006,25 +1033,29 @@ impl ZhLattice {
     }
 
     /// The best conversion of letters `start..end` as phrases (spans). Each
-    /// dictionary word is a phrase; runs of unconverted letters and
-    /// punctuation form one. Without a dictionary: one phrase.
+    /// dictionary word is a phrase; runs of unconverted letters form one.
+    /// Punctuation is always its own phrase. Without a dictionary: one
+    /// phrase, unless it contains punctuation, which still splits it.
     pub fn phrases(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
         let end = end.min(self.n);
         if start >= end {
             return Vec::new();
         }
         if !self.has_dict {
-            return vec![(start, end)];
+            return split_range_on_punct(&self.letters, start, end);
         }
         let mut out: Vec<(usize, usize)> = Vec::new();
         let mut prev_known = true;
+        let mut prev_punct = false;
         for ei in self.best_path(start, end) {
             let e = &self.edges[ei];
+            let punct = crate::punct::is_punct_surface(&e.surface);
             match out.last_mut() {
-                Some(last) if !e.known && !prev_known => last.1 = e.end,
+                Some(last) if !e.known && !prev_known && !punct && !prev_punct => last.1 = e.end,
                 _ => out.push((e.start, e.end)),
             }
             prev_known = e.known;
+            prev_punct = punct;
         }
         out
     }
@@ -1181,7 +1212,20 @@ pub fn convert_user(
     separator: Option<char>,
     user: Option<&WordIndex>,
 ) -> Vec<String> {
-    match ZhLattice::with_user(dict, pinyin, separator, user) {
+    convert_user_punct(dict, pinyin, limit, separator, user, None)
+}
+
+/// [`convert_user`] with a punctuation map. `None` uses the default
+/// Chinese full-width table.
+pub fn convert_user_punct(
+    dict: Option<&ZhDictionary>,
+    pinyin: &str,
+    limit: usize,
+    separator: Option<char>,
+    user: Option<&WordIndex>,
+    punct_map: Option<&PunctMap>,
+) -> Vec<String> {
+    match ZhLattice::with_user_punct(dict, pinyin, separator, user, punct_map) {
         Some(l) => l.candidates(0, l.len(), limit),
         None => Vec::new(),
     }
@@ -1431,5 +1475,33 @@ pub(crate) mod tests {
         assert_eq!(strip_tones("lǜ").as_deref(), Some("lv"));
         assert_eq!(strip_tones("nǚ").as_deref(), Some("nv"));
         assert_eq!(strip_tones("x1"), None);
+    }
+
+    #[test]
+    fn punctuation_splits_phrases() {
+        let d = fixture();
+        let l = ZhLattice::new(Some(&d), "nihao,zai").unwrap();
+        assert_eq!(words(&l, 0, l.len()), ["你好", "，", "在"]);
+        // Unknown letters after a comma do not glue onto it.
+        let l = ZhLattice::new(Some(&d), "nihao,qqq").unwrap();
+        assert_eq!(words(&l, 0, l.len()), ["你好", "，", "qqq"]);
+        let l = ZhLattice::new(None, "ab,cd").unwrap();
+        assert_eq!(l.phrases(0, l.len()), [(0, 2), (2, 3), (3, 5)]);
+        assert_eq!(l.candidates(0, l.len(), 3)[0], "ab，cd");
+    }
+
+    #[test]
+    fn punctuation_map_overrides_fullwidth() {
+        let d = fixture();
+        let half = crate::punct::PunctMap::from_pairs(crate::punct::ZhPreset::Halfwidth.pairs());
+        assert_eq!(
+            convert_user_punct(Some(&d), "nihao,", 2, Some('\''), None, Some(&half))[0],
+            "你好,"
+        );
+        let quotes = crate::punct::PunctMap::from_pairs(crate::punct::ZhPreset::Quotes.pairs());
+        assert_eq!(
+            convert_user_punct(Some(&d), "[nihao]", 2, Some('\''), None, Some(&quotes))[0],
+            "“你好”"
+        );
     }
 }

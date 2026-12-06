@@ -14,6 +14,7 @@ pub mod keys;
 pub mod layout;
 pub mod learn;
 pub mod numerals;
+pub mod punct;
 pub mod userdict;
 pub mod zh;
 
@@ -37,5 +38,6 @@ pub use learn::{
     history_location, history_location_from_env, HistoryLocation, Learner, SharedLearner, Snapshot,
     WordIndex,
 };
+pub use punct::{JaPreset, PunctMap, PunctSettings, ZhPreset};
 pub use userdict::{SharedUserDict, UserDict};
 pub use zh::ZhDictionary;

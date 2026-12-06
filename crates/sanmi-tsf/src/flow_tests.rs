@@ -1101,3 +1101,56 @@ fn numeral_hints_stay_out_of_the_document() {
     i.key(Key::Enter);
     i.assert_doc("123", None);
 }
+
+#[test]
+fn punctuation_follows_the_conversion_language() {
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    i.typ("kanji,henkan").ctrl('j');
+    i.assert_doc("", Some("漢字、変換"));
+    let texts: Vec<_> = i
+        .engine
+        .conversion()
+        .unwrap()
+        .segments
+        .iter()
+        .map(|s| s.current().to_string())
+        .collect();
+    assert_eq!(texts, ["漢字", "、", "変換"], "{texts:?}");
+    i.key(Key::Enter);
+    i.assert_doc("漢字、変換", None);
+
+    let mut i = ime();
+    i.typ("nihao,");
+    i.assert_doc("", Some("nihao,"));
+    assert!(i.app.hints_shown);
+    i.ctrl('k');
+    i.assert_doc("", Some("你好，"));
+    i.key(Key::Enter);
+    i.assert_doc("你好，", None);
+
+    let mut i = ime();
+    i.typ("hello,").ctrl('e');
+    i.assert_doc("", Some("hello,"));
+    i.key(Key::Enter);
+    i.assert_doc("hello,", None);
+}
+
+#[test]
+fn punctuation_preset_is_applied_in_the_document() {
+    let mut i = ime_with(
+        "[layout.japanese]\n\
+         table = \"builtin:romaji\"\n\
+         [punctuation.ja]\n\
+         preset = \"comma-maru\"\n",
+    );
+    i.typ("kanji,").ctrl('j');
+    i.assert_doc("", Some("漢字，"));
+    i.key(Key::Enter);
+    i.assert_doc("漢字，", None);
+
+    let mut i = ime_with("[punctuation.zh]\npreset = \"halfwidth\"\n");
+    i.typ("nihao,").ctrl('k');
+    i.assert_doc("", Some("你好,"));
+    i.key(Key::Enter);
+    i.assert_doc("你好,", None);
+}

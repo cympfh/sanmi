@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use sanmi_engine::config::{ConfigFile, KeysSection, DEFAULT_TOML};
-use sanmi_engine::{Config, DisplayMode, HintMode, KeySpec};
+use sanmi_engine::{Config, DisplayMode, HintMode, JaPreset, KeySpec, ZhPreset};
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 /// One configurable action, with its Japanese label for the screen.
@@ -173,6 +173,14 @@ pub struct Model {
     pub syllable_separator: String,
     /// `[learning] enabled`.
     pub learning: bool,
+    /// `[punctuation.ja] preset`.
+    pub ja_punct_preset: String,
+    /// `[punctuation.ja.custom]`.
+    pub ja_punct_custom: BTreeMap<String, String>,
+    /// `[punctuation.zh] preset`.
+    pub zh_punct_preset: String,
+    /// `[punctuation.zh.custom]`.
+    pub zh_punct_custom: BTreeMap<String, String>,
 }
 
 /// Default kana table spec (as written in `default.toml`).
@@ -233,6 +241,20 @@ impl Model {
             hint: file.display.hint,
             syllable_separator: file.syllable_separator,
             learning: file.learning.enabled,
+            ja_punct_preset: file
+                .punctuation
+                .ja
+                .preset
+                .clone()
+                .unwrap_or_else(|| JaPreset::DEFAULT.as_toml().to_string()),
+            ja_punct_custom: file.punctuation.ja.custom.clone(),
+            zh_punct_preset: file
+                .punctuation
+                .zh
+                .preset
+                .clone()
+                .unwrap_or_else(|| ZhPreset::DEFAULT.as_toml().to_string()),
+            zh_punct_custom: file.punctuation.zh.custom.clone(),
         })
     }
 
@@ -451,6 +473,32 @@ fn table_at<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Result<&'a mut Table
     Ok(t)
 }
 
+fn apply_custom_map(
+    doc: &mut DocumentMut,
+    path: &[&str],
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    if old == new {
+        return Ok(());
+    }
+    let t = table_at(doc, path)?;
+    let stale: Vec<String> = t
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .filter(|k| !new.contains_key(k))
+        .collect();
+    for k in stale {
+        t.remove(&k);
+    }
+    for (from, to) in new {
+        if t.get(from).and_then(Item::as_str) != Some(to.as_str()) {
+            set_value(t, from, Value::from(to.as_str()));
+        }
+    }
+    Ok(())
+}
+
 /// Writes into `doc_text` (the current settings file; may be empty) every
 /// setting that differs between `old` and `new`, and nothing else.
 pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> {
@@ -484,6 +532,26 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
         let t = table_at(&mut doc, &["learning"])?;
         set_value(t, "enabled", Value::from(new.learning));
     }
+    if old.ja_punct_preset != new.ja_punct_preset {
+        let t = table_at(&mut doc, &["punctuation", "ja"])?;
+        set_value(t, "preset", Value::from(new.ja_punct_preset.as_str()));
+    }
+    apply_custom_map(
+        &mut doc,
+        &["punctuation", "ja", "custom"],
+        &old.ja_punct_custom,
+        &new.ja_punct_custom,
+    )?;
+    if old.zh_punct_preset != new.zh_punct_preset {
+        let t = table_at(&mut doc, &["punctuation", "zh"])?;
+        set_value(t, "preset", Value::from(new.zh_punct_preset.as_str()));
+    }
+    apply_custom_map(
+        &mut doc,
+        &["punctuation", "zh", "custom"],
+        &old.zh_punct_custom,
+        &new.zh_punct_custom,
+    )?;
     if old.japanese_table != new.japanese_table {
         let t = table_at(&mut doc, &["layout", "japanese"])?;
         set_value(t, "table", Value::from(new.japanese_table.as_str()));
@@ -883,6 +951,28 @@ mod tests {
         newer.remap.get_mut("japanese").unwrap().clear();
         let out2 = apply(&out, &new, &newer).unwrap();
         assert!(!out2.contains("q = "), "{out2}");
+        assert_eq!(Model::from_toml(&out2).unwrap(), newer);
+    }
+
+    #[test]
+    fn punctuation_roundtrip() {
+        let old = Model::defaults();
+        assert_eq!(old.ja_punct_preset, "ten-maru");
+        assert_eq!(old.zh_punct_preset, "fullwidth");
+        assert!(old.ja_punct_custom.is_empty() && old.zh_punct_custom.is_empty());
+        let mut new = old.clone();
+        new.ja_punct_preset = "comma-maru".into();
+        new.ja_punct_custom.insert(",".into(), "，".into());
+        new.zh_punct_preset = "quotes".into();
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(out.contains("preset = \"comma-maru\""), "{out}");
+        assert!(out.contains("preset = \"quotes\""), "{out}");
+        assert_eq!(Model::from_toml(&out).unwrap(), new);
+        Config::from_toml_str(&out, Path::new(".")).unwrap();
+        // Clearing a custom key removes the line.
+        let mut newer = new.clone();
+        newer.ja_punct_custom.clear();
+        let out2 = apply(&out, &new, &newer).unwrap();
         assert_eq!(Model::from_toml(&out2).unwrap(), newer);
     }
 

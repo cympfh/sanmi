@@ -126,7 +126,7 @@ On a test machine, `launch-install.cmd` (in the artifact) installs, runs the smo
 
 ## Settings
 
-Right-click the sanmi icon in the taskbar (the input indicator next to the clock) and pick **設定...**. The settings screen (`sanmi-settings.exe`) edits key bindings (press a key to record it), the kana table and key remaps per language, and display options. Saving writes only what you changed into `%APPDATA%\sanmi\config.toml` (comments are kept; the previous file is kept as `config.toml.bak`). The IME reads the file again when it changes, at the start of the next input; apps need no restart.
+Right-click the sanmi icon in the taskbar (the input indicator next to the clock) and pick **設定...**. The settings screen (`sanmi-settings.exe`) edits key bindings (press a key to record it), the kana table and key remaps per language, display options, and punctuation (a preset per language, plus per-key overrides). Saving writes only what you changed into `%APPDATA%\sanmi\config.toml` (comments are kept; the previous file is kept as `config.toml.bak`). The IME reads the file again when it changes, at the start of the next input; apps need no restart.
 
 The file can also be edited by hand: `%APPDATA%\sanmi\config.toml`. To type Japanese with ordinary romaji:
 
@@ -142,6 +142,21 @@ shift_preview_raw = false
 ```
 
 Kana tables use the Google IME romaji table format (`input<TAB>output[<TAB>next]`).
+
+Punctuation is configured per language. Typed punctuation is rewritten according to the conversion chord: Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings, the previous defaults stay in effect (Japanese `、。`「」〜, Chinese `，。？！：；（）` and `\` → `、`).
+
+```toml
+[punctuation.ja]
+preset = "comma-maru"          # ten-maru (default) | comma-maru | comma-dot | halfwidth
+
+[punctuation.ja.custom]
+"," = "，"                     # overrides the preset
+
+[punctuation.zh]
+preset = "fullwidth"           # fullwidth (default) | halfwidth | quotes
+```
+
+Japanese presets: `ten-maru` is `、。`「」〜 (the kana-table default); `comma-maru` is official `，。` plus full-width `！？・：；（）`; `comma-dot` is `，．` with the same extras; `halfwidth` keeps `, . [ ]` and the other listed marks ASCII. Chinese `fullwidth` is the previous conversion table; `halfwidth` leaves those keys ASCII; `quotes` adds `[ ]` → `“”` and `< >` → `《》`.
 
 ## License
 

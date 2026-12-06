@@ -82,6 +82,41 @@ base = "qwerty"
 [layout.english.remap]
 
 # ---------------------------------------------------------------------------
+# Punctuation (Japanese and Chinese)
+#
+# Typed punctuation is converted with the chord's language: Ctrl+J uses
+# [punctuation.ja], Ctrl+K uses [punctuation.zh], Ctrl+E stays ASCII.
+# The Japanese map also applies to the kana reading (display_default =
+# "kana", and the Shift preview). Floating hints follow the same maps.
+# English is always ASCII and has no section.
+#
+# Custom keys override the preset. Each key is one character.
+#
+# Japanese presets:
+#   "ten-maru"    、。 「」 〜           (default; same as the kana tables)
+#   "comma-maru"  ，。 「」 〜 ！？・：；（）
+#   "comma-dot"   ，． 「」 〜 ！？・：；（）
+#   "halfwidth"   , . [ ] ~ ! ? / : ; ( )
+#   z/ z. z, z[ z] in the kana table are unchanged (・ … ‥ 『 』).
+#
+# Chinese presets:
+#   "fullwidth"   ，。？！：；（） and \ → 、   (default)
+#   "halfwidth"   the same keys, left as ASCII
+#   "quotes"      fullwidth plus [ ] → “” and < > → 《》
+# ---------------------------------------------------------------------------
+
+[punctuation.ja]
+preset = "ten-maru"
+
+[punctuation.ja.custom]
+# "," = "，"
+
+[punctuation.zh]
+preset = "fullwidth"
+
+[punctuation.zh.custom]
+
+# ---------------------------------------------------------------------------
 # Key bindings (active while a composition is shown)
 #
 # Each action takes a list of keys. Syntax: [Ctrl+][Alt+][Win+][Shift+]Key
