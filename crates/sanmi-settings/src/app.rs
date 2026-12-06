@@ -1154,8 +1154,8 @@ impl App {
         use sanmi_settings::{format_date, format_version};
         ui.heading("sanmi-dict (自分用の単語表)");
         ui.label(
-            "Mozc と SudachiDict にない言葉を集めた, 自分用の単語表です (https://github.com/cympfh/sanmi-dict). \
-             優先度はいちばん低く, 同じ読みに別の候補があるときは必ずその後ろに出ます. \
+            "自分で書き足していく単語表です (https://github.com/cympfh/sanmi-dict). \
+             語ごとにコストを持っていて, ほかの辞書の語とコストで混ざって並びます. \
              ユーザー辞書 (Ctrl+R で登録した単語) はこれより先に出ます.",
         );
         ui.checkbox(&mut self.model.sanmi_dict, "sanmi-dict を使う");
