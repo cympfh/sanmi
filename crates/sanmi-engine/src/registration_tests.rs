@@ -96,6 +96,13 @@ fn ctrl_r_registers_a_japanese_word_and_commits_it() {
         Response::Update { .. }
     ));
     assert_eq!(e.display(), "[登録] さんみ：漢字x");
+    // Enter with an inner composition only confirms it into the word.
+    assert!(matches!(
+        e.handle_key(&key(Key::Enter)),
+        Response::Update { .. }
+    ));
+    assert!(e.is_registering());
+    assert_eq!(e.display(), "[登録] さんみ：漢字x");
     assert_eq!(commit(&mut e), "漢字x");
     assert!(!e.is_composing());
     assert!(d
@@ -162,6 +169,34 @@ fn backspace_and_empty_word() {
 }
 
 #[test]
+fn enter_confirms_a_conversion_into_the_word_then_registers() {
+    let d = dict();
+    let mut e = engine(&d);
+    type_str(&mut e, "sanmi");
+    e.handle_key(&ctrl('r'));
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(e.display(), "[登録] さんみ：漢字");
+    // This Enter used to register and commit "漢字" at once.
+    assert!(matches!(
+        e.handle_key(&key(Key::Enter)),
+        Response::Update { .. }
+    ));
+    assert!(e.is_registering());
+    assert_eq!(e.display(), "[登録] さんみ：漢字");
+    // Inner composition is gone; the word is the confirmed text.
+    assert!(e.composition().is_empty());
+    assert!(e.conversion().is_none());
+    assert_eq!(e.segment_view(), None);
+    assert_eq!(commit(&mut e), "漢字");
+    assert!(d
+        .lock()
+        .unwrap()
+        .entries()
+        .contains(Language::Japanese, "さんみ", "漢字"));
+}
+
+#[test]
 fn language_follows_the_last_conversion() {
     let d = dict();
     let mut e = engine(&d);
@@ -171,6 +206,12 @@ fn language_follows_the_last_conversion() {
     assert_eq!(e.display(), "[登録 中] sanmi：");
     type_str(&mut e, "nihao");
     e.handle_key(&ctrl('k'));
+    // Enter confirms 你好 into the word; a second Enter registers it.
+    assert!(matches!(
+        e.handle_key(&key(Key::Enter)),
+        Response::Update { .. }
+    ));
+    assert_eq!(e.display(), "[登録 中] sanmi：你好");
     assert_eq!(commit(&mut e), "你好");
     assert!(d
         .lock()
@@ -208,6 +249,13 @@ fn english_registration_is_never_corrected() {
         e.handle_key(&key(Key::Backspace));
     }
     type_str(&mut e, "Nagato");
+    // Shift+Enter also only confirms the inner spelling into the word.
+    assert!(matches!(
+        e.handle_key(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+        Response::Update { .. }
+    ));
+    assert!(e.is_registering());
+    assert_eq!(e.display(), "[登録 英] nagato：Nagato");
     assert_eq!(commit(&mut e), "Nagato");
     // Typing it: the spelling first, the registered word next, no
     // corrections away from it.
@@ -232,7 +280,13 @@ fn nested_registration() {
     assert_eq!(e.display(), "[[登録]] いいい：");
     type_str(&mut e, "kanji");
     e.handle_key(&ctrl('j'));
-    // Enter: the inner word goes into the outer registration.
+    // Enter confirms 漢字 into the inner word; another Enter registers
+    // it into the outer word.
+    assert!(matches!(
+        e.handle_key(&key(Key::Enter)),
+        Response::Update { .. }
+    ));
+    assert_eq!(e.display(), "[[登録]] いいい：漢字");
     assert!(matches!(
         e.handle_key(&key(Key::Enter)),
         Response::Update { .. }

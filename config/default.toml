@@ -102,7 +102,7 @@ convert_english  = ["Ctrl+E"]       # turn the word back into the raw letters (l
 commit_english   = ["Shift+Enter"]  # = convert_english then Enter: commit the raw keys
 backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to the keys
 cancel           = ["Escape"]       # discard the composition; while converting: back to the keys
-register         = ["Ctrl+R"]       # register the word being typed in the user dictionary (type the word, Enter)
+register         = ["Ctrl+R"]       # register the word being typed (type the word; Enter confirms a piece, Enter again registers)
 
 # Only while converting (otherwise these keys type / do nothing as usual):
 next_candidate   = ["Down", "Tab", "Ctrl+N"]       # next candidate of the focused phrase

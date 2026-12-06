@@ -376,7 +376,7 @@ $cases = @(
        expect = '^abx$'; extra = '^ok$' },
     # Registration (in memory only: SANMI_USER_DICT=none). The line shows
     # the registration mark while typing the word; only the word is committed.
-    @{ name = 'Ctrl+R registers and commits only the word'; steps = @("text:$jaWord", 'key:reg', "check:^$regMark", 'text:abc', "check:^$regMark.*abc$", 'key:commit');
+    @{ name = 'Ctrl+R registers and commits only the word'; steps = @("text:$jaWord", 'key:reg', "check:^$regMark", 'text:abc', "check:^$regMark.*abc$", 'key:commit', "check:^$regMark.*abc$", 'key:commit');
        expect = '^abc$' },
     @{ name = 'the registered word is the first candidate'; steps = @("text:$jaWord", 'key:ja', 'key:commit'); expect = '^abc$' },
     @{ name = 'Ctrl+R then Escape keeps the composition'; steps = @('text:qwer', 'key:reg', 'text:x', 'key:cancel', 'key:commit');
