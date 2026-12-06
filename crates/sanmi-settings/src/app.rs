@@ -1,9 +1,9 @@
 //! The settings window (eframe / egui).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::kbd_ui::KeyboardEditor;
 use eframe::egui::{self, Color32, RichText};
 use sanmi_engine::{DisplayMode, HintMode, JaPreset, ZhPreset};
 use sanmi_settings::{
@@ -21,6 +21,7 @@ const VERSION: &str = env!("SANMI_VERSION");
 enum Section {
     Keys,
     Layout,
+    Remap,
     Display,
     Punctuation,
     Dictionary,
@@ -47,12 +48,6 @@ struct Recording {
     error: Option<String>,
 }
 
-#[derive(Default)]
-struct RemapInput {
-    from: String,
-    to: String,
-}
-
 struct App {
     path: PathBuf,
     /// The settings as in the file (when loaded or last saved).
@@ -62,8 +57,7 @@ struct App {
     section: Section,
     lang: usize,
     recording: Option<Recording>,
-    remap_input: [RemapInput; 3],
-    swap_input: [RemapInput; 3],
+    kbd: KeyboardEditor,
     /// 0 = Japanese, 1 = Chinese (the punctuation page).
     punct_lang: usize,
     punct_key: String,
@@ -237,6 +231,7 @@ impl App {
             Err(e) => (Model::defaults(), Some(e.to_string())),
         };
         App {
+            kbd: KeyboardEditor::new(path.clone()),
             path,
             original: model.clone(),
             model,
@@ -244,8 +239,6 @@ impl App {
             section: Section::Keys,
             lang: 0,
             recording: None,
-            remap_input: Default::default(),
-            swap_input: Default::default(),
             punct_lang: 0,
             punct_key: String::new(),
             punct_value: String::new(),
@@ -515,7 +508,7 @@ impl App {
 
     fn layout_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("キー配列");
-        ui.label("同じ打鍵を, 言語ごとに別のキー配列で読みます. 置き換えは一文字ずつで, QWERTY の上に重ねます.");
+        ui.label("同じ打鍵を, 言語ごとに別のキー配列で読みます. キーの置き換えは「キーの置き換え」のページです.");
         ui.add_space(8.0);
         ui.label(RichText::new("音節の区切り").strong());
         ui.label(
@@ -547,161 +540,74 @@ impl App {
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
+        ui.label(RichText::new("かなテーブル").strong());
+        let kind = table_kind(&self.model.japanese_table);
+        let mut choice = kind;
+        ui.radio_value(&mut choice, TableKind::Gogyo, "gogyo (初期値)");
+        ui.radio_value(
+            &mut choice,
+            TableKind::Romaji,
+            "標準ローマ字 (Google 日本語入力・MS-IME 互換)",
+        );
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut choice, TableKind::Custom, "自分のファイル");
+            if choice == TableKind::Custom {
+                let mut s = if kind == TableKind::Custom {
+                    self.model.japanese_table.clone()
+                } else {
+                    String::new()
+                };
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut s)
+                        .hint_text("config.toml からの相対パスか絶対パス")
+                        .desired_width(300.0),
+                );
+                if r.changed() || kind != TableKind::Custom {
+                    self.model.japanese_table = s;
+                }
+                if ui.button("参照...").clicked() {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_title("かなテーブル (Google 日本語入力のローマ字テーブル形式)")
+                        .add_filter("テキスト", &["txt", "tsv"]);
+                    if let Some(dir) = self.path.parent() {
+                        dlg = dlg.set_directory(dir);
+                    }
+                    if let Some(p) = dlg.pick_file() {
+                        let dir = self.path.parent().map(|d| d.to_path_buf());
+                        let rel = dir
+                            .and_then(|d| p.strip_prefix(&d).ok().map(|r| r.to_path_buf()))
+                            .unwrap_or(p);
+                        self.model.japanese_table = rel.to_string_lossy().into_owned();
+                    }
+                }
+            }
+        });
+        if choice != kind {
+            match choice {
+                TableKind::Gogyo => self.model.japanese_table = TABLE_GOGYO.into(),
+                TableKind::Romaji => self.model.japanese_table = TABLE_ROMAJI.into(),
+                TableKind::Custom => {}
+            }
+        }
+        ui.add_space(8.0);
+    }
+
+    fn remap_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("キーの置き換え");
+        ui.label(
+            "同じ打鍵を, 言語ごとに別のキーとして読ませます. キーボードの絵は「今, そのキーを押すと何として読まれるか」です. キーを別のキーへドラッグして入れ替え, クリックして文字を直接書き換えます.",
+        );
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (i, (_, label)) in LANGS.iter().enumerate() {
                 ui.selectable_value(&mut self.lang, i, RichText::new(*label).size(16.0));
             }
         });
         ui.separator();
-        let (lang, label) = LANGS[self.lang];
-        if lang == "japanese" {
-            ui.label(RichText::new("かなテーブル").strong());
-            let kind = table_kind(&self.model.japanese_table);
-            let mut choice = kind;
-            ui.radio_value(&mut choice, TableKind::Gogyo, "gogyo (初期値)");
-            ui.radio_value(
-                &mut choice,
-                TableKind::Romaji,
-                "標準ローマ字 (Google 日本語入力・MS-IME 互換)",
-            );
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut choice, TableKind::Custom, "自分のファイル");
-                if choice == TableKind::Custom {
-                    let mut s = if kind == TableKind::Custom {
-                        self.model.japanese_table.clone()
-                    } else {
-                        String::new()
-                    };
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut s)
-                            .hint_text("config.toml からの相対パスか絶対パス")
-                            .desired_width(300.0),
-                    );
-                    if r.changed() || kind != TableKind::Custom {
-                        self.model.japanese_table = s;
-                    }
-                    if ui.button("参照...").clicked() {
-                        let mut dlg = rfd::FileDialog::new()
-                            .set_title("かなテーブル (Google 日本語入力のローマ字テーブル形式)")
-                            .add_filter("テキスト", &["txt", "tsv"]);
-                        if let Some(dir) = self.path.parent() {
-                            dlg = dlg.set_directory(dir);
-                        }
-                        if let Some(p) = dlg.pick_file() {
-                            let dir = self.path.parent().map(|d| d.to_path_buf());
-                            let rel = dir
-                                .and_then(|d| p.strip_prefix(&d).ok().map(|r| r.to_path_buf()))
-                                .unwrap_or(p);
-                            self.model.japanese_table = rel.to_string_lossy().into_owned();
-                        }
-                    }
-                }
-            });
-            if choice != kind {
-                match choice {
-                    TableKind::Gogyo => self.model.japanese_table = TABLE_GOGYO.into(),
-                    TableKind::Romaji => self.model.japanese_table = TABLE_ROMAJI.into(),
-                    TableKind::Custom => {}
-                }
-            }
-            ui.add_space(8.0);
-        }
-        ui.label(RichText::new(format!("{label}のキーの置き換え")).strong());
-        ui.label("物理キー → 読み替える文字. 例: q → ' . 入れ替えは両方向を足します.");
-        let li = self.lang;
-        let map: &mut BTreeMap<String, String> =
-            self.model.remap.entry(lang.to_string()).or_default();
-        let mut remove = None;
-        let mut changes = Vec::new();
-        egui::Grid::new(("remap", lang))
-            .striped(true)
-            .show(ui, |ui| {
-                if map.is_empty() {
-                    ui.label("(置き換えなし: そのまま QWERTY)");
-                    ui.end_row();
-                }
-                for (from, to) in map.iter() {
-                    ui.label(RichText::new(from.as_str()).monospace().size(16.0));
-                    ui.label("→");
-                    let mut t = to.clone();
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut t)
-                            .desired_width(40.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if r.changed() {
-                        if let Some(c) = t.chars().last() {
-                            changes.push((from.clone(), c.to_string()));
-                        }
-                    }
-                    if ui.small_button("×").on_hover_text("外す").clicked() {
-                        remove = Some(from.clone());
-                    }
-                    ui.end_row();
-                }
-            });
-        for (k, v) in changes {
-            map.insert(k, v);
-        }
-        if let Some(k) = remove {
-            map.remove(&k);
-        }
-        ui.add_space(4.0);
-        let one = |s: &str| {
-            let mut c = s.chars();
-            match (c.next(), c.next()) {
-                (Some(x), None) => Some(x),
-                _ => None,
-            }
-        };
-        ui.horizontal(|ui| {
-            let inp = &mut self.remap_input[li];
-            ui.label("置き換えを追加:");
-            ui.add(
-                egui::TextEdit::singleline(&mut inp.from)
-                    .desired_width(36.0)
-                    .hint_text("q"),
-            );
-            ui.label("→");
-            ui.add(
-                egui::TextEdit::singleline(&mut inp.to)
-                    .desired_width(36.0)
-                    .hint_text("'"),
-            );
-            let ok = one(&inp.from).is_some() && one(&inp.to).is_some();
-            if ui.add_enabled(ok, egui::Button::new("追加")).clicked() {
-                map.insert(inp.from.clone(), inp.to.clone());
-                *inp = RemapInput::default();
-            }
-        });
-        ui.horizontal(|ui| {
-            let inp = &mut self.swap_input[li];
-            ui.label("キーを入れ替え:");
-            ui.add(
-                egui::TextEdit::singleline(&mut inp.from)
-                    .desired_width(36.0)
-                    .hint_text("a"),
-            );
-            ui.label("⇄");
-            ui.add(
-                egui::TextEdit::singleline(&mut inp.to)
-                    .desired_width(36.0)
-                    .hint_text("b"),
-            );
-            let ok = one(&inp.from).is_some() && one(&inp.to).is_some() && inp.from != inp.to;
-            if ui.add_enabled(ok, egui::Button::new("入れ替え")).clicked() {
-                map.insert(inp.from.clone(), inp.to.clone());
-                map.insert(inp.to.clone(), inp.from.clone());
-                *inp = RemapInput::default();
-            }
-        });
-        ui.add_space(4.0);
-        if ui
-            .add_enabled(!map.is_empty(), egui::Button::new("置き換えを全部外す"))
-            .clicked()
-        {
-            map.clear();
-        }
+        let (lang, _) = LANGS[self.lang];
+        let table_spec = (lang == "japanese").then(|| self.model.japanese_table.clone());
+        let map = self.model.remap.entry(lang.to_string()).or_default();
+        self.kbd.show(ui, map, table_spec.as_deref());
     }
 
     fn display_ui(&mut self, ui: &mut egui::Ui) {
@@ -1406,6 +1312,7 @@ impl eframe::App for App {
             for (s, label) in [
                 (Section::Keys, "キー割り当て"),
                 (Section::Layout, "キー配列"),
+                (Section::Remap, "キーの置き換え"),
                 (Section::Display, "表示"),
                 (Section::Punctuation, "句読点"),
                 (Section::Dictionary, "ユーザー辞書"),
@@ -1426,6 +1333,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.section {
                 Section::Keys => self.keys_ui(ui),
                 Section::Layout => self.layout_ui(ui),
+                Section::Remap => self.remap_ui(ui),
                 Section::Display => self.display_ui(ui),
                 Section::Punctuation => self.punctuation_ui(ui),
                 Section::Dictionary => self.dictionary_ui(ui),

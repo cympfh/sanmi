@@ -135,3 +135,5 @@ cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict 
 - 大きな文の集まりでの確認: Tatoeba の日本語文（CC BY 2.0 FR）から 6〜20 文字の文を 3,000 件選び、SudachiPy で読みを付けて同じ例で数えた。データはリポジトリに入れていない。2026-10-15 版の追加辞書で第 1 候補が変わったのは 11 文で、どれも直る方向だった。コストや絞り込みの規則を変えたら、この数を見直す。
 
 単体テストは、追加辞書の形式（往復、壊れたファイルの検出、版の比べ方、使用中のファイルの置き換え）を `jaextra.rs` で、ラティスへの組み込み（Mozc にない語だけを補う、品詞 ID が合わない辞書は使わない）を `convert.rs` で、絞り込みの規則を `sanmi-dictgen` の `ja_extra.rs` で、「辞書を更新」の流れ（チェックサム、新しいときだけ置く）を `sanmi-settings` で確かめる。
+
+設定画面の「キーの置き換え」は、編集の規則（入れ替え、書き換え、元に戻す、`config.toml` への保存）を `sanmi-settings` の `keyboard.rs` で確かめる。キーのドラッグは、`kbd_ui.rs` が画面なしの egui にポインターの動きを流して確かめる（Windows の CI で走る）。
