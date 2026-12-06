@@ -458,13 +458,11 @@ impl TextService_Impl {
     /// The application laid the text out again (or for the first time):
     /// place the windows once more. Display only, so a read-only session.
     fn on_layout_change(&self, ctx: &ITfContext) {
-        let active = self.state.try_borrow().is_some_and(|st| {
-            st.composition.is_some()
-                && st
-                    .composition_ctx
-                    .as_ref()
-                    .is_some_and(|c| c.as_raw() == ctx.as_raw())
-        });
+        // The sink is advised on the composition's own context only.
+        let active = self
+            .state
+            .try_borrow()
+            .is_some_and(|st| st.composition.is_some());
         if !active {
             return;
         }
