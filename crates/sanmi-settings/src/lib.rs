@@ -51,6 +51,11 @@ pub const ACTIONS: &[ActionInfo] = &[
         help: "変換中は選んでいる文節だけ",
     },
     ActionInfo {
+        name: "commit_hiragana",
+        label: "ひらがなで確定",
+        help: "かなの読みとして即確定する (変換中も全体の読み). 漢字の候補は覚えない",
+    },
+    ActionInfo {
         name: "commit",
         label: "確定",
         help: "表示しているとおりに確定",

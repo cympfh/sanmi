@@ -140,6 +140,7 @@ convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Agai
 convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
 convert_katakana = ["Ctrl+I"]       # convert to full-width katakana (the focused phrase while converting). Enter commits
 convert_halfwidth_katakana = ["Ctrl+O"]  # convert to half-width katakana
+commit_hiragana  = ["Ctrl+U"]       # commit the Japanese kana reading immediately (the whole composition). Does not learn a kanji candidate
 commit           = ["Enter"]        # commit what is shown (the keys as typed, or the conversion)
 convert_english  = ["Ctrl+E"]       # turn the word back into the raw letters (later: spelling candidates, raw first). Enter commits
 commit_english   = ["Shift+Enter"]  # = convert_english then Enter: commit the raw keys

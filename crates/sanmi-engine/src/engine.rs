@@ -1387,6 +1387,13 @@ impl Engine {
                 self.convert_kana(to_halfwidth_katakana);
                 self.update()
             }
+            Action::CommitHiragana => {
+                // The kana reading of the raw keys (whole composition),
+                // never the converted surface. Do not learn a kanji pick.
+                let text = self.kana_text();
+                self.clear_input();
+                Response::Commit { text }
+            }
             Action::Commit => {
                 self.learn_now();
                 let text = self.finish_text(false);
@@ -1503,6 +1510,16 @@ impl Engine {
                 // word; it never registers.
                 if typing {
                     let text = self.views().english;
+                    self.current_registration().word.push_str(&text);
+                    self.clear_input();
+                }
+                return self.update();
+            }
+            Step::Action(Action::CommitHiragana) => {
+                // Ctrl+U confirms the kana reading into the word and
+                // never registers (and never learns a kanji pick).
+                if typing {
+                    let text = self.kana_text();
                     self.current_registration().word.push_str(&text);
                     self.clear_input();
                 }
@@ -2194,6 +2211,109 @@ mod tests {
         // From a Chinese/English conversion too.
         e.handle_key(&ctrl('e'));
         assert_eq!(e.handle_key(&ctrl('i')), converted("ガッコウ"));
+    }
+
+    #[test]
+    fn ctrl_u_commits_hiragana_immediately() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "kanak");
+        assert!(e.test_key(&ctrl('u')));
+        // Unresolved letters stay as they are; unlike Ctrl+I, this commits.
+        assert_eq!(
+            e.handle_key(&ctrl('u')),
+            Response::Commit {
+                text: "かなk".into()
+            }
+        );
+        assert!(!e.is_composing());
+        // Not composing: Ctrl+U goes to the app.
+        assert!(!e.test_key(&ctrl('u')));
+        assert_eq!(e.handle_key(&ctrl('u')), Response::NotHandled);
+
+        // Trailing incomplete `n` becomes ん.
+        typed(&mut e, "kan");
+        assert_eq!(
+            e.handle_key(&ctrl('u')),
+            Response::Commit {
+                text: "かん".into()
+            }
+        );
+
+        // After a Japanese conversion, the reading of the whole
+        // composition is committed, not the kanji surface, and not just
+        // the focused phrase.
+        typed(&mut e, "kanjinihenkansuru");
+        e.handle_key(&ctrl('j'));
+        e.handle_key(&KeyEvent::plain(Key::Right));
+        assert_eq!(e.display(), "漢字に変換する");
+        assert_eq!(
+            e.handle_key(&ctrl('u')),
+            Response::Commit {
+                text: "かんじにへんかんする".into()
+            }
+        );
+
+        // After katakana or Chinese conversion too.
+        typed(&mut e, "kanji");
+        e.handle_key(&ctrl('i'));
+        assert_eq!(
+            e.handle_key(&ctrl('u')),
+            Response::Commit {
+                text: "かんじ".into()
+            }
+        );
+        e.set_chinese_dictionary(Some(Arc::new(crate::zh::tests::fixture())));
+        typed(&mut e, "nh");
+        e.handle_key(&ctrl('k'));
+        assert_eq!(e.display(), "你好");
+        assert_eq!(
+            e.handle_key(&ctrl('u')),
+            Response::Commit {
+                text: "んh".into()
+            }
+        );
+    }
+
+    #[test]
+    fn ctrl_u_uses_japanese_punctuation_and_remap() {
+        let mut e = punct_engine(
+            r#"[layout.japanese]
+table = "builtin:romaji"
+[layout.japanese.remap]
+q = "k"
+[punctuation.ja]
+preset = "comma-maru"
+"#,
+        );
+        typed(&mut e, "qanji,");
+        assert_eq!(
+            e.handle_key(&ctrl('u')),
+            Response::Commit {
+                text: "かんじ，".into()
+            }
+        );
+    }
+
+    #[test]
+    fn commit_hiragana_binding_is_configurable() {
+        let cfg = Config::from_toml_str(
+            r#"[layout.japanese]
+table = "builtin:romaji"
+[keys]
+commit_hiragana = ["F8"]
+"#,
+            Path::new("."),
+        )
+        .unwrap();
+        let mut e = Engine::new(cfg);
+        typed(&mut e, "ka");
+        assert!(!e.test_key(&ctrl('u')));
+        assert_eq!(e.handle_key(&ctrl('u')), Response::NotHandled);
+        assert!(e.test_key(&KeyEvent::plain(Key::F(8))));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::F(8))),
+            Response::Commit { text: "か".into() }
+        );
     }
 
     fn zh_engine() -> Engine {

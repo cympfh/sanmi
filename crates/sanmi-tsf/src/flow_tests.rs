@@ -594,6 +594,24 @@ fn katakana_chords_convert_without_committing() {
 }
 
 #[test]
+fn ctrl_u_commits_hiragana() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('u');
+    i.assert_doc("こんにちわ", None);
+
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('j');
+    i.assert_doc("", Some("今日わ"));
+    i.ctrl('u');
+    i.assert_doc("こんにちわ", None);
+
+    let mut i = ime();
+    i.ctrl('u');
+    i.assert_doc("", None);
+    assert_eq!(i.app.shortcuts, ["Char('u')"]);
+}
+
+#[test]
 fn ctrl_e_goes_back_to_the_keys() {
     let mut i = ime();
     i.typ(KONNICHIWA).ctrl('j').ctrl('e');
