@@ -3208,4 +3208,55 @@ commit_hiragana = ["F8"]
             .collect();
         assert_eq!(texts, ["漢字", "、", "変換"], "{texts:?}");
     }
+
+    #[test]
+    fn japanese_brackets_enter_composition_and_convert() {
+        let mut kana = punct_engine(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\n\
+             table = \"builtin:romaji\"\n",
+        );
+        typed(&mut kana, "[kanji]");
+        assert_eq!(kana.display(), "「かんじ」");
+        assert_eq!(kana.handle_key(&ctrl('j')), converted("「漢字」"));
+        let texts: Vec<_> = kana
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|s| s.current().to_string())
+            .collect();
+        assert_eq!(texts, ["「", "漢字", "」"], "{texts:?}");
+        assert_eq!(enter(&mut kana), "「漢字」");
+
+        let mut raw = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        typed(&mut raw, "[kanji]");
+        assert_eq!(raw.display(), "[kanji]");
+        assert_eq!(raw.views().japanese.to_string(), "「かんじ」");
+        assert_eq!(raw.handle_key(&ctrl('j')), converted("「漢字」"));
+        assert_eq!(enter(&mut raw), "「漢字」");
+
+        let mut half = punct_engine(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\n\
+             table = \"builtin:romaji\"\n\
+             [punctuation.ja]\n\
+             preset = \"halfwidth\"\n",
+        );
+        typed(&mut half, "[kanji]");
+        assert_eq!(half.display(), "[かんじ]");
+        assert_eq!(half.handle_key(&ctrl('j')), converted("[漢字]"));
+
+        let mut custom = punct_engine(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\n\
+             table = \"builtin:romaji\"\n\
+             [punctuation.ja.custom]\n\
+             \"[\" = \"『\"\n\
+             \"]\" = \"』\"\n",
+        );
+        typed(&mut custom, "[kanji]");
+        assert_eq!(custom.display(), "『かんじ』");
+        assert_eq!(custom.handle_key(&ctrl('j')), converted("『漢字』"));
+    }
 }

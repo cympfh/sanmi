@@ -516,6 +516,38 @@ mod tests {
     }
 
     #[test]
+    fn ja_presets_map_ascii_brackets_to_kagi_kakko() {
+        for p in [JaPreset::TenMaru, JaPreset::CommaMaru, JaPreset::CommaDot] {
+            let m = PunctMap::from_pairs(p.pairs());
+            assert_eq!(m.map_char('['), "「", "{p:?}");
+            assert_eq!(m.map_char(']'), "」", "{p:?}");
+        }
+        let half = PunctMap::from_pairs(JaPreset::Halfwidth.pairs());
+        assert_eq!(half.map_char('['), "[");
+        assert_eq!(half.map_char(']'), "]");
+        // Chinese fullwidth leaves [ ] alone; the quotes preset maps them
+        // to “”. 【】 is not part of the existing Chinese design.
+        assert_eq!(PunctMap::zh_default().map_char('['), "[");
+        assert_eq!(PunctMap::zh_default().map_char(']'), "]");
+        let quotes = PunctMap::from_pairs(ZhPreset::Quotes.pairs());
+        assert_eq!(quotes.map_char('['), "“");
+        assert_eq!(quotes.map_char(']'), "”");
+    }
+
+    #[test]
+    fn custom_can_override_japanese_brackets() {
+        let m = PunctMap::build(
+            "ja",
+            JaPreset::TenMaru.pairs(),
+            &BTreeMap::from([("[".into(), "『".into()), ("]".into(), "』".into())]),
+        )
+        .unwrap();
+        assert_eq!(m.map_char('['), "『");
+        assert_eq!(m.map_char(']'), "』");
+        assert_eq!(m.map_char(','), "、");
+    }
+
+    #[test]
     fn preset_parse_roundtrip() {
         for p in [
             JaPreset::TenMaru,
