@@ -180,9 +180,10 @@ Mozc の OSS 辞書には、ここ数年の言葉や作品名が少ない。そ�
 
 ### sanmi-dict（自分用の単語表）
 
-- リポジトリ `cympfh/sanmi-dict`（CC0）の `words.tsv`（`読み TAB 表記 [TAB コスト [TAB メモ]]`）を `sanmi-dictgen --ja-words --main sanmi.dict` が `sanmi-dict.dict` にする。形式は追加辞書と同じ（`SANMIJEX`）。品詞はすべて `sanmi.dict` の「名詞,一般」の ID（`unknown_id`）で、コストは行ごとに書く（`sanmi.dict` と同じ尺度で、小さいほど優先。書かなければ 5,000）。
+- リポジトリ `cympfh/sanmi-dict`（CC0）の `words.tsv`（`言語 TAB 読み TAB 表記 [TAB コスト [TAB メモ]]`、言語は `ja` / `zh` / `en`）を `sanmi-dictgen --words --main sanmi.dict` が 3 つのファイルにする。`sanmi-dict.dict`（日本語）、`sanmi-dict-zh.dict`（中国語）、`sanmi-dict-en.dict`（英語）で、形式はどれも追加辞書と同じ（`SANMIJEX`）。日本語の品詞はすべて `sanmi.dict` の「名詞,一般」の ID（`unknown_id`）で、コストは行ごとに書く（`sanmi.dict` と同じ尺度で、小さいほど優先。書かなければ 5,000）。中国語と英語は品詞 ID を使わない（ID の数は 1）ので、どの `sanmi.dict` とも組める。以前の日本語だけの行（言語の列がない）も読める。読みの規則は `ja` がひらがな、`zh` が小文字の a-z だけ（声調と空白なし）、`en` が小文字で空白なし。
+- 中国語は `ZhLattice::with_extra` が、`sanmi-dict-zh.dict` の語を辞書の語と同じ仲間の辺として入れる（学習した語と同じ辺の仕組みで、読みの途中までの前方一致は fst を辿って打ち切る）。コストは日本語の尺度なので 4 で割る（5,000 が 1,250）。英語は `SanmiEnglish`（`words_en.rs`）が打った綴り（小文字）から表記へ引き、Ctrl+E の候補で、打った綴りとユーザー辞書の語の次にコスト順で並べる。打った綴りが読みか表記に当たるときは「登録した英単語」として、綴りの補正を受けず、スマート変換の英語の特徴の `registered` にも入る。
 - 順位は、ユーザー辞書（Ctrl+R）と学習した語が先頭。そのあとは、ほかの辞書と同じ仲間として、コストで混ざる。`Lattice::new_with_words` は、`sanmi-dict.dict` の語を主辞書や追加辞書の語と同じようにラティスに入れるだけで、特別な順位付けはしない。品詞 ID の数が `sanmi.dict` と合わないファイルは使わない。
-- 設定画面の「辞書を更新」は、追加辞書のあとに最新リリースの `sanmi-dict.dict`（`https://github.com/cympfh/sanmi-dict/releases/latest/download/`）を同じ手順で `%APPDATA%\sanmi\sanmi-dict.dict` に置く。片方が失敗しても、もう片方は更新する。IME は 2 秒に一度ファイルを見て、新しい版を使う（`settings::sanmi_dictionary`）。スイッチは `config.toml` の `[dict] sanmi_dict`（初期値 true、設定画面の「sanmi-dict を使う」）。環境変数 `SANMI_DICT=none` でも使わなくなる。インストーラは `sanmi-dict.dict` を同梱しない。
+- 設定画面の「辞書を更新」は、追加辞書のあとに最新リリースの `sanmi-dict.dict`（`https://github.com/cympfh/sanmi-dict/releases/latest/download/`）を同じ手順で `%APPDATA%\sanmi\sanmi-dict.dict` に置き、`sanmi-dict-zh.dict` と `sanmi-dict-en.dict` も同じように置く（この 2 つがまだない古いリリースでは、取得できなかったと出すだけで、日本語の更新は失敗にならない）。どれかが失敗しても、ほかは更新する。IME は 2 秒に一度ファイルを見て、新しい版を使う（`settings::sanmi_dictionary`、`sanmi_chinese_dictionary`、`sanmi_english_dictionary`）。スイッチは `config.toml` の `[dict] sanmi_dict`（初期値 true、設定画面の「sanmi-dict を使う」）で、3 つの言語とも切り替わる。環境変数 `SANMI_DICT=none` でも使わなくなる。インストーラは sanmi-dict のファイルを同梱しない。
 
 ## 浮き候補の位置（Firefox で出なかった問題）
 

@@ -20,6 +20,7 @@ use crate::learn::{SharedLearner, Snapshot, WordIndex};
 use crate::numerals;
 use crate::punct::{self, PunctSettings};
 use crate::userdict::SharedUserDict;
+use crate::words_en::SanmiEnglish;
 use crate::zh::{ZhDictionary, ZhLattice};
 
 /// The raw keystrokes of the current composition.
@@ -148,6 +149,10 @@ pub struct Engine {
     ja_extra: Option<Arc<ExtraDictionary>>,
     /// `sanmi-dict.dict`, ranked below everything else.
     sanmi_dict: Option<Arc<ExtraDictionary>>,
+    /// The Chinese words of sanmi-dict (`sanmi-dict-zh.dict`).
+    sanmi_zh: Option<Arc<ExtraDictionary>>,
+    /// The English words of sanmi-dict (`sanmi-dict-en.dict`) and their index.
+    sanmi_en: Option<(Arc<ExtraDictionary>, Arc<SanmiEnglish>)>,
     use_sanmi_dict: bool,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
@@ -406,6 +411,8 @@ impl Engine {
             en_dict: None,
             ja_extra: None,
             sanmi_dict: None,
+            sanmi_zh: None,
+            sanmi_en: None,
             use_sanmi_dict: config.sanmi_dict,
             conv: None,
             hint_cache: RefCell::new(None),
@@ -603,6 +610,41 @@ impl Engine {
 
     pub fn sanmi_dictionary(&self) -> Option<&Arc<ExtraDictionary>> {
         self.sanmi_dict.as_ref()
+    }
+
+    /// Sets the Chinese words of sanmi-dict (`sanmi-dict-zh.dict`): peers of
+    /// the Chinese dictionary's words, ranked by their own cost. The user's
+    /// registered and learned words still come first.
+    pub fn set_sanmi_chinese_dictionary(&mut self, dict: Option<Arc<ExtraDictionary>>) {
+        self.sanmi_zh = dict;
+        self.hint_cache.borrow_mut().take();
+    }
+
+    pub fn sanmi_chinese_dictionary(&self) -> Option<&Arc<ExtraDictionary>> {
+        self.sanmi_zh.as_ref()
+    }
+
+    /// Sets the English words of sanmi-dict (`sanmi-dict-en.dict`): offered
+    /// after the typed spelling and the user's registered words, and counted
+    /// as registered English words (never corrected; smart Space reads them
+    /// as English).
+    pub fn set_sanmi_english_dictionary(&mut self, dict: Option<Arc<ExtraDictionary>>) {
+        self.sanmi_en = dict.map(|d| {
+            let idx = Arc::new(SanmiEnglish::from_extra(&d));
+            (d, idx)
+        });
+        self.hint_cache.borrow_mut().take();
+    }
+
+    pub fn sanmi_english_dictionary(&self) -> Option<&Arc<ExtraDictionary>> {
+        self.sanmi_en.as_ref().map(|(d, _)| d)
+    }
+
+    fn sanmi_english(&self) -> Option<&SanmiEnglish> {
+        self.sanmi_en
+            .as_ref()
+            .filter(|_| self.use_sanmi_dict)
+            .map(|(_, i)| i.as_ref())
     }
 
     /// Sets the Chinese (pinyin) dictionary. Without one, Chinese conversion
@@ -1261,7 +1303,10 @@ impl Engine {
         let is_word = lower.chars().all(|c| c.is_ascii_lowercase() || c == '\'');
         let registered = self
             .user_snapshot()
-            .is_some_and(|s| s.english_words.contains(&lower));
+            .is_some_and(|s| s.english_words.contains(&lower))
+            || self
+                .sanmi_english()
+                .is_some_and(|e| e.is_registered(&lower));
         let en = EnFeatures {
             letters: raw.chars().filter(|c| c.is_ascii_alphabetic()).count(),
             upper: raw.chars().any(|c| c.is_ascii_uppercase()),
@@ -1360,12 +1405,13 @@ impl Engine {
     fn chinese_conversion(&self) -> Option<Conversion> {
         let pinyin = self.views().chinese;
         let user = self.user_snapshot();
-        let zh = ZhLattice::with_user_punct(
+        let zh = ZhLattice::with_extra(
             self.zh_dict.as_deref(),
             &pinyin,
             self.syllable_separator,
             user.as_deref().map(|u| &u.chinese),
             Some(&self.punct.zh),
+            self.sanmi_zh.as_deref().filter(|_| self.use_sanmi_dict),
         )?;
         let graph = InputGraph::new(&KanaView { pieces: Vec::new() }, None);
         let mut conv = Conversion {
@@ -1415,21 +1461,40 @@ impl Engine {
     /// registered word (then it is never corrected).
     fn english_candidates(&self, raw: &str) -> Vec<String> {
         let mut out = crate::en::candidates(self.en_dict.as_deref(), raw, CANDIDATE_LIMIT);
-        let Some(snap) = self.user_snapshot() else {
+        let snap = self.user_snapshot();
+        let sanmi = self.sanmi_english();
+        if snap.is_none() && sanmi.is_none() {
             return out;
-        };
+        }
         let lower = raw.to_lowercase();
         let core = lower.trim_matches(|c: char| !c.is_alphanumeric());
-        if snap.english_words.contains(&lower) || snap.english_words.contains(core) {
+        let user_registered = snap
+            .as_ref()
+            .is_some_and(|s| s.english_words.contains(&lower) || s.english_words.contains(core));
+        let sanmi_registered =
+            sanmi.is_some_and(|e| e.is_registered(&lower) || e.is_registered(core));
+        if user_registered || sanmi_registered {
             out.truncate(1);
         }
-        let registered: Vec<String> = snap
-            .english
-            .get(&lower)
-            .iter()
-            .map(|w| w.surface.clone())
-            .filter(|w| w != raw)
-            .collect();
+        // The user's registered words first, then sanmi-dict's.
+        let mut registered: Vec<String> = snap
+            .as_ref()
+            .map(|s| {
+                s.english
+                    .get(&lower)
+                    .iter()
+                    .map(|w| w.surface.clone())
+                    .filter(|w| w != raw)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(e) = sanmi {
+            for s in e.surfaces(&lower) {
+                if s != raw && !registered.iter().any(|r| r == s) {
+                    registered.push(s.to_string());
+                }
+            }
+        }
         out.retain(|c| !registered.contains(c));
         let rest = out.split_off(1.min(out.len()));
         out.extend(registered);

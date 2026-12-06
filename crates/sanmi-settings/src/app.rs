@@ -78,6 +78,8 @@ struct App {
     extra: Option<sanmi_settings::ExtraStatus>,
     /// The same for `sanmi-dict.dict`.
     words: Option<sanmi_settings::ExtraStatus>,
+    /// sanmi-dict's Chinese and English parts (`sanmi-dict-zh.dict`, `-en`).
+    words_more: Option<[sanmi_settings::ExtraStatus; 2]>,
     update: Arc<Mutex<UpdateJob>>,
 }
 
@@ -256,6 +258,7 @@ impl App {
             add_word: String::new(),
             extra: None,
             words: None,
+            words_more: None,
             update: Arc::new(Mutex::new(UpdateJob::Idle)),
         }
     }
@@ -907,10 +910,10 @@ impl App {
             .color(ACCENT),
         );
         ui.label(
-            "書き出しは sanmi-dict の words.tsv と同じ形式です (UTF-8, 改行は LF). 日本語の語だけを (読み, 表記) の順に出します. コストは書かないので, sanmi-dict に足すと 5000 になります. 中国語・英語の語があるときは, 同じ場所に <名前>.other.tsv も書きます. 「クリップボードにコピー」は日本語の行だけをコピーします (words.tsv にそのまま貼れます).",
+            "書き出しは sanmi-dict の words.tsv と同じ形式の 1 つのファイルです (UTF-8, 改行は LF). 日本語・中国語・英語の語を, 言語 TAB 読み TAB 表記 の行にして (言語, 読み, 表記) の順に出します (言語は ja / zh / en. 読みは日本語がひらがな, 中国語が声調なしのピンイン, 英語が打つキー). コストは書かないので, sanmi-dict に足すと 5000 になります. 「クリップボードにコピー」も全言語の行をコピーします (words.tsv にそのまま貼れます).",
         );
         ui.label(
-            "読み込みは, この形式のほか, Google 日本語入力 / Mozc と MS-IME の書き出し, および sanmi 自身の user_dict.tsv もそのまま読めます. 同じ (言語, 読み, 単語) は重ねて入れません. カタカナの読みはひらがなにします.",
+            "読み込みは, この形式のほか, 以前の日本語だけの words.tsv, Google 日本語入力 / Mozc と MS-IME の書き出し, および sanmi 自身の user_dict.tsv もそのまま読めます. 同じ (言語, 読み, 単語) は重ねて入れません. カタカナの読みはひらがなにします.",
         );
         let path = self.dict_path();
         if self.dict.is_none() {
@@ -986,7 +989,9 @@ impl App {
             }
             if ui
                 .button("クリップボードにコピー")
-                .on_hover_text("日本語の語を, sanmi-dict の words.tsv の行としてコピーします")
+                .on_hover_text(
+                    "日本語・中国語・英語の語を, sanmi-dict の words.tsv の行としてコピーします",
+                )
                 .clicked()
             {
                 self.copy_user_dict(ui.ctx());
@@ -1049,9 +1054,9 @@ impl App {
     }
 
     fn export_user_dict(&mut self) {
-        use sanmi_engine::userdict_io::{export_from_entries, other_export_path, write_lf};
+        use sanmi_engine::userdict_io::{export_from_entries, write_lf};
         let x = export_from_entries(self.loaded_dict());
-        if x.ja_count == 0 && x.other_count == 0 {
+        if x.count() == 0 {
             self.status = Some(("書き出す単語がありません.".into(), true));
             return;
         }
@@ -1066,27 +1071,16 @@ impl App {
         let Some(path) = dlg.save_file() else {
             return;
         };
-        if let Err(e) = write_lf(&path, &x.ja) {
+        if let Err(e) = write_lf(&path, &x.text) {
             self.status = Some((format!("書き出せませんでした: {e}"), true));
             return;
         }
-        let mut msg = format!("{} 語を {} に書き出しました", x.ja_count, path.display());
+        let mut msg = format!("{} を {} に書き出しました", x.counts_ja(), path.display());
         if x.skipped > 0 {
             msg.push_str(&format!(
-                " (読みがひらがなでない日本語の語を {} 件飛ばしました)",
+                " (sanmi-dict の形式にできない語を {} 件飛ばしました)",
                 x.skipped
             ));
-        }
-        if let Some(other) = &x.other {
-            let other_path = other_export_path(&path);
-            match write_lf(&other_path, other) {
-                Ok(()) => msg.push_str(&format!(
-                    ". 中国語・英語の {} 語は {} に書きました",
-                    x.other_count,
-                    other_path.display()
-                )),
-                Err(e) => msg.push_str(&format!(". 中国語・英語のファイルは書けませんでした: {e}")),
-            }
         }
         msg.push('.');
         self.status = Some((msg, false));
@@ -1130,21 +1124,15 @@ impl App {
     fn copy_user_dict(&mut self, ctx: &egui::Context) {
         use sanmi_engine::userdict_io::export_from_entries;
         let x = export_from_entries(self.loaded_dict());
-        if x.ja_count == 0 {
-            let msg = if x.other_count > 0 {
-                "日本語の語がありません (中国語・英語は「書き出し」で別ファイルになります)."
-                    .to_string()
-            } else {
-                "コピーする日本語の語がありません.".to_string()
-            };
-            self.status = Some((msg, true));
+        if x.count() == 0 {
+            self.status = Some(("コピーする単語がありません.".into(), true));
             return;
         }
-        ctx.copy_text(x.ja_lines.clone());
-        let mut msg = format!("{} 語をクリップボードにコピーしました", x.ja_count);
+        ctx.copy_text(x.lines.clone());
+        let mut msg = format!("{} をクリップボードにコピーしました", x.counts_ja());
         if x.skipped > 0 {
             msg.push_str(&format!(
-                " (読みがひらがなでない語を {} 件飛ばしました)",
+                " (sanmi-dict の形式にできない語を {} 件飛ばしました)",
                 x.skipped
             ));
         }
@@ -1240,9 +1228,11 @@ impl App {
                     egui::Button::new(RichText::new("辞書を更新").strong()),
                 )
                 .on_hover_text(format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}\n{}",
                     sanmi_settings::JA_EXTRA_URL,
-                    sanmi_settings::SANMI_DICT_URL
+                    sanmi_settings::SANMI_DICT_URL,
+                    sanmi_settings::SANMI_DICT_ZH_URL,
+                    sanmi_settings::SANMI_DICT_EN_URL
                 ))
                 .clicked()
             {
@@ -1261,6 +1251,7 @@ impl App {
             if ui.button("読み直す").clicked() {
                 self.extra = None;
                 self.words = None;
+                self.words_more = None;
             }
         });
         if let UpdateJob::Done(msg, err) = &job {
@@ -1285,8 +1276,9 @@ impl App {
         use sanmi_settings::{format_date, format_version};
         ui.heading("sanmi-dict (自分用の単語表)");
         ui.label(
-            "自分で書き足していく単語表です (https://github.com/cympfh/sanmi-dict). \
-             語ごとにコストを持っていて, ほかの辞書の語とコストで混ざって並びます. \
+            "自分で書き足していく, 日本語・中国語・英語の単語表です (https://github.com/cympfh/sanmi-dict). \
+             語ごとにコストを持っていて, 日本語と中国語はほかの辞書の語とコストで混ざって並びます. \
+             英語の語は, 打った綴りとユーザー辞書の語の次に出て, 綴りの補正を受けず, スマート変換 (Space) でも登録した英単語として扱われます. \
              ユーザー辞書 (Ctrl+R で登録した単語) はこれより先に出ます.",
         );
         ui.checkbox(&mut self.model.sanmi_dict, "sanmi-dict を使う");
@@ -1298,26 +1290,48 @@ impl App {
                 main.as_ref(),
             ));
         }
-        let st = self.words.clone().unwrap_or_default();
-        match st.active_file() {
-            Some(f) => {
-                let place = match st.active {
-                    Some(Source::User) => "ダウンロードしたもの",
-                    _ => "インストールしたもの",
-                };
-                ui.label(format!(
-                    "使用中: {place}, 版 {} (rev {}), {} 語, ファイルの日付 {}",
-                    format_version(&f.version),
-                    f.rev,
-                    f.entries,
-                    format_date(f.modified)
-                ));
-            }
-            None => {
-                ui.colored_label(
-                    WARN,
-                    "まだ入っていません (上の「辞書を更新」で入れられます).",
-                );
+        if self.words_more.is_none() {
+            let status = |name: &str| {
+                sanmi_settings::extra_status(
+                    &Self::install_dir().join(name),
+                    &self.user_dir().join(name),
+                    None,
+                )
+            };
+            self.words_more = Some([
+                status(sanmi_engine::jaextra::WORDS_ZH_FILE_NAME),
+                status(sanmi_engine::jaextra::WORDS_EN_FILE_NAME),
+            ]);
+        }
+        let more = self.words_more.clone().unwrap_or_default();
+        let parts = [
+            ("日本語", self.words.clone().unwrap_or_default()),
+            ("中国語", more[0].clone()),
+            ("英語", more[1].clone()),
+        ];
+        for (label, st) in &parts {
+            match st.active_file() {
+                Some(f) => {
+                    let place = match st.active {
+                        Some(Source::User) => "ダウンロードしたもの",
+                        _ => "インストールしたもの",
+                    };
+                    ui.label(format!(
+                        "{label}: {place}, 版 {} (rev {}), {} 語, ファイルの日付 {}",
+                        format_version(&f.version),
+                        f.rev,
+                        f.entries,
+                        format_date(f.modified)
+                    ));
+                }
+                None => {
+                    ui.colored_label(
+                        WARN,
+                        format!(
+                            "{label}: まだ入っていません (上の「辞書を更新」で入れられます. 公開されていなければ, ない状態のままです)."
+                        ),
+                    );
+                }
             }
         }
     }
@@ -1345,6 +1359,7 @@ impl App {
         });
         self.extra = None;
         self.words = None;
+        self.words_more = None;
     }
 
     fn close_modal(&mut self, ctx: &egui::Context) {
@@ -1437,16 +1452,23 @@ fn update_one(
     result
 }
 
-/// 辞書を更新: SudachiDict's supplementary dictionary and the sanmi-dict
-/// word list. A failure of one does not stop the other; the message names
-/// both. An error only if both failed.
+/// 辞書を更新: SudachiDict's supplementary dictionary and the three parts of
+/// sanmi-dict (Japanese, Chinese, English). A failure of one does not stop
+/// the others; the message names each. An error only if both the Japanese
+/// ones failed. A release of sanmi-dict from before the Chinese and English
+/// parts existed has no such files: that is reported, not an error.
 fn run_update(
     dir: &std::path::Path,
     current: Option<(String, u32)>,
     words_current: Option<(String, u32)>,
 ) -> Result<String, String> {
-    use sanmi_engine::jaextra::{FILE_NAME, WORDS_FILE_NAME};
-    use sanmi_settings::{format_version, UpdateOutcome, JA_EXTRA_URL, SANMI_DICT_URL};
+    use sanmi_engine::jaextra::{
+        FILE_NAME, WORDS_EN_FILE_NAME, WORDS_FILE_NAME, WORDS_ZH_FILE_NAME,
+    };
+    use sanmi_settings::{
+        format_version, UpdateOutcome, JA_EXTRA_URL, SANMI_DICT_EN_URL, SANMI_DICT_URL,
+        SANMI_DICT_ZH_URL,
+    };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let describe = |label: &str, r: &Result<UpdateOutcome, String>| match r {
         Ok(UpdateOutcome::Installed(v, rev)) => format!(
@@ -1459,18 +1481,44 @@ fn run_update(
         ),
         Err(e) => format!("{label}: {e}"),
     };
+    let describe_part = |label: &str, r: &Result<UpdateOutcome, String>| match r {
+        Err(e) => format!(
+            "{label}: 取得できませんでした (この版の sanmi-dict にはまだないのかもしれません: {e})."
+        ),
+        r => describe(label, r),
+    };
+    let current_of = |name: &str| {
+        sanmi_settings::extra_status(&App::install_dir().join(name), &dir.join(name), None)
+            .active_file()
+            .map(|f| (f.version.clone(), f.rev))
+    };
     let a = update_one(dir, FILE_NAME, JA_EXTRA_URL, current);
     let b = update_one(dir, WORDS_FILE_NAME, SANMI_DICT_URL, words_current);
+    let c = update_one(
+        dir,
+        WORDS_ZH_FILE_NAME,
+        SANMI_DICT_ZH_URL,
+        current_of(WORDS_ZH_FILE_NAME),
+    );
+    let d = update_one(
+        dir,
+        WORDS_EN_FILE_NAME,
+        SANMI_DICT_EN_URL,
+        current_of(WORDS_EN_FILE_NAME),
+    );
     let msg = format!(
-        "{}\n{}",
+        "{}\n{}\n{}\n{}",
         describe("追加辞書", &a),
-        describe("sanmi-dict", &b)
+        describe("sanmi-dict (日本語)", &b),
+        describe_part("sanmi-dict (中国語)", &c),
+        describe_part("sanmi-dict (英語)", &d)
     );
     if a.is_err() && b.is_err() {
         return Err(msg);
     }
-    let changed = matches!(a, Ok(UpdateOutcome::Installed(..)))
-        || matches!(b, Ok(UpdateOutcome::Installed(..)));
+    let changed = [&a, &b, &c, &d]
+        .iter()
+        .any(|r| matches!(r, Ok(UpdateOutcome::Installed(..))));
     Ok(if changed {
         format!("{msg}\n数秒で変換に使われます.")
     } else {

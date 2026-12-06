@@ -33,8 +33,15 @@ pub const HEADER_LEN: usize = 8 + 4 + 4 + 32 + 4 + 8 + 8;
 /// File name, both next to the DLL and in `%APPDATA%\sanmi`.
 pub const FILE_NAME: &str = "sanmi-ja-extra.dict";
 /// The user's own word list (`sanmi-dict` repository): the same format,
-/// built by `sanmi-dictgen --ja-words`, ranked below every other candidate.
+/// built by `sanmi-dictgen --words`, ranked below every other candidate.
 pub const WORDS_FILE_NAME: &str = "sanmi-dict.dict";
+
+/// `sanmi-dict-zh.dict` / `sanmi-dict-en.dict`: the Chinese and English
+/// words of sanmi-dict, in the same container as [`WORDS_FILE_NAME`] (the
+/// reading is the toneless pinyin / the typed keys; the POS ids are
+/// unused, so the files fit any main dictionary).
+pub const WORDS_ZH_FILE_NAME: &str = "sanmi-dict-zh.dict";
+pub const WORDS_EN_FILE_NAME: &str = "sanmi-dict-en.dict";
 
 /// The `key=value` metadata of a file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -189,6 +196,33 @@ impl ExtraDictionary {
             Some(out) => self.entries_at(out.value()),
             None => Vec::new(),
         }
+    }
+
+    /// True if some reading starts with `prefix` (a path of the fst).
+    pub fn has_prefix(&self, prefix: &str) -> bool {
+        let mut node = self.fst.root();
+        for &b in prefix.as_bytes() {
+            match node.find_input(b) {
+                Some(i) => node = self.fst.node(node.transition(i).addr),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Every `(reading, entry)`, in reading order (for small word lists:
+    /// the English and Chinese parts of sanmi-dict).
+    pub fn all_entries(&self) -> Vec<(String, Entry)> {
+        use fst::Streamer;
+        let mut out = Vec::new();
+        let mut stream = self.fst.stream();
+        while let Some((key, value)) = stream.next() {
+            let reading = String::from_utf8_lossy(key).into_owned();
+            for e in self.entries_at(value.value()) {
+                out.push((reading.clone(), e));
+            }
+        }
+        out
     }
 }
 

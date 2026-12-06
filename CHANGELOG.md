@@ -6,6 +6,19 @@
 
 ## [未リリース]
 
+## [0.7.0] - 2026-12-06
+
+### 追加
+
+- [`sanmi-dict`](https://github.com/cympfh/sanmi-dict) が日本語・中国語・英語に対応した。`words.tsv` は `言語 TAB 読み TAB 表記 [TAB コスト [TAB メモ]]`（言語は `ja` / `zh` / `en`。読みは、日本語がひらがな、中国語が声調なしのピンイン（小文字、空白なし）、英語が打つキー）。`sanmi-dictgen --words`（`--ja-words` は別名として残した）が、`sanmi-dict.dict`（日本語）と、その隣に `sanmi-dict-zh.dict`（中国語）と `sanmi-dict-en.dict`（英語）を作る。形式は追加辞書と同じ（`SANMIJEX`）。以前の日本語だけの行（`読み TAB 表記 [TAB コスト [TAB メモ]]`）も読める。
+- 中国語の語は、中国語辞書の語と同じ仲間として、コストで混ざって並ぶ（コストは日本語と同じ尺度なので、4 で割って使う）。英語の語は、打った綴りとユーザー辞書の登録語の次に出て、綴りの補正を受けない。スマート変換（Space）の「登録した英単語」の判定にも使う。ユーザー辞書は今までどおり先頭。スイッチは今までの `[dict] sanmi_dict` 1 つで、3 つの言語とも切り替わる。
+- 設定画面の「辞書を更新」が、sanmi-dict の 3 つのファイルをダウンロードする。中国語・英語のファイルがまだ公開されていない古いリリースでも、日本語は今までどおり更新でき、ないものは「取得できませんでした」と出るだけで失敗にはならない。sanmi-dict の画面に言語ごとの版と語数を出す。
+
+### 変更
+
+- ユーザー辞書の「書き出し」と「クリップボードにコピー」は、日本語・中国語・英語を 1 つのファイルに、sanmi-dict の新しい `words.tsv` の形式（`言語 TAB 読み TAB 表記`、(言語, 読み, 表記) の順）で出す。`<名前>.other.tsv` は作らない。英語の読みは小文字にし、sanmi-dict の形式にできない語（ひらがなでない日本語の読み、空白を含む英語の読みなど）は飛ばして、その件数を出す。
+- 「読み込み」は新しい形式を読む。0.6.0 までの日本語だけの `words.tsv`、`.other.tsv` の `z` / `e` の行、Google 日本語入力 / Mozc、MS-IME、`user_dict.tsv` も今までどおり自動で見分ける。英語の同じ語は、読みの大文字小文字を区別せず重ねて入れない。
+
 ## [0.6.0] - 2026-12-06
 
 ### 追加
@@ -120,7 +133,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.6.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/cympfh/sanmi/releases/tag/v0.7.0
 [0.6.0]: https://github.com/cympfh/sanmi/releases/tag/v0.6.0
 [0.5.1]: https://github.com/cympfh/sanmi/releases/tag/v0.5.1
 [0.5.0]: https://github.com/cympfh/sanmi/releases/tag/v0.5.0
