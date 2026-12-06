@@ -294,6 +294,9 @@ pub struct KeysSection {
     pub register: Vec<String>,
     #[serde(default = "d_convert_halfwidth_katakana")]
     pub convert_halfwidth_katakana: Vec<String>,
+    /// Commit the Japanese kana reading immediately (Ctrl+U).
+    #[serde(default = "d_commit_hiragana")]
+    pub commit_hiragana: Vec<String>,
     /// Old name of `convert_katakana` (still accepted; used when
     /// `convert_katakana` is not set).
     #[serde(default)]
@@ -360,6 +363,9 @@ fn d_convert_katakana() -> Vec<String> {
 fn d_convert_halfwidth_katakana() -> Vec<String> {
     v(&["Ctrl+O"])
 }
+fn d_commit_hiragana() -> Vec<String> {
+    v(&["Ctrl+U"])
+}
 
 /// Bindings that were written into settings files as earlier defaults.
 /// Such a value is treated as "not set" so the current default applies
@@ -391,12 +397,13 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 
 impl KeysSection {
     /// Names of every configurable action, in the order of `default.toml`.
-    pub const ACTION_NAMES: [&'static str; 19] = [
+    pub const ACTION_NAMES: [&'static str; 20] = [
         "convert_japanese",
         "convert_chinese",
         "convert_english",
         "convert_katakana",
         "convert_halfwidth_katakana",
+        "commit_hiragana",
         "commit",
         "commit_english",
         "backspace",
@@ -421,6 +428,7 @@ impl KeysSection {
             "convert_english" => &self.convert_english,
             "convert_katakana" => &self.convert_katakana,
             "convert_halfwidth_katakana" => &self.convert_halfwidth_katakana,
+            "commit_hiragana" => &self.commit_hiragana,
             "commit" => &self.commit,
             "commit_english" => &self.commit_english,
             "backspace" => &self.backspace,
@@ -495,6 +503,7 @@ impl Default for KeysSection {
             convert_katakana: d_convert_katakana(),
             register: d_register(),
             convert_halfwidth_katakana: d_convert_halfwidth_katakana(),
+            commit_hiragana: d_commit_hiragana(),
             commit_katakana: None,
         }
     }
@@ -541,6 +550,10 @@ pub enum Action {
     ConvertKatakana,
     /// Like [`Action::ConvertKatakana`], half-width.
     ConvertHalfwidthKatakana,
+    /// Commit the Japanese kana reading of the whole composition
+    /// immediately (pending `n` becomes `ん`). Does not learn a kanji
+    /// candidate.
+    CommitHiragana,
     /// Register the composition's reading in the user dictionary: the
     /// word is typed next (SKK style) and Enter registers and commits it.
     Register,
@@ -576,7 +589,7 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 18] = [
+        let groups: [(&Vec<String>, Action); 19] = [
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
@@ -598,6 +611,7 @@ impl Bindings {
                 &keys.convert_halfwidth_katakana,
                 Action::ConvertHalfwidthKatakana,
             ),
+            (&keys.commit_hiragana, Action::CommitHiragana),
         ];
         let parse = |s: &String| -> Result<KeySpec, ConfigError> {
             s.parse().map_err(|e| ConfigError::Key(format!("{e}")))

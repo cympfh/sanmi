@@ -429,3 +429,25 @@ fn old_default_candidate_keys_get_ctrl_n_and_p() {
     let _ = e.handle_key(&ctrl('n'));
     assert_eq!(e.display(), "漢字");
 }
+
+#[test]
+fn ctrl_u_confirms_hiragana_into_the_registered_word() {
+    let d = dict();
+    let mut e = engine(&d);
+    type_str(&mut e, "sanmi");
+    e.handle_key(&ctrl('r'));
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(e.display(), "[登録] さんみ：漢字");
+    // Ctrl+U commits the kana reading into the word, not the kanji, and
+    // stays in registration.
+    assert!(matches!(e.handle_key(&ctrl('u')), Response::Update { .. }));
+    assert!(e.is_registering());
+    assert_eq!(e.display(), "[登録] さんみ：かんじ");
+    assert_eq!(commit(&mut e), "かんじ");
+    assert!(d
+        .lock()
+        .unwrap()
+        .entries()
+        .contains(Language::Japanese, "さんみ", "かんじ"));
+}

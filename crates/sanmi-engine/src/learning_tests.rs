@@ -437,3 +437,32 @@ fn chinese_shift_resize_keeps_working_with_learned_words() {
     e.handle_key(&KeyEvent::new(Key::Right, shift));
     assert_ne!(texts(&e), before);
 }
+
+#[test]
+fn ctrl_u_does_not_learn_a_kanji_candidate() {
+    let l = learner();
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
+    e.handle_key(&key(Key::Down));
+    assert_eq!(e.display(), "幹事");
+    assert_eq!(
+        e.handle_key(&ctrl('u')),
+        Response::Commit {
+            text: "かんじ".into()
+        }
+    );
+    assert!(l.lock().unwrap().is_empty());
+
+    // Next time the default still leads.
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["漢字"]);
+
+    // Raw romaji + Ctrl+U also learns nothing.
+    e.reset();
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('u'));
+    assert!(l.lock().unwrap().is_empty());
+}
