@@ -199,6 +199,9 @@ pub struct Segment {
     pub end: usize,
     pub candidates: Vec<String>,
     pub index: usize,
+    /// The user sized this phrase with Shift+←/→ (Japanese). Committing it
+    /// teaches the engine where they want boundaries.
+    pub resized: bool,
 }
 
 impl Segment {
@@ -250,6 +253,62 @@ impl Conversion {
             }
             Language::English => None,
         }
+    }
+
+    /// The segmentation patterns (see [`crate::seg`]) to learn from the
+    /// phrases the user sized: for each, its reading with its neighbours'
+    /// (so a cut is learned with its context) and on its own (so a join is
+    /// found again inside longer input). Japanese only.
+    fn segmentation_patterns(&self) -> Vec<String> {
+        const MAX_CHARS: usize = 40;
+        let mut out: Vec<String> = Vec::new();
+        if self.language != Language::Japanese {
+            return out;
+        }
+        let part = |k: usize, touching: usize, before: bool| -> Option<String> {
+            let seg = self.segments.get(k)?;
+            let adjacent = if before {
+                seg.end == touching
+            } else {
+                seg.start == touching
+            };
+            if !adjacent {
+                return None;
+            }
+            self.learn_reading(seg.start, seg.end)
+        };
+        for (i, seg) in self.segments.iter().enumerate() {
+            if !seg.resized {
+                continue;
+            }
+            let Some(mid) = self.learn_reading(seg.start, seg.end) else {
+                continue;
+            };
+            let prev = i.checked_sub(1).and_then(|k| part(k, seg.start, true));
+            let next = part(i + 1, seg.end, false);
+            // The widest window that fits the storable length.
+            let fits = |parts: &[&String]| {
+                parts.iter().map(|p| p.chars().count()).sum::<usize>() + parts.len() - 1
+                    <= MAX_CHARS
+            };
+            let windows: [Vec<&String>; 3] = [
+                [prev.as_ref(), Some(&mid), next.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                [Some(&mid), next.as_ref()].into_iter().flatten().collect(),
+                [prev.as_ref(), Some(&mid)].into_iter().flatten().collect(),
+            ];
+            if let Some(w) = windows.iter().find(|w| w.len() > 1 && fits(w)) {
+                out.push(crate::seg::pattern_text(w));
+            }
+            if mid.chars().count() >= 2 && mid.chars().count() <= MAX_CHARS {
+                out.push(mid.clone());
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Puts what the user learned for this phrase's reading first.
@@ -473,7 +532,8 @@ impl Engine {
             }
             items.push((reading, surface.to_string(), seg.index != 0));
         }
-        if items.is_empty() {
+        let patterns = c.segmentation_patterns();
+        if items.is_empty() && patterns.is_empty() {
             return;
         }
         let lang = c.language;
@@ -484,6 +544,9 @@ impl Engine {
             } else {
                 l.learn(lang, &reading, &surface);
             }
+        }
+        for p in patterns {
+            l.learn_segmentation(&p);
         }
         drop(l);
         self.hint_cache.borrow_mut().take();
@@ -1070,13 +1133,31 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let boundaries = user.as_deref().map(|u| {
+            let units: Vec<Option<char>> = graph
+                .units
+                .iter()
+                .map(|u| {
+                    let mut it = u.text.chars();
+                    match (u.letter, it.next(), it.next()) {
+                        (false, Some(c), None) => Some(c),
+                        _ => None,
+                    }
+                })
+                .collect();
+            u.segmentation.boundaries(&units)
+        });
         let lattice = dict.as_deref().map(|d| {
-            Lattice::new_full(
+            let l = Lattice::new_full(
                 d,
                 &graph,
                 user.as_deref().map(|u| &u.japanese),
                 self.ja_extra.as_deref(),
-            )
+            );
+            match boundaries {
+                Some(b) => l.with_boundaries(b),
+                None => l,
+            }
         });
         let mut conv = Conversion {
             language: Language::Japanese,
@@ -1146,6 +1227,7 @@ impl Engine {
                 end: 0,
                 candidates: self.english_candidates(&raw),
                 index: 0,
+                resized: false,
             }],
             focus: 0,
             user: None,
@@ -1201,6 +1283,7 @@ impl Engine {
                 CANDIDATE_LIMIT,
             ),
             index: 0,
+            resized: false,
         }];
         c.focus = 0;
         select_text(&mut c.segments[0], text);
@@ -1271,6 +1354,7 @@ impl Engine {
                 end: new_end,
                 candidates: zh.candidates(start, new_end, CANDIDATE_LIMIT),
                 index: 0,
+                resized: false,
             };
             c.promote(&mut focused);
             let mut segments = vec![focused];
@@ -1313,6 +1397,7 @@ impl Engine {
                 CANDIDATE_LIMIT,
             ),
             index: 0,
+            resized: true,
         };
         c.promote(&mut focused);
         let rest = segment_range(dict.as_deref(), c, new_end, n);
@@ -1684,6 +1769,7 @@ fn segment_range(
                     CANDIDATE_LIMIT,
                 ),
                 index: 0,
+                resized: false,
             };
             c.promote(&mut seg);
             seg
@@ -1727,6 +1813,7 @@ fn zh_segments(c: &Conversion, start: usize, end: usize) -> Vec<Segment> {
                 end: e,
                 candidates: zh_span_candidates(zh, s, e, first.as_deref(), CANDIDATE_LIMIT),
                 index: 0,
+                resized: false,
             };
             c.promote(&mut seg);
             seg
