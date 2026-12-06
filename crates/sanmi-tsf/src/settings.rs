@@ -10,12 +10,12 @@
 //! settings screen apply without restarting apps.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
 
 use sanmi_engine::{
-    Config, Dictionary, EnDictionary, Learner, SharedLearner, SharedUserDict, UserDict,
-    ZhDictionary,
+    Config, Dictionary, EnDictionary, ExtraDictionary, Learner, SharedLearner, SharedUserDict,
+    UserDict, ZhDictionary,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
@@ -218,4 +218,80 @@ pub fn english_dictionary() -> Option<Arc<EnDictionary>> {
         }
     })
     .clone()
+}
+
+/// How often [`ja_extra_dictionary`] looks at the files again.
+const JA_EXTRA_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+type FileStamp = Vec<Option<(Option<SystemTime>, u64)>>;
+
+struct JaExtraCache {
+    checked: Option<Instant>,
+    stamp: Option<FileStamp>,
+    dict: Option<Arc<ExtraDictionary>>,
+}
+
+/// The supplementary Japanese dictionary (`sanmi-ja-extra.dict`,
+/// SudachiDict words Mozc lacks): the copy next to the DLL, or the one in
+/// `%APPDATA%\sanmi` that the settings screen downloads (辞書を更新) when it
+/// is newer. Shared by the process; the files are looked at again every
+/// [`JA_EXTRA_CHECK_INTERVAL`] (two `stat`s), so a downloaded update is
+/// used without restarting apps. `SANMI_JA_EXTRA=none` turns it off.
+pub fn ja_extra_dictionary() -> Option<Arc<ExtraDictionary>> {
+    static CACHE: Mutex<JaExtraCache> = Mutex::new(JaExtraCache {
+        checked: None,
+        stamp: None,
+        dict: None,
+    });
+    if std::env::var("SANMI_JA_EXTRA").is_ok_and(|v| v.eq_ignore_ascii_case("none")) {
+        return None;
+    }
+    let Ok(mut c) = CACHE.lock() else {
+        return None;
+    };
+    let now = Instant::now();
+    if c.checked
+        .is_some_and(|t| now.duration_since(t) < JA_EXTRA_CHECK_INTERVAL)
+    {
+        return c.dict.clone();
+    }
+    c.checked = Some(now);
+    let installed = PathBuf::from(crate::globals::module_path())
+        .parent()
+        .map(|d| d.join(sanmi_engine::jaextra::FILE_NAME));
+    let user = appdata().map(|a| a.join("sanmi").join(sanmi_engine::jaextra::FILE_NAME));
+    let stamp: FileStamp = [&installed, &user]
+        .iter()
+        .map(|p| {
+            p.as_ref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map(|m| (m.modified().ok(), m.len()))
+        })
+        .collect();
+    if c.stamp.as_ref() == Some(&stamp) {
+        return c.dict.clone();
+    }
+    c.stamp = Some(stamp);
+    let main = dictionary();
+    let found = sanmi_engine::jaextra::load_best(
+        installed.as_deref().filter(|p| p.is_file()),
+        user.as_deref().filter(|p| p.is_file()),
+        main.as_deref(),
+    );
+    c.dict = match found {
+        Some(f) => {
+            debug_log(&format!(
+                "sanmi: extra dictionary {} (SudachiDict {} rev {})",
+                f.path.display(),
+                f.dict.meta().version(),
+                f.dict.meta().rev()
+            ));
+            Some(Arc::new(f.dict))
+        }
+        None => {
+            debug_log("sanmi: no usable sanmi-ja-extra.dict");
+            None
+        }
+    };
+    c.dict.clone()
 }

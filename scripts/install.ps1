@@ -71,7 +71,7 @@ $tables  = @((Find-File 'gogyo.txt' $dataDirs), (Find-File 'romaji.txt' $dataDir
 # Kana-kanji dictionary (optional: without it, conversion offers kana only).
 $dictDirs = @($Source, $PSScriptRoot, (Join-Path $repo 'target\dict'))
 $dictFiles = @()
-foreach ($name in 'sanmi.dict', 'MOZC_LICENSE.txt', 'MOZC_DICTIONARY_README.txt', 'sanmi-zh.dict', 'ZH_DICT_LICENSES.txt', 'sanmi-en.dict', 'EN_DICT_LICENSES.txt') {
+foreach ($name in 'sanmi.dict', 'MOZC_LICENSE.txt', 'MOZC_DICTIONARY_README.txt', 'sanmi-zh.dict', 'ZH_DICT_LICENSES.txt', 'sanmi-en.dict', 'EN_DICT_LICENSES.txt', 'sanmi-ja-extra.dict', 'JA_EXTRA_DICT_LICENSES.txt') {
     try { $dictFiles += (Find-File $name $dictDirs) } catch { }
 }
 
@@ -138,6 +138,9 @@ function Install-Machine {
     }
     if (-not ($dictFiles | Where-Object { $_ -like '*sanmi-en.dict' })) {
         Write-Note 'sanmi-en.dict not found; Ctrl+E will offer the typed spelling only'
+    }
+    if (-not ($dictFiles | Where-Object { $_ -like '*sanmi-ja-extra.dict' })) {
+        Write-Note 'sanmi-ja-extra.dict not found; Japanese conversion uses Mozc only (settings: 辞書を更新 can fetch it)'
     }
     Get-ChildItem -LiteralPath $InstallDir -Filter '*.old-*' -ErrorAction SilentlyContinue |
         ForEach-Object {

@@ -358,6 +358,12 @@ function Send-Text([string]$s) {
 $hk = [char]0xFF7A + [char]0xFF9D + [char]0xFF86 + [char]0xFF81 + [char]0xFF9C   # half-width ko n ni chi wa
 $fk = [char]0x30B3 + [char]0x30F3 + [char]0x30CB + [char]0x30C1 + [char]0x30EF   # full-width ko n ni chi wa
 $regMark = '\[' + [char]0x767B + [char]0x9332 + '\]'   # the registration mark (toroku)
+# A SudachiDict word Mozc lacks (kimetsu no yaiba), from sanmi-ja-extra.dict.
+$kimetsu = [string][char]0x9B3C + [char]0x6EC5 + [char]0x306E + [char]0x5203
+$extraWord = if ($romaji) { 'kimetunoyaiba' } else { 'hsklfkdlgqsoa' }
+$extraDict = @((Join-Path $env:ProgramFiles 'sanmi\sanmi-ja-extra.dict'), (Join-Path $env:APPDATA 'sanmi\sanmi-ja-extra.dict')) |
+    Where-Object { Test-Path -LiteralPath $_ }
+$noExtra = if ($extraDict) { $null } else { 'sanmi-ja-extra.dict is not installed' }
 $midRaw = if ($kanaDisplay) { '^[^\x00-\x7F(]+$' } else { '^' + [regex]::Escape($jaWord) + '$' }
 $cases = @(
     @{ name = 'raw english, spaces, Enter'; steps = @('text:hello world nihao', 'key:commit'); expect = '^hello world nihao$' },
@@ -365,6 +371,8 @@ $cases = @(
        expect = if ($kanaDisplay) { '^[^\x00-\x7F(]+$' } else { '^' + [regex]::Escape($jaWord) + '$' } },
     @{ name = 'Japanese: convert + Enter'; steps = @("text:$jaWord", 'key:ja', 'key:commit');
        expect = '^[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}\u30FC\u3005]+$' },
+    @{ name = 'Japanese: a word from the supplementary dictionary'; steps = @("text:$extraWord", 'key:ja', 'key:commit');
+       expect = '^' + $kimetsu + '$'; skip = $noExtra },
     @{ name = 'Chinese: convert + Enter'; steps = @('text:nihao', 'key:zh', 'key:commit'); expect = '^\p{IsCJKUnifiedIdeographs}{2}$' },
     @{ name = 'half-width katakana (chord eaten)'; steps = @("text:$jaWord", 'key:hkata', 'key:commit'); expect = '^' + $hk + '$' },
     @{ name = 'katakana, then English back to keys'; steps = @("text:$jaWord", 'key:kata', "check:^$fk$", 'key:en', 'key:commit');
@@ -489,6 +497,11 @@ try {
     $expectedLines = @()
     foreach ($c in $cases) {
         $result = [ordered]@{ name = $c.name; ok = $null; expect = $c.expect; actual = $null; note = $null }
+        if ($c.skip) {
+            $result.note = "skipped: $($c.skip)"
+            $report.cases += $result
+            continue
+        }
         $missing = @($c.steps | Where-Object { $_ -like 'key:*' } | ForEach-Object { $_.Substring(4) } | Where-Object { -not $parsed[$_] })
         if ($missing) {
             $result.note = "skipped: binding not typeable here: $($missing -join ', ')"

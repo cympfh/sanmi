@@ -57,6 +57,14 @@ Register a word on the spot, SKK style: type its reading, press Ctrl+R, type the
 - Ctrl+R with nothing composed goes to the application (browser reload still works).
 - The words are in `%APPDATA%\sanmi\user_dict.tsv` (`lang TAB reading TAB word TAB added`), written under a lock file like the history and shared by every app. The settings screen (ユーザー辞書) lists, searches, adds and deletes them.
 
+### Supplementary dictionary (SudachiDict)
+
+`sanmi-ja-extra.dict` adds about 265,000 words that the Mozc dictionary lacks, taken from [SudachiDict](https://github.com/WorksApplications/SudachiDict) (Apache-2.0): recent words, titles, product and organization names, places. For example, `きめつのやいば` → 鬼滅の刃, `もくしょく` → 黙食, `ようきゃ` → 陽キャ, `せいせいえーあい` → 生成AI. The words cost somewhat more than Mozc's, so they fill gaps rather than change existing conversions.
+
+- `tools/build_ja_extra_dict.sh` builds it from the SudachiDict release pinned in `tools/sudachi_version.txt` (the full edition: small, core and notcore lexicons). It keeps nouns only, drops spelling variants, symbols, numerals, addresses, rare personal names, words Mozc has, and words Mozc already converts to; the file header records the SudachiDict version.
+- A monthly GitHub Actions workflow (`.github/workflows/ja-extra-dict.yml`) checks for a new SudachiDict release and opens a pull request that moves the pin. On main, the dictionary is published as the assets of the [`ja-extra-dict` release](https://github.com/cympfh/sanmi/releases/tag/ja-extra-dict).
+- In the settings screen, 追加辞書 shows the version in use and has 辞書を更新: it downloads the published file into `%APPDATA%\sanmi`, checks its SHA-256 and header, and swaps it in. The IME uses that copy when it is newer than the installed one and picks it up within seconds, without restarting apps.
+
 ## Planned
 
 - A merged candidate list across Japanese, Chinese and English, with segments that may mix languages
@@ -88,6 +96,8 @@ cargo build -p sanmi-tsf --release           # on Windows (MSVC): target/release
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # cross build from Linux (mingw-w64)
 cargo build -p sanmi-settings --release      # on Windows: target/release/sanmi-settings.exe
 tools/build_dict.sh                          # fetch Mozc OSS dictionary, build target/dict/sanmi.dict (~49 MB)
+tools/build_ja_extra_dict.sh                 # fetch SudachiDict, build target/dict/sanmi-ja-extra.dict (~10 MB)
+cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
 cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.dict hh makajs
 ```
 

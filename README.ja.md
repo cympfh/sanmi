@@ -59,6 +59,14 @@ SKK のように、その場で単語を登録できます。読みを打って 
 - 何も打っていないときの Ctrl+R はアプリに渡します（ブラウザの再読み込みはそのまま使えます）。
 - 単語は `%APPDATA%\sanmi\user_dict.tsv`（`言語 TAB 読み TAB 単語 TAB 登録時刻`）に置かれ、全アプリで共有されます。書き込みは学習履歴と同じく、ロックファイルのもとで統合します。設定画面の「ユーザー辞書」で一覧・検索・追加・削除ができます。
 
+### 追加辞書（SudachiDict）
+
+`sanmi-ja-extra.dict` は、Mozc の辞書にない語を [SudachiDict](https://github.com/WorksApplications/SudachiDict)（Apache-2.0）から約 26 万 5 千語足す辞書です。新しい言葉、作品名、商品名、組織名、地名などが入ります。たとえば `きめつのやいば` は「鬼滅の刃」に、`もくしょく` は「黙食」に、`ようきゃ` は「陽キャ」に、`せいせいえーあい` は「生成AI」に変換できます。追加辞書の語のコストは Mozc の語より少し高くしてあるので、Mozc にない語を補うだけで、今までの変換はほとんど変わりません。
+
+- `tools/build_ja_extra_dict.sh` が、`tools/sudachi_version.txt` に固定した SudachiDict の版から作ります。使うのは full 版（small・core・notcore の三つの語彙ファイル）です。残すのは名詞だけで、表記の揺れ、記号、数字、住所、珍しい人名、Mozc にある語、Mozc だけで同じ変換になる語は落とします。ファイルの先頭に SudachiDict の版を書きます。
+- GitHub Actions のワークフロー（`.github/workflows/ja-extra-dict.yml`）が月に一度 SudachiDict の新しい版を確かめ、新しければ版の固定を進めるプルリクエストを作ります。main に入った辞書は [`ja-extra-dict` リリース](https://github.com/cympfh/sanmi/releases/tag/ja-extra-dict) に置かれます。
+- 設定画面の「追加辞書」に、使っている辞書の版が出ます。「辞書を更新」を押すと、公開されている辞書を `%APPDATA%\sanmi` にダウンロードし、SHA-256 とヘッダーを確かめてから置き換えます。IME は、そのファイルがインストールした辞書より新しければそちらを使います。開いているアプリも数秒で新しい辞書を使い始めるので、再起動は要りません。
+
 ## 予定
 
 - 日本語・中国語・英語の候補をまとめて並べ、文節ごとに言語を混ぜられる変換
@@ -78,6 +86,9 @@ cargo test --workspace                       # エンジンのテストと、TSF
 cargo build -p sanmi-tsf --release           # Windows (MSVC) で target/release/sanmi.dll を作る
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # Linux から mingw-w64 でクロスビルドする
 cargo build -p sanmi-settings --release      # Windows で設定画面 target/release/sanmi-settings.exe を作る
+tools/build_dict.sh                          # Mozc の OSS 辞書を取ってきて target/dict/sanmi.dict（約 49 MB）を作る
+tools/build_ja_extra_dict.sh                 # SudachiDict を取ってきて target/dict/sanmi-ja-extra.dict（約 10 MB）を作る
+cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
 ```
 
 CI は `windows-latest` で DLL と設定画面 `sanmi-settings.exe` をビルドし、それらとスクリプト・初期設定をまとめて `sanmi-windows-x64` という成果物 (artifact) にします。

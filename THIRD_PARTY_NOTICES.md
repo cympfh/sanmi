@@ -11,7 +11,21 @@ sanmi is licensed under the MIT License (see `LICENSE`). This file lists third-p
 
 ## Rust crates compiled into sanmi.dll
 
-`windows`, `windows-core` and their sub-crates (MIT OR Apache-2.0), `serde` (MIT OR Apache-2.0), `toml` and its dependencies (MIT OR Apache-2.0), `fst` (MIT OR Unlicense), `memmap2` (MIT OR Apache-2.0). Run `cargo tree -p sanmi-tsf --target x86_64-pc-windows-msvc` for the full list.
+`windows`, `windows-core` and their sub-crates (MIT OR Apache-2.0), `serde` (MIT OR Apache-2.0), `toml` and its dependencies (MIT OR Apache-2.0), `fst` (MIT OR Unlicense), `memmap2` (MIT OR Apache-2.0), `sha2` and its dependencies (MIT OR Apache-2.0). Run `cargo tree -p sanmi-tsf --target x86_64-pc-windows-msvc` for the full list.
+
+## SudachiDict (supplementary Japanese dictionary)
+
+`sanmi-ja-extra.dict` is built by `tools/build_ja_extra_dict.sh` from the
+SudachiDict V1 lexicon sources (https://github.com/WorksApplications/SudachiDict,
+the release pinned in `tools/sudachi_version.txt`): only some nouns, with
+readings converted to hiragana, POS mapped to Mozc ids and costs recomputed.
+SudachiDict is Copyright (c) 2017-2023 Works Applications Co., Ltd., licensed
+under the Apache License, Version 2.0; it includes UniDic (BSD-3-Clause, The
+UniDic Consortium) and a part of NEologd (Apache-2.0, Toshinori Sato). The
+dictionary is not committed to this repository; the release package and the
+`ja-extra-dict` release ship it with `JA_EXTRA_DICT_LICENSES.txt`
+(`tools/ja_extra_licenses.txt`: the SudachiDict LEGAL notice and the Apache
+License text).
 
 ## Mozc OSS dictionary (Japanese conversion)
 

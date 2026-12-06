@@ -12,6 +12,7 @@ use crate::config::{Action, Bindings, Config, DisplayMode, HintMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
 use crate::en::EnDictionary;
+use crate::jaextra::ExtraDictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
@@ -138,6 +139,7 @@ pub struct Engine {
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
     en_dict: Option<Arc<EnDictionary>>,
+    ja_extra: Option<Arc<ExtraDictionary>>,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
     learner: Option<SharedLearner>,
@@ -322,6 +324,7 @@ impl Engine {
             dict: None,
             zh_dict: None,
             en_dict: None,
+            ja_extra: None,
             conv: None,
             hint_cache: RefCell::new(None),
             learner: None,
@@ -471,6 +474,17 @@ impl Engine {
 
     pub fn dictionary(&self) -> Option<&Arc<Dictionary>> {
         self.dict.as_ref()
+    }
+
+    /// Sets the supplementary Japanese dictionary (SudachiDict words the
+    /// main dictionary lacks). Used only with a main dictionary it fits.
+    pub fn set_japanese_extra_dictionary(&mut self, dict: Option<Arc<ExtraDictionary>>) {
+        self.ja_extra = dict;
+        self.hint_cache.borrow_mut().take();
+    }
+
+    pub fn japanese_extra_dictionary(&self) -> Option<&Arc<ExtraDictionary>> {
+        self.ja_extra.as_ref()
     }
 
     /// Sets the Chinese (pinyin) dictionary. Without one, Chinese conversion
@@ -838,12 +852,13 @@ impl Engine {
             return None;
         }
         let user = self.user_snapshot();
-        crate::convert::candidates_with(
+        crate::convert::candidates_full(
             self.dict.as_deref(),
             &view,
             self.layouts.japanese.table.as_ref(),
             1,
             user.as_deref().map(|u| &u.japanese),
+            self.ja_extra.as_deref(),
         )
         .into_iter()
         .next()
@@ -1009,9 +1024,14 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let lattice = dict
-            .as_deref()
-            .map(|d| Lattice::new_with(d, &graph, user.as_deref().map(|u| &u.japanese)));
+        let lattice = dict.as_deref().map(|d| {
+            Lattice::new_full(
+                d,
+                &graph,
+                user.as_deref().map(|u| &u.japanese),
+                self.ja_extra.as_deref(),
+            )
+        });
         let mut conv = Conversion {
             language: Language::Japanese,
             graph,

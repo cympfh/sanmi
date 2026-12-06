@@ -48,7 +48,7 @@ impl fmt::Display for DictError {
 
 impl std::error::Error for DictError {}
 
-enum Backing {
+pub(crate) enum Backing {
     Mmap(memmap2::Mmap),
     Owned(Vec<u8>),
 }
@@ -65,8 +65,8 @@ impl AsRef<[u8]> for Backing {
 /// A sub-slice of the shared backing bytes (for `fst`).
 #[derive(Clone)]
 pub struct Slice {
-    data: Arc<Backing>,
-    range: Range<usize>,
+    pub(crate) data: Arc<Backing>,
+    pub(crate) range: Range<usize>,
 }
 
 impl AsRef<[u8]> for Slice {
@@ -96,13 +96,13 @@ impl fmt::Debug for Dictionary {
     }
 }
 
-fn u16_at(b: &[u8], i: usize) -> u16 {
+pub(crate) fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
-fn u32_at(b: &[u8], i: usize) -> u32 {
+pub(crate) fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
 }
-fn u64_at(b: &[u8], i: usize) -> u64 {
+pub(crate) fn u64_at(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
 
@@ -222,34 +222,7 @@ impl Dictionary {
 
     /// Entries of the group at `offset` (an fst output).
     pub fn entries_at(&self, offset: u64) -> Vec<Entry> {
-        let b = &self.bytes()[self.entries.clone()];
-        let mut i = offset as usize;
-        if i.checked_add(2).is_none_or(|end| end > b.len()) {
-            return Vec::new();
-        }
-        let count = u16_at(b, i) as usize;
-        i += 2;
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            if i.checked_add(7).is_none_or(|end| end > b.len()) {
-                break;
-            }
-            let lid = u16_at(b, i);
-            let rid = u16_at(b, i + 2);
-            let cost = u16_at(b, i + 4) as i16;
-            let len = b[i + 6] as usize;
-            i += 7;
-            let Some(end) = i.checked_add(len) else { break };
-            let Some(s) = b.get(i..end) else { break };
-            out.push(Entry {
-                lid,
-                rid,
-                cost,
-                surface: String::from_utf8_lossy(s).into_owned(),
-            });
-            i += len;
-        }
-        out
+        decode_group(&self.bytes()[self.entries.clone()], offset)
     }
 
     /// Exact lookup of a reading.
@@ -313,41 +286,8 @@ impl Builder {
         self.entries.is_empty()
     }
 
-    pub fn build(mut self) -> Result<Vec<u8>, DictError> {
-        self.entries.sort_by(|a, b| {
-            a.0.as_bytes()
-                .cmp(b.0.as_bytes())
-                .then(a.1.cost.cmp(&b.1.cost))
-        });
-        // Drop exact duplicates (same reading, surface and ids), keeping the
-        // cheapest (first after sorting).
-        let mut seen = std::collections::HashSet::new();
-        self.entries
-            .retain(|(r, e)| seen.insert((r.clone(), e.surface.clone(), e.lid, e.rid)));
-
-        let mut blob = Vec::new();
-        let mut map = fst::MapBuilder::memory();
-        let mut i = 0;
-        while i < self.entries.len() {
-            let reading = self.entries[i].0.clone();
-            let mut j = i;
-            while j < self.entries.len() && self.entries[j].0 == reading {
-                j += 1;
-            }
-            let group = &self.entries[i..(j.min(i + u16::MAX as usize))];
-            map.insert(reading.as_bytes(), blob.len() as u64)
-                .map_err(|e| DictError(e.to_string()))?;
-            blob.extend_from_slice(&(group.len() as u16).to_le_bytes());
-            for (_, e) in group {
-                blob.extend_from_slice(&e.lid.to_le_bytes());
-                blob.extend_from_slice(&e.rid.to_le_bytes());
-                blob.extend_from_slice(&e.cost.to_le_bytes());
-                blob.push(e.surface.len() as u8);
-                blob.extend_from_slice(e.surface.as_bytes());
-            }
-            i = j;
-        }
-        let fst_bytes = map.into_inner().map_err(|e| DictError(e.to_string()))?;
+    pub fn build(self) -> Result<Vec<u8>, DictError> {
+        let (fst_bytes, blob) = encode_lexicon(self.entries)?;
 
         let mut out =
             Vec::with_capacity(HEADER_LEN + self.matrix.len() * 2 + fst_bytes.len() + blob.len());
@@ -385,6 +325,77 @@ impl Builder {
         out.extend_from_slice(&self.flags);
         Ok(out)
     }
+}
+
+/// Decodes the entry group at `offset` of an entries section.
+pub(crate) fn decode_group(b: &[u8], offset: u64) -> Vec<Entry> {
+    let mut i = offset as usize;
+    if i.checked_add(2).is_none_or(|end| end > b.len()) {
+        return Vec::new();
+    }
+    let count = u16_at(b, i) as usize;
+    i += 2;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if i.checked_add(7).is_none_or(|end| end > b.len()) {
+            break;
+        }
+        let lid = u16_at(b, i);
+        let rid = u16_at(b, i + 2);
+        let cost = u16_at(b, i + 4) as i16;
+        let len = b[i + 6] as usize;
+        i += 7;
+        let Some(end) = i.checked_add(len) else { break };
+        let Some(s) = b.get(i..end) else { break };
+        out.push(Entry {
+            lid,
+            rid,
+            cost,
+            surface: String::from_utf8_lossy(s).into_owned(),
+        });
+        i += len;
+    }
+    out
+}
+
+/// Sorts `entries` by reading, drops exact duplicates (same reading,
+/// surface and ids; the cheapest stays) and encodes them: an fst from
+/// reading to group offset, and the entry groups.
+pub(crate) fn encode_lexicon(
+    mut entries: Vec<(String, Entry)>,
+) -> Result<(Vec<u8>, Vec<u8>), DictError> {
+    entries.sort_by(|a, b| {
+        a.0.as_bytes()
+            .cmp(b.0.as_bytes())
+            .then(a.1.cost.cmp(&b.1.cost))
+    });
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|(r, e)| seen.insert((r.clone(), e.surface.clone(), e.lid, e.rid)));
+
+    let mut blob = Vec::new();
+    let mut map = fst::MapBuilder::memory();
+    let mut i = 0;
+    while i < entries.len() {
+        let reading = entries[i].0.clone();
+        let mut j = i;
+        while j < entries.len() && entries[j].0 == reading {
+            j += 1;
+        }
+        let group = &entries[i..(j.min(i + u16::MAX as usize))];
+        map.insert(reading.as_bytes(), blob.len() as u64)
+            .map_err(|e| DictError(e.to_string()))?;
+        blob.extend_from_slice(&(group.len() as u16).to_le_bytes());
+        for (_, e) in group {
+            blob.extend_from_slice(&e.lid.to_le_bytes());
+            blob.extend_from_slice(&e.rid.to_le_bytes());
+            blob.extend_from_slice(&e.cost.to_le_bytes());
+            blob.push(e.surface.len() as u8);
+            blob.extend_from_slice(e.surface.as_bytes());
+        }
+        i = j;
+    }
+    let fst_bytes = map.into_inner().map_err(|e| DictError(e.to_string()))?;
+    Ok((fst_bytes, blob))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, RichText};
 use sanmi_engine::{DisplayMode, HintMode};
@@ -22,6 +22,17 @@ enum Section {
     Layout,
     Display,
     Dictionary,
+    Extra,
+}
+
+/// The 辞書を更新 download, run on a worker thread.
+#[derive(Clone, Default)]
+enum UpdateJob {
+    #[default]
+    Idle,
+    Running,
+    /// Message, error?
+    Done(String, bool),
 }
 
 /// A key being recorded for `action` (replacing binding `index`, or a new one).
@@ -62,6 +73,9 @@ struct App {
     add_lang: sanmi_engine::Language,
     add_reading: String,
     add_word: String,
+    /// The supplementary dictionary files (None: not read yet).
+    extra: Option<sanmi_settings::ExtraStatus>,
+    update: Arc<Mutex<UpdateJob>>,
 }
 
 fn usage() -> ! {
@@ -183,6 +197,8 @@ impl App {
             add_lang: sanmi_engine::Language::Japanese,
             add_reading: String::new(),
             add_word: String::new(),
+            extra: None,
+            update: Arc::new(Mutex::new(UpdateJob::Idle)),
         }
     }
 
@@ -868,6 +884,140 @@ impl App {
         }
     }
 
+    /// `%APPDATA%\sanmi` (next to the settings file).
+    fn user_dir(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf()
+    }
+
+    /// The install folder (`%ProgramFiles%\sanmi`, where this exe is).
+    fn install_dir() -> PathBuf {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn main_dictionary() -> Option<sanmi_engine::Dictionary> {
+        sanmi_engine::Dictionary::open(&Self::install_dir().join("sanmi.dict")).ok()
+    }
+
+    fn extra_ui(&mut self, ui: &mut egui::Ui) {
+        use sanmi_engine::jaextra::{Source, FILE_NAME};
+        use sanmi_settings::{format_date, format_version};
+        ui.heading("追加辞書 (SudachiDict)");
+        ui.label(
+            "Mozc の辞書にない言葉 (新しい言葉, 作品名, 商品名, 固有名詞など) を SudachiDict から足す辞書です. \
+             優先度は Mozc の単語より少し低くしてあるので, いままでの変換はほとんど変わりません.",
+        );
+        ui.add_space(6.0);
+        let installed = Self::install_dir().join(FILE_NAME);
+        let user = self.user_dir().join(FILE_NAME);
+        if self.extra.is_none() {
+            let main = Self::main_dictionary();
+            self.extra = Some(sanmi_settings::extra_status(
+                &installed,
+                &user,
+                main.as_ref(),
+            ));
+        }
+        let st = self.extra.clone().unwrap_or_default();
+        let describe = |f: &sanmi_settings::ExtraFile| {
+            format!(
+                "版 {} (rev {}), {} 語, ファイルの日付 {}",
+                format_version(&f.version),
+                f.rev,
+                f.entries,
+                format_date(f.modified)
+            )
+        };
+        match st.active_file() {
+            Some(f) => {
+                let place = match st.active {
+                    Some(Source::User) => "ダウンロードしたもの",
+                    _ => "インストールしたもの",
+                };
+                ui.label(RichText::new(format!("使用中: {place}")).strong());
+                ui.label(describe(f));
+                ui.label(RichText::new(f.path.display().to_string()).small());
+            }
+            None => {
+                ui.colored_label(
+                    WARN,
+                    "使える追加辞書がありません (「辞書を更新」で入れられます).",
+                );
+            }
+        }
+        ui.add_space(4.0);
+        egui::Grid::new("extra_files")
+            .num_columns(2)
+            .spacing(egui::vec2(16.0, 4.0))
+            .show(ui, |ui| {
+                ui.label("インストール版");
+                ui.label(st.installed.as_ref().map_or("なし".to_string(), describe));
+                ui.end_row();
+                ui.label("ダウンロード版");
+                ui.label(st.user.as_ref().map_or("なし".to_string(), describe));
+                ui.end_row();
+            });
+        ui.add_space(10.0);
+        let job = self.update.lock().map(|j| j.clone()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            let running = matches!(job, UpdateJob::Running);
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(RichText::new("辞書を更新").strong()),
+                )
+                .on_hover_text(sanmi_settings::JA_EXTRA_URL)
+                .clicked()
+            {
+                let current = st.active_file().map(|f| (f.version.clone(), f.rev));
+                self.start_update(ui.ctx().clone(), current);
+            }
+            if running {
+                ui.spinner();
+                ui.label("ダウンロード中...");
+            }
+            if ui.button("読み直す").clicked() {
+                self.extra = None;
+            }
+        });
+        if let UpdateJob::Done(msg, err) = &job {
+            ui.colored_label(if *err { WARN } else { OK }, msg);
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(
+                "新しい辞書は %APPDATA%\\sanmi に置かれ, インストール版より新しいときに使われます. \
+                 開いているアプリにも, 入力していないときに数秒で反映されます. \
+                 SudachiDict (Apache-2.0, Works Applications) は月に一度新しい版を確認しています.",
+            )
+            .small(),
+        );
+    }
+
+    fn start_update(&mut self, ctx: egui::Context, current: Option<(String, u32)>) {
+        if let Ok(mut j) = self.update.lock() {
+            *j = UpdateJob::Running;
+        }
+        let job = self.update.clone();
+        let dir = self.user_dir();
+        std::thread::spawn(move || {
+            let result = run_update(&dir, current);
+            if let Ok(mut j) = job.lock() {
+                *j = match result {
+                    Ok(msg) => UpdateJob::Done(msg, false),
+                    Err(msg) => UpdateJob::Done(msg, true),
+                };
+            }
+            ctx.request_repaint();
+        });
+        self.extra = None;
+    }
+
     fn close_modal(&mut self, ctx: &egui::Context) {
         if !self.confirm_close {
             return;
@@ -897,6 +1047,56 @@ impl App {
                 }
             });
         });
+    }
+}
+
+/// Downloads `url` to `dest` (system proxy and certificates). A query
+/// string keeps a cached copy from being returned.
+fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::Urlmon::URLDownloadToFileW;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let u = HSTRING::from(format!("{url}?t={stamp}"));
+    let d = HSTRING::from(dest.as_os_str());
+    unsafe {
+        URLDownloadToFileW(
+            None::<&windows::core::IUnknown>,
+            PCWSTR(u.as_ptr()),
+            PCWSTR(d.as_ptr()),
+            0,
+            None::<&windows::Win32::System::Com::IBindStatusCallback>,
+        )
+    }
+    .map_err(|e| format!("ダウンロードできませんでした ({})", e.message()))
+}
+
+/// 辞書を更新: fetch the dictionary and its checksum, check, install.
+fn run_update(dir: &std::path::Path, current: Option<(String, u32)>) -> Result<String, String> {
+    use sanmi_settings::{format_version, UpdateOutcome, JA_EXTRA_URL};
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let part = dir.join("sanmi-ja-extra.dict.part");
+    let sum_part = dir.join("sanmi-ja-extra.dict.sha256.part");
+    let result = (|| {
+        download(&format!("{JA_EXTRA_URL}.sha256"), &sum_part)?;
+        download(JA_EXTRA_URL, &part)?;
+        let sum = std::fs::read_to_string(&sum_part).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(&part).map_err(|e| e.to_string())?;
+        let main = App::main_dictionary();
+        sanmi_settings::apply_update(dir, &bytes, Some(&sum), current, main.as_ref())
+    })();
+    let _ = std::fs::remove_file(&part);
+    let _ = std::fs::remove_file(&sum_part);
+    match result? {
+        UpdateOutcome::Installed(v, rev) => Ok(format!(
+            "版 {} (rev {rev}) に更新しました. 数秒で変換に使われます.",
+            format_version(&v)
+        )),
+        UpdateOutcome::UpToDate(v) => Ok(format!(
+            "最新です (公開されている版 {} は使用中のものより新しくありません).",
+            format_version(&v)
+        )),
     }
 }
 
@@ -962,6 +1162,7 @@ impl eframe::App for App {
                 (Section::Layout, "キー配列"),
                 (Section::Display, "表示"),
                 (Section::Dictionary, "ユーザー辞書"),
+                (Section::Extra, "追加辞書"),
             ] {
                 ui.selectable_value(&mut self.section, s, RichText::new(label).size(17.0));
                 ui.add_space(4.0);
@@ -979,6 +1180,7 @@ impl eframe::App for App {
                 Section::Layout => self.layout_ui(ui),
                 Section::Display => self.display_ui(ui),
                 Section::Dictionary => self.dictionary_ui(ui),
+                Section::Extra => self.extra_ui(ui),
             });
         });
 

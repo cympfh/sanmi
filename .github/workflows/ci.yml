@@ -42,6 +42,19 @@ jobs:
       - name: Build English dictionary (SymSpell frequency list)
         shell: bash
         run: tools/build_en_dict.sh
+      - name: Cache SudachiDict sources
+        uses: actions/cache@v6
+        with:
+          path: target/sudachi-*/*.zip
+          key: sudachi-${{ hashFiles('tools/sudachi_version.txt') }}
+      - name: Build supplementary Japanese dictionary (SudachiDict)
+        shell: bash
+        run: tools/build_ja_extra_dict.sh
+      - name: Japanese conversion eval (Mozc only vs + SudachiDict)
+        shell: bash
+        run: |
+          cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+          cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_extra_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
       - name: Check PowerShell scripts parse
         shell: pwsh
         run: |

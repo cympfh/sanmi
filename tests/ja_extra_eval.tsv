@@ -1,0 +1,9 @@
+# reading<TAB>expected top-1: words in SudachiDict but not in Mozc, reachable
+# only with sanmi-ja-extra.dict. Used by `--example ja_eval` with `-x`.
+きめつのやいば	鬼滅の刃
+おしのこ	推しの子
+そうそうのふりーれん	葬送のフリーレン
+もくしょく	黙食
+さんみつ	三密
+ようきゃ	陽キャ
+せいせいえーあい	生成AI

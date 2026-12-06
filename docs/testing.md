@@ -58,6 +58,7 @@ PR #13 の動き（ヒントを合成の文字列に書き込む）を `flow.rs`
 | 英語 | `hello world nihao` Enter | `hello world nihao` |
 | 合成中の表示 | `hgnlsksma`（打ちかけで読む） | `hgnlsksma` だけ（括弧などが付かない） |
 | 日本語 | `hgnlsksma` Ctrl+J Enter | かな・漢字だけ |
+| 追加辞書の語 | `hsklfkdlgqsoa` Ctrl+J Enter | `鬼滅の刃`（`sanmi-ja-extra.dict` がなければ飛ばす） |
 | 中国語 | `nihao` Ctrl+K Enter | 漢字二文字 |
 | 半角カタカナ | `hgnlsksma` Ctrl+O Enter | `ｺﾝﾆﾁﾜ` |
 | カタカナから英語 | `hgnlsksma` Ctrl+I Ctrl+E Enter | 打ちかけで `コンニチワ`、確定は `hgnlsksma` |
@@ -69,7 +70,7 @@ PR #13 の動き（ヒントを合成の文字列に書き込む）を `flow.rs`
 | 登録の取り消し | `qwer` Ctrl+R `x` Esc Enter | `qwer` |
 | Ctrl+N | `teh` Ctrl+E Ctrl+N Enter | `the`（次の候補） |
 
-ローマ字のテーブルなら `hgnlsksma` の代わりに `konnnichiwa` を打つ。変換の結果は学習で変わるので、日本語と中国語は文字の種類だけを見る。テスト用のウィンドウは、合成中に変換キーや Ctrl+R/N が届いたら記録する（食べ損ねの検出）。Ctrl+N の場面は、`next_candidate` に Ctrl+N が入っていないと飛ばす。メモ帳では、ほかのウィンドウ（Ctrl+O の「開く」など）が出ていないかを見る。
+ローマ字のテーブルなら `hgnlsksma` の代わりに `konnnichiwa` を、`hsklfkdlgqsoa` の代わりに `kimetunoyaiba` を打つ。変換の結果は学習で変わるので、日本語と中国語は文字の種類だけを見る。テスト用のウィンドウは、合成中に変換キーや Ctrl+R/N が届いたら記録する（食べ損ねの検出）。Ctrl+N の場面は、`next_candidate` に Ctrl+N が入っていないと飛ばす。メモ帳では、ほかのウィンドウ（Ctrl+O の「開く」など）が出ていないかを見る。
 
 結果は三通りである。
 
@@ -119,3 +120,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit
 2. ほかのインストールが走っていないことを確かめる（`install.ps1` を含むコマンドラインの `powershell.exe` がないこと）。
 3. `launch-install.cmd` を実行し、`install.exit` ができるまで待つ。UAC は人がクリックする。
 4. `install.result.json` を読む。`smoke` が `PASS` なら完了である。`FAIL` なら前のビルドに戻っているので、`smoke.json` の `cases`（`actual` に入った文字）と `leaked` を見て直す。`ERROR` なら `smoke_report.error` を見る。たいていはフォアグラウンドを取れなかったときで、ビルドのせいではない。そのときは `smoke.ps1` を単独でもう一度走らせる。
+
+## C: 変換の評価
+
+`crates/sanmi-engine/examples/ja_eval.rs` が、ひらがなの読みを `sanmi.dict` で変換し、第 1 候補と上位 5 候補の正解率を出す。`-x` で追加辞書を足すと、追加辞書があるときとないときで第 1 候補が変わった文を `CHANGED` として全部出す。`-v` は外れた文を出す。
+
+```sh
+tools/build_dict.sh && tools/build_ja_extra_dict.sh
+cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_extra_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+```
+
+- `tests/ja_eval.tsv`: ふだんの文 70 件。追加辞書で第 1 候補が変わらないこと（`changed by extra 0`）を見る。2026-12-06 の時点で、第 1 候補の正解は 67 件（追加辞書があってもなくても同じ）。
+- `tests/ja_extra_eval.tsv`: Mozc になく、SudachiDict にある語 7 件（`鬼滅の刃`、`黙食`、`陽キャ`、`生成AI` など）。追加辞書なしでは第 1 候補の正解が 0 件、ありでは 6 件、上位 5 候補には 7 件とも入る。
+- CI（Windows）は両方を毎回走らせ、結果をログに出す。月に一度の更新のプルリクエストにも同じ結果が載る。
+- 大きな文の集まりでの確認: Tatoeba の日本語文（CC BY 2.0 FR）から 6〜20 文字の文を 3,000 件選び、SudachiPy で読みを付けて同じ例で数えた。データはリポジトリに入れていない。2026-10-15 版の追加辞書で第 1 候補が変わったのは 11 文で、どれも直る方向だった。コストや絞り込みの規則を変えたら、この数を見直す。
+
+単体テストは、追加辞書の形式（往復、壊れたファイルの検出、版の比べ方、使用中のファイルの置き換え）を `jaextra.rs` で、ラティスへの組み込み（Mozc にない語だけを補う、品詞 ID が合わない辞書は使わない）を `convert.rs` で、絞り込みの規則を `sanmi-dictgen` の `ja_extra.rs` で、「辞書を更新」の流れ（チェックサム、新しいときだけ置く）を `sanmi-settings` で確かめる。

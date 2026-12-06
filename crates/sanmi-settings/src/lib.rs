@@ -621,9 +621,183 @@ pub fn default_bindings(name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// --- supplementary dictionary (辞書を更新) ----------------------------------
+
+/// Where the newest `sanmi-ja-extra.dict` is published (a release asset
+/// replaced by `.github/workflows/ja-extra-dict.yml`).
+pub const JA_EXTRA_URL: &str =
+    "https://github.com/cympfh/sanmi/releases/download/ja-extra-dict/sanmi-ja-extra.dict";
+
+/// One `sanmi-ja-extra.dict` on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraFile {
+    pub path: PathBuf,
+    pub version: String,
+    pub rev: u32,
+    pub entries: String,
+    /// Modification time (seconds since the epoch, 0 if unknown).
+    pub modified: u64,
+}
+
+/// The installed and downloaded copies, and which one the IME uses.
+#[derive(Debug, Clone, Default)]
+pub struct ExtraStatus {
+    pub installed: Option<ExtraFile>,
+    pub user: Option<ExtraFile>,
+    pub active: Option<sanmi_engine::jaextra::Source>,
+}
+
+impl ExtraStatus {
+    pub fn active_file(&self) -> Option<&ExtraFile> {
+        match self.active? {
+            sanmi_engine::jaextra::Source::Installed => self.installed.as_ref(),
+            sanmi_engine::jaextra::Source::User => self.user.as_ref(),
+        }
+    }
+}
+
+fn extra_file(path: &Path) -> Option<ExtraFile> {
+    let meta = sanmi_engine::jaextra::read_meta(path).ok()?;
+    let modified = std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    Some(ExtraFile {
+        path: path.to_path_buf(),
+        version: meta.version().to_string(),
+        rev: meta.rev(),
+        entries: meta.get("entries").unwrap_or("?").to_string(),
+        modified,
+    })
+}
+
+/// Reads both copies and picks the one the IME uses (the same rule:
+/// [`sanmi_engine::jaextra::load_best`]).
+pub fn extra_status(
+    installed: &Path,
+    user: &Path,
+    main: Option<&sanmi_engine::Dictionary>,
+) -> ExtraStatus {
+    let i = installed.is_file().then_some(installed);
+    let u = user.is_file().then_some(user);
+    ExtraStatus {
+        installed: i.and_then(extra_file),
+        user: u.and_then(extra_file),
+        active: sanmi_engine::jaextra::load_best(i, u, main).map(|f| f.source),
+    }
+}
+
+/// `20261015` -> `2026-10-15`; other forms as they are.
+pub fn format_version(v: &str) -> String {
+    let (date, rest) = v.split_at(v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len()));
+    if date.len() == 8 {
+        format!("{}-{}-{}{rest}", &date[..4], &date[4..6], &date[6..])
+    } else {
+        v.to_string()
+    }
+}
+
+/// What [`apply_update`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    /// Installed into the user's folder: version, rev.
+    Installed(String, u32),
+    /// The download is not newer than the dictionary in use.
+    UpToDate(String),
+}
+
+/// Checks a downloaded dictionary (SHA-256 against the published
+/// `.sha256` text if given, the embedded checksum, the POS ids) and, if it
+/// is newer than `current` (release, rev), installs it into `user_dir`.
+pub fn apply_update(
+    user_dir: &Path,
+    bytes: &[u8],
+    sha256_text: Option<&str>,
+    current: Option<(String, u32)>,
+    main: Option<&sanmi_engine::Dictionary>,
+) -> Result<UpdateOutcome, String> {
+    if let Some(t) = sha256_text {
+        let want = t
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if want != sanmi_engine::jaextra::sha256_hex(bytes) {
+            return Err("ダウンロードした辞書のチェックサムが合いません".into());
+        }
+    }
+    let meta = sanmi_engine::jaextra::verify(bytes)
+        .map_err(|e| format!("ダウンロードした辞書が壊れています ({e})"))?;
+    if current.as_ref().is_some_and(|c| *c >= meta.freshness()) {
+        return Ok(UpdateOutcome::UpToDate(meta.version().to_string()));
+    }
+    sanmi_engine::jaextra::install_user_copy(user_dir, bytes, main)
+        .map_err(|e| format!("辞書を置けませんでした ({e})"))?;
+    Ok(UpdateOutcome::Installed(
+        meta.version().to_string(),
+        meta.rev(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn extra_bytes(version: &str, rev: u32) -> Vec<u8> {
+        let mut m = sanmi_engine::jaextra::Meta::new();
+        m.set("version", version);
+        m.set("rev", &rev.to_string());
+        m.set("entries", "1");
+        let mut b = sanmi_engine::jaextra::ExtraBuilder::new(3, m);
+        b.add("きめつのやいば", 1, 1, 9000, "鬼滅の刃");
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn extra_update_flow() {
+        let dir = std::env::temp_dir().join(format!("sanmi-settings-jex-{}", std::process::id()));
+        let inst = dir.join("inst");
+        let user = dir.join("user");
+        std::fs::create_dir_all(&inst).unwrap();
+        let ip = inst.join(sanmi_engine::jaextra::FILE_NAME);
+        let up = user.join(sanmi_engine::jaextra::FILE_NAME);
+        std::fs::write(&ip, extra_bytes("20261015", 1)).unwrap();
+        let st = extra_status(&ip, &up, None);
+        assert_eq!(st.active_file().unwrap().version, "20261015");
+        assert!(st.user.is_none());
+        let cur = Some(("20261015".to_string(), 1));
+        // Same release: nothing to do.
+        let same = extra_bytes("20261015", 1);
+        assert_eq!(
+            apply_update(&user, &same, None, cur.clone(), None).unwrap(),
+            UpdateOutcome::UpToDate("20261015".into())
+        );
+        // Newer, with a matching checksum file.
+        let new = extra_bytes("20270115", 1);
+        let sum = format!(
+            "{}  sanmi-ja-extra.dict\n",
+            sanmi_engine::jaextra::sha256_hex(&new)
+        );
+        assert_eq!(
+            apply_update(&user, &new, Some(&sum), cur.clone(), None).unwrap(),
+            UpdateOutcome::Installed("20270115".into(), 1)
+        );
+        let st = extra_status(&ip, &up, None);
+        assert_eq!(st.active, Some(sanmi_engine::jaextra::Source::User));
+        assert_eq!(st.active_file().unwrap().version, "20270115");
+        // A wrong checksum is refused.
+        let newer = extra_bytes("20280101", 1);
+        assert!(apply_update(&user, &newer, Some(&sum), cur, None).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn versions_read_as_dates() {
+        assert_eq!(format_version("20261015"), "2026-10-15");
+        assert_eq!(format_version("20260723.1"), "2026-07-23.1");
+        assert_eq!(format_version("x"), "x");
+    }
 
     #[test]
     fn actions_match_engine() {
