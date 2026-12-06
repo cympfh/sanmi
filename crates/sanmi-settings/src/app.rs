@@ -1040,8 +1040,6 @@ impl App {
         }
     }
 
-    /// `%APPDATA%\sanmi` (next to the settings file).
-
     fn loaded_dict(&mut self) -> &sanmi_engine::userdict::Entries {
         let path = self.dict_path();
         if self.dict.is_none() {
@@ -1051,7 +1049,7 @@ impl App {
     }
 
     fn export_user_dict(&mut self) {
-        use sanmi_engine::userdict_io::{self, export_from_entries, other_export_path, write_lf};
+        use sanmi_engine::userdict_io::{export_from_entries, other_export_path, write_lf};
         let x = export_from_entries(self.loaded_dict());
         if x.ja_count == 0 && x.other_count == 0 {
             self.status = Some(("書き出す単語がありません.".into(), true));
@@ -1154,6 +1152,7 @@ impl App {
         self.status = Some((msg, false));
     }
 
+    /// `%APPDATA%\sanmi` (next to the settings file).
     fn user_dir(&self) -> PathBuf {
         self.path
             .parent()

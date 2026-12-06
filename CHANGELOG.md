@@ -120,7 +120,9 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.5.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/cympfh/sanmi/releases/tag/v0.6.0
+[0.5.1]: https://github.com/cympfh/sanmi/releases/tag/v0.5.1
 [0.5.0]: https://github.com/cympfh/sanmi/releases/tag/v0.5.0
 [0.4.1]: https://github.com/cympfh/sanmi/releases/tag/v0.4.1
 [0.4.0]: https://github.com/cympfh/sanmi/releases/tag/v0.4.0
