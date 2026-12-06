@@ -627,20 +627,41 @@ impl TextService_Impl {
             self.hide_candidates();
             return;
         };
-        let ext = range.and_then(|r| text_ext(ec, ctx, r));
+        // Remember the range first: when the application cannot answer yet
+        // (Firefox: TS_E_NOLAYOUT right after the conversion), the window
+        // waits for the layout notification, and `refresh_overlays` asks
+        // again with this range. (Saving it only after a successful
+        // placement left the refresh with no range, so the window never
+        // appeared in Firefox.)
+        let comp = self.state.borrow().composition.clone();
+        {
+            let mut st = self.state.borrow_mut();
+            st.cand_range = range.cloned();
+        }
+        let mut ext = range.and_then(|r| text_ext(ec, ctx, r));
+        if ext.is_none() {
+            // No focused range, or the application cannot place it: the
+            // whole composition is a good enough anchor.
+            ext = comp
+                .and_then(|c| unsafe { c.GetRange().ok() })
+                .and_then(|r| text_ext(ec, ctx, &r));
+        }
+        let nearby = self.state.borrow().hint_anchor.last();
         let found = self
             .state
             .borrow_mut()
             .cand_anchor
-            .resolve(ext, || crate::candwin::caret_rect().map(area));
-        settings::trace(&format!("candidates: {found:?}"));
+            .resolve(ext, nearby, || crate::candwin::caret_rect().map(area));
+        settings::trace(&format!(
+            "candidates: range={} {found:?}",
+            if range.is_some() { "focused" } else { "none" }
+        ));
         let Some((rect, _)) = found else {
             self.hide_candidates();
             return;
         };
         let rect = rect.into();
         let mut st = self.state.borrow_mut();
-        st.cand_range = range.cloned();
         if st.candidates.is_none() {
             st.candidates = CandidateWindow::new();
         }
@@ -670,7 +691,7 @@ impl TextService_Impl {
             .state
             .borrow_mut()
             .hint_anchor
-            .resolve(ext, || crate::candwin::caret_rect().map(area));
+            .resolve(ext, None, || crate::candwin::caret_rect().map(area));
         settings::trace(&format!("hints: {found:?}"));
         let Some((rect, _)) = found else {
             self.hide_hints();
