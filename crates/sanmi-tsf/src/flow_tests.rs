@@ -886,8 +886,15 @@ fn ctrl_r_registers_and_commits_only_the_word() {
     i.typ(KANJI_NI_HENKAN_SURU).ctrl('j');
     i.assert_doc("ok ", Some("[登録] こんにちわ：漢字に変換する"));
     assert_eq!(i.app.style, Some(Style::Segment));
+    // Enter confirms the conversion into the word and stays in registration.
+    i.key(Key::Enter);
+    i.assert_doc("ok ", Some("[登録] こんにちわ：漢字に変換する"));
+    assert!(i.engine.is_registering());
     // Mid-word Space types a space into the word, not the document.
     i.key(Key::Space).typ("x");
+    i.assert_doc("ok ", Some("[登録] こんにちわ：漢字に変換する x"));
+    assert_eq!(i.app.style, Some(Style::Segment));
+    i.key(Key::Enter);
     i.assert_doc("ok ", Some("[登録] こんにちわ：漢字に変換する x"));
     i.key(Key::Enter);
     i.assert_doc("ok 漢字に変換する x", None);
@@ -972,6 +979,8 @@ fn chinese_and_english_registration() {
     i.typ("sanmi").ctrl('k').ctrl('r');
     i.assert_doc("", Some("[登録 中] sanmi："));
     i.typ("nihao").ctrl('k').key(Key::Enter);
+    i.assert_doc("", Some("[登録 中] sanmi：你好"));
+    i.key(Key::Enter);
     i.assert_doc("你好", None);
     assert!(registered(&i, Language::Chinese, "sanmi", "你好"));
     // English: starts from the spelling, Enter registers it as is.
@@ -1033,6 +1042,8 @@ fn ctrl_n_inside_registration() {
     let mut i = ime();
     i.typ(KONNICHIWA).ctrl('r');
     i.typ(KANJI_NI_HENKAN_SURU).ctrl('j').ctrl('n');
+    i.assert_doc("", Some("[登録] こんにちわ：感じに変換する"));
+    i.key(Key::Enter);
     i.assert_doc("", Some("[登録] こんにちわ：感じに変換する"));
     i.key(Key::Enter);
     i.assert_doc("感じに変換する", None);

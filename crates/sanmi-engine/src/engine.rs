@@ -623,20 +623,37 @@ impl Engine {
 
     /// The phrases of the active conversion, for display.
     pub fn segment_view(&self) -> Option<Vec<SegmentView>> {
-        let c = self.conv.as_ref()?;
-        let prefix = self.registration_prefix().map(|text| SegmentView {
-            text,
-            focused: false,
-        });
-        Some(
-            prefix
-                .into_iter()
-                .chain(c.segments.iter().enumerate().map(|(i, s)| SegmentView {
-                    text: s.current().to_string(),
-                    focused: i == c.focus,
-                }))
-                .collect(),
-        )
+        if let Some(c) = self.conv.as_ref() {
+            let prefix = self.registration_prefix().map(|text| SegmentView {
+                text,
+                focused: false,
+            });
+            return Some(
+                prefix
+                    .into_iter()
+                    .chain(c.segments.iter().enumerate().map(|(i, s)| SegmentView {
+                        text: s.current().to_string(),
+                        focused: i == c.focus,
+                    }))
+                    .collect(),
+            );
+        }
+        // Registration with an inner composition: the word after `：` is
+        // the buffer; the part still being typed is underlined.
+        if !self.reg.is_empty() && !self.comp.is_empty() {
+            let prefix = self.registration_prefix().unwrap_or_default();
+            return Some(vec![
+                SegmentView {
+                    text: prefix,
+                    focused: false,
+                },
+                SegmentView {
+                    text: self.view_text(self.mode(false)),
+                    focused: true,
+                },
+            ]);
+        }
+        None
     }
 
     /// Candidates per page (the number of `select_candidate` keys).
@@ -1423,20 +1440,26 @@ impl Engine {
         match step {
             Step::Action(Action::Commit) => {
                 if typing {
+                    // Confirm the inner composition into the word and stay
+                    // in registration (SKK: Enter on a conversion is not
+                    // the Enter that registers the word).
                     self.learn_now();
                     let text = self.finish_text(false);
                     self.current_registration().word.push_str(&text);
                     self.clear_input();
+                    return self.update();
                 }
                 return self.finish_registration();
             }
             Step::Action(Action::CommitEnglish) => {
+                // Shift+Enter only confirms the inner English into the
+                // word; it never registers.
                 if typing {
                     let text = self.views().english;
                     self.current_registration().word.push_str(&text);
                     self.clear_input();
                 }
-                return self.finish_registration();
+                return self.update();
             }
             Step::Action(Action::Cancel) => return self.cancel_registration(),
             Step::Action(Action::Backspace) if !typing => {
@@ -1454,8 +1477,9 @@ impl Engine {
         self.update()
     }
 
-    /// Enter: registers the word and commits it (into the outer
-    /// registration's word when nested). An empty word cancels.
+    /// Enter with nothing being typed: registers the word and commits
+    /// it (into the outer registration's word when nested). An empty
+    /// word cancels.
     fn finish_registration(&mut self) -> Response {
         let word = self.current_registration().word.clone();
         if word.trim().is_empty() {

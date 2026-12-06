@@ -106,7 +106,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     ActionInfo {
         name: "register",
         label: "単語を登録",
-        help: "打っている読みを辞書に登録 (続けて単語を打って Enter). 何も打っていなければアプリへ",
+        help: "打っている読みを辞書に登録 (単語を打って Enter で単語に入れ、もう一度 Enter で登録). 何も打っていなければアプリへ",
     },
     ActionInfo {
         name: "next_page",
