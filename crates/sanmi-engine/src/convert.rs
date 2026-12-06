@@ -15,6 +15,7 @@ use crate::jaextra::ExtraDictionary;
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 use crate::learn::WordIndex;
 use crate::numerals;
+use crate::seg::{Boundaries, Verdict};
 
 /// Longest key string in a letter run treated as one wildcard.
 const MAX_KEYS_PER_SLOT: usize = 4;
@@ -216,25 +217,78 @@ fn lookup_from(
 /// per unit, before its bonus.
 const LEARNED_BASE_COST: i32 = 2_500;
 const LEARNED_BASE_PER_UNIT: i32 = 300;
-/// How much cheaper a learned entry is than the same dictionary word:
-/// a flat part, plus more for longer phrases (they carry more evidence of
-/// the segmentation the user wants) and for repeated use.
-const LEARNED_BONUS: i32 = 1_500;
+/// How much cheaper a learned entry is than the best ordinary conversion of
+/// the same units: more for longer phrases (they carry more evidence of the
+/// segmentation the user wants) and for repeated use. There is no flat part:
+/// a flat bonus per entry rewards splitting a word into learned pieces (every
+/// piece gets it), which broke words the dictionary keeps whole (こうほ ->
+/// 光|補).
 const LEARNED_BONUS_PER_UNIT: i32 = 600;
 const LEARNED_BONUS_PER_USE: i32 = 300;
 /// Learned surfaces tried per reading.
 const LEARNED_PER_SPAN: usize = 3;
 
+/// The cheapest ordinary conversion of units `start..end` on its own (the
+/// words and the connections between them, not the ends), with the first
+/// word's left id and the last word's right id. The kana spellings of the
+/// input itself do not count: they cost nothing, so a learned word priced
+/// against them would be nearly free.
+fn ordinary_cost(
+    dict: &Dictionary,
+    g: &InputGraph,
+    nodes: &[Node],
+    start: usize,
+    end: usize,
+) -> Option<(i32, u16, u16)> {
+    let kana_self = |n: &Node| {
+        let typed: String = g.units[n.start..n.end]
+            .iter()
+            .map(|u| u.text.as_str())
+            .collect();
+        !g.units[n.start..n.end].iter().any(|u| u.letter)
+            && (n.surface == typed || n.surface == to_katakana(&typed))
+    };
+    let mut by_start: Vec<Vec<&Node>> = vec![Vec::new(); end - start];
+    for n in nodes {
+        if !(n.unknown || n.start < start || n.end > end || kana_self(n)) {
+            by_start[n.start - start].push(n);
+        }
+    }
+    // best[p - start]: cheapest cover of start..p, as (cost, first word's
+    // lid, last word's rid).
+    let mut best: Vec<Option<(i32, u16, u16)>> = vec![None; end - start + 1];
+    for pos in start..end {
+        for n in &by_start[pos - start] {
+            let (cost, first) = if pos == start {
+                (n.cost, n.lid)
+            } else {
+                let Some((c, first, last)) = best[pos - start] else {
+                    continue;
+                };
+                (c + dict.conn(last, n.lid) + n.cost, first)
+            };
+            let slot = &mut best[n.end - start];
+            if slot.is_none_or(|(old, _, _)| cost < old) {
+                *slot = Some((cost, first, n.rid));
+            }
+        }
+    }
+    best[end - start]
+}
+
 /// Adds the user's learned words starting at `start` as lattice nodes. A
 /// learned phrase (which may span several dictionary words) is one cheap
 /// node, so the segmentation the user chose comes back too. Words equal to
 /// their reading are only a candidate preference, not a lattice entry.
+/// `ordinary_nodes` are the lattice's other nodes, which a learned word is priced
+/// against.
 fn learned_from(
     dict: &Dictionary,
     extra: Option<&ExtraDictionary>,
     g: &InputGraph,
     start: usize,
     user: &WordIndex,
+    ordinary_nodes: &[Node],
     out: &mut Vec<Node>,
 ) {
     let mut stack: Vec<(usize, String)> = vec![(start, String::new())];
@@ -255,37 +309,53 @@ fn learned_from(
                     if let Some(x) = extra {
                         known.extend(x.lookup(&reading));
                     }
-                    for (rank, w) in user
+                    let learned = user
                         .get(&reading)
                         .iter()
                         .filter(|w| w.surface != reading)
                         .take(LEARNED_PER_SPAN)
-                        .enumerate()
-                    {
-                        let dict_entry = known.iter().find(|e| e.surface == w.surface);
+                        .collect::<Vec<_>>();
+                    let ordinary = if learned.is_empty() {
+                        None
+                    } else {
+                        ordinary_cost(dict, g, ordinary_nodes, start, slot.to)
+                    };
+                    for (rank, w) in learned.into_iter().enumerate() {
                         let units = (slot.to - start) as i32;
-                        let new_cost = LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
-                        // Cheaper than every dictionary word of this reading, so
-                        // the user's choice beats them inside sentences too.
-                        let cheapest = known.iter().map(|e| e.cost as i32).min();
-                        let (lid, rid, base) = match (dict_entry, known.first()) {
-                            (Some(e), _) | (None, Some(e)) => {
-                                (e.lid, e.rid, cheapest.unwrap_or(new_cost))
-                            }
-                            (None, None) => (dict.unknown_id(), dict.unknown_id(), new_cost),
-                        };
-                        let bonus = LEARNED_BONUS
-                            + LEARNED_BONUS_PER_UNIT * units.min(8)
+                        let bonus = LEARNED_BONUS_PER_UNIT * units.min(8)
                             + LEARNED_BONUS_PER_USE * (w.count.min(8) as i32 - 1);
-                        out.push(Node {
-                            start,
-                            end: slot.to,
-                            lid,
-                            rid,
-                            cost: base - bonus + rank as i32 * 50,
-                            surface: w.surface.clone(),
-                            unknown: false,
-                        });
+                        let tie = rank as i32 * 50;
+                        let mut push = |lid: u16, rid: u16, cost: i32| {
+                            out.push(Node {
+                                start,
+                                end: slot.to,
+                                lid,
+                                rid,
+                                cost: cost - bonus + tie,
+                                surface: w.surface.clone(),
+                                unknown: false,
+                            });
+                        };
+                        // The dictionary's own entries of this surface keep
+                        // their word classes and their costs relative to each
+                        // other (a word often has several), the cheapest one
+                        // priced like the best ordinary conversion.
+                        let own: Vec<&Entry> =
+                            known.iter().filter(|e| e.surface == w.surface).collect();
+                        let cheapest_own = own.iter().map(|e| e.cost as i32).min();
+                        match (cheapest_own, ordinary) {
+                            (Some(low), ord) => {
+                                let base = ord.map_or(low, |(c, _, _)| c);
+                                for e in own {
+                                    push(e.lid, e.rid, base + e.cost as i32 - low);
+                                }
+                            }
+                            (None, Some((c, first, last))) => push(first, last, c),
+                            (None, None) => {
+                                let new_cost = LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
+                                push(dict.unknown_id(), dict.unknown_id(), new_cost);
+                            }
+                        }
                     }
                 }
                 stack.push((slot.to, reading));
@@ -303,7 +373,16 @@ pub struct Lattice {
     n: usize,
     nodes: Vec<Node>,
     by_start: Vec<Vec<usize>>,
+    /// Cost of a word boundary before unit `p` (learned joins).
+    glue: Vec<i32>,
+    /// Learned verdicts per boundary (see [`Boundaries`]).
+    boundaries: Boundaries,
 }
+
+/// A word boundary where the user wants none costs this much...
+const JOIN_PENALTY: i32 = 6_000;
+/// ...and a word that straddles a boundary the user wants costs this much.
+const CUT_PENALTY: i32 = 6_000;
 
 /// A phrase (文節) of the best path: units `start..end` read as `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,9 +441,6 @@ impl Lattice {
             if let Some(x) = words {
                 lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
             }
-            if let Some(u) = user.filter(|u| !u.is_empty()) {
-                learned_from(dict, extra, g, start, u, &mut nodes);
-            }
             let u = &g.units[start];
             nodes.push(Node {
                 start,
@@ -380,11 +456,51 @@ impl Lattice {
                 unknown: true,
             });
         }
+        // The user's learned words are priced against the ordinary words
+        // above, so they come second.
+        if let Some(u) = user.filter(|u| !u.is_empty()) {
+            let mut learned: Vec<Node> = Vec::new();
+            for start in 0..n {
+                learned_from(dict, extra, g, start, u, &nodes, &mut learned);
+            }
+            nodes.extend(learned);
+        }
         let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (i, node) in nodes.iter().enumerate() {
             by_start[node.start].push(i);
         }
-        Lattice { n, nodes, by_start }
+        Lattice {
+            n,
+            nodes,
+            by_start,
+            glue: vec![0; n + 1],
+            boundaries: Boundaries::default(),
+        }
+    }
+
+    /// The lattice with the user's learned phrase boundaries applied: no
+    /// word straddles a [`Verdict::Cut`], a boundary inside a
+    /// [`Verdict::Join`] is dearer, and [`phrases`](Self::phrases) breaks and
+    /// keeps phrases there.
+    pub fn with_boundaries(mut self, b: Boundaries) -> Self {
+        if b.is_empty() {
+            return self;
+        }
+        for p in 1..self.n {
+            match b.get(p) {
+                Some(Verdict::Join) => self.glue[p] = JOIN_PENALTY,
+                Some(Verdict::Cut) => {
+                    for node in &mut self.nodes {
+                        if node.start < p && p < node.end {
+                            node.cost += CUT_PENALTY;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        self.boundaries = b;
+        self
     }
 
     pub fn len(&self) -> usize {
@@ -419,7 +535,10 @@ impl Lattice {
                     if best[j] >= INF {
                         continue;
                     }
-                    let c = dict.conn(node.rid, self.nodes[j].lid) + self.nodes[j].cost + best[j];
+                    let c = dict.conn(node.rid, self.nodes[j].lid)
+                        + self.nodes[j].cost
+                        + best[j]
+                        + self.glue[node.end];
                     if c < best[i] {
                         best[i] = c;
                         next[i] = Some(j);
@@ -517,6 +636,8 @@ impl Lattice {
             let attach = match prev {
                 None => false,
                 Some(p) if punct || crate::punct::is_punct_surface(&p.surface) => false,
+                Some(_) if self.boundaries.get(node.start) == Some(Verdict::Cut) => false,
+                Some(_) if self.boundaries.get(node.start) == Some(Verdict::Join) => true,
                 Some(p) => {
                     (p.unknown && node.unknown)
                         || (!node.unknown && dict.flags(node.lid) & FLAG_ATTACH != 0)
@@ -942,5 +1063,138 @@ pub(crate) mod tests {
         // Full spelling still works.
         let c = candidates(Some(&d), &t.convert("boin"), Some(&t), 10);
         assert_eq!(c[0], "母音", "{c:?}");
+    }
+
+    /// Like the real dictionary: the kana spellings of a reading are entries
+    /// of cost 0, and a word is cheaper than its pieces (候補 vs 光|補).
+    pub fn kouho_fixture() -> Dictionary {
+        // POS ids: 0 BOS/EOS, 1 noun, 2 particle, 3 (unused), 4 unknown,
+        // 5 the kana spellings, which connect badly to everything.
+        let n = 6;
+        let mut m = vec![1000i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        for i in 0..n {
+            set(5, i, 4000);
+            set(i, 5, 4000);
+        }
+        set(0, 1, 0);
+        set(1, 2, 0);
+        set(2, 1, 50);
+        set(1, 0, 0);
+        set(2, 0, 0);
+        set(1, 1, 400);
+        let mut b = Builder::new(n, m, 4);
+        b.set_flags(2, crate::dict::FLAG_ATTACH);
+        b.add("こうほ", 1, 1, 3000, "候補");
+        b.add("こう", 5, 5, 0, "こう");
+        b.add("こう", 1, 1, 20, "高");
+        b.add("こう", 1, 1, 3000, "光");
+        b.add("ほ", 5, 5, 0, "ホ");
+        b.add("ほ", 1, 1, 3200, "歩");
+        b.add("ほ", 1, 1, 5000, "補");
+        b.add("を", 2, 2, 100, "を");
+        b.add("えらぶ", 1, 1, 900, "選ぶ");
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn phrase_texts(l: &Lattice, d: &Dictionary) -> Vec<String> {
+        l.phrases(d, 0, l.len())
+            .into_iter()
+            .map(|p| p.text)
+            .collect()
+    }
+
+    fn learned(rows: &[(&str, &str, u32)]) -> crate::learn::Snapshot {
+        let mut l = crate::learn::Learner::in_memory();
+        for (r, s, n) in rows {
+            for _ in 0..*n {
+                l.learn(crate::layout::Language::Japanese, r, s);
+            }
+        }
+        (*l.snapshot()).clone()
+    }
+
+    #[test]
+    fn learned_pieces_do_not_split_a_word_the_dictionary_keeps_whole() {
+        let d = kouho_fixture();
+        for text in ["こうほ", "こうほをえらぶ"] {
+            let g = InputGraph::new(&kana_view(text), None);
+            let plain = phrase_texts(&Lattice::new_full(&d, &g, None, None), &d);
+            // The user's own history: 光 once, 補 three times, 候補 five times.
+            let s = learned(&[("こう", "光", 1), ("ほ", "補", 3), ("こうほ", "候補", 5)]);
+            let with = phrase_texts(&Lattice::new_full(&d, &g, Some(&s.japanese), None), &d);
+            assert_eq!(with, plain, "{text}");
+            assert!(with[0].starts_with("候補"), "{with:?}");
+        }
+    }
+
+    #[test]
+    fn learned_words_still_win_inside_a_sentence() {
+        let d = kouho_fixture();
+        let g = InputGraph::new(&kana_view("こうをえらぶ"), None);
+        let s = learned(&[("こう", "光", 1)]);
+        let l = Lattice::new_full(&d, &g, Some(&s.japanese), None);
+        assert_eq!(phrase_texts(&l, &d)[0], "光を");
+    }
+
+    fn boundaries(rows: &[(&str, u64)], text: &str) -> Boundaries {
+        let mut h = crate::learn::History::default();
+        for (p, t) in rows {
+            h.add(
+                crate::layout::Language::Japanese,
+                p,
+                crate::learn::SEG_MARK,
+                1,
+                *t,
+            );
+        }
+        let units: Vec<Option<char>> = text.chars().map(Some).collect();
+        crate::seg::Segmentation::build(&h, crate::layout::Language::Japanese).boundaries(&units)
+    }
+
+    #[test]
+    fn a_learned_join_keeps_phrases_together() {
+        let d = kouho_fixture();
+        // 高|ほ is the best split of こうほ without 候補... make it split.
+        let g = InputGraph::new(&kana_view("こうをこうほ"), None);
+        let l = Lattice::new_full(&d, &g, None, None);
+        assert_eq!(phrase_texts(&l, &d), ["高を", "候補"]);
+        // Joined across the particle: one phrase.
+        let b = boundaries(&[("こうをこうほ", 1)], "こうをこうほ");
+        let l = Lattice::new_full(&d, &g, None, None).with_boundaries(b);
+        assert_eq!(phrase_texts(&l, &d), ["高を候補"]);
+    }
+
+    #[test]
+    fn a_learned_cut_splits_even_an_attached_particle() {
+        let d = kouho_fixture();
+        let g = InputGraph::new(&kana_view("こうをえらぶ"), None);
+        let l = Lattice::new_full(&d, &g, None, None);
+        assert_eq!(phrase_texts(&l, &d), ["高を", "選ぶ"]);
+        let b = boundaries(&[("こう|を", 1)], "こうをえらぶ");
+        let l = Lattice::new_full(&d, &g, None, None).with_boundaries(b);
+        assert_eq!(phrase_texts(&l, &d), ["高", "を", "選ぶ"]);
+    }
+
+    #[test]
+    fn a_word_does_not_straddle_a_learned_cut() {
+        let d = kouho_fixture();
+        let g = InputGraph::new(&kana_view("こうほ"), None);
+        let b = boundaries(&[("こう|ほ", 1)], "こうほ");
+        let l = Lattice::new_full(&d, &g, None, None).with_boundaries(b);
+        let p = phrase_texts(&l, &d);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(p[0], "高");
+    }
+
+    #[test]
+    fn a_learned_join_beats_splitting_a_word() {
+        let d = kouho_fixture();
+        // Pieces that would be cheaper than the word are not allowed once
+        // the user says こうほ stays together.
+        let g = InputGraph::new(&kana_view("こうほ"), None);
+        let b = boundaries(&[("こうほ", 1)], "こうほ");
+        let l = Lattice::new_full(&d, &g, None, None).with_boundaries(b);
+        assert_eq!(phrase_texts(&l, &d), ["候補"]);
     }
 }

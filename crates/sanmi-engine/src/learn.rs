@@ -23,6 +23,11 @@
 //! only in that process: unset is the default path; `none`, `-`, or empty
 //! disables reading and writing; any other value is a path (tests, smoke).
 //!
+//! * Segmentation (文節 boundaries) is learned too, from Japanese phrases the
+//!   user resized with Shift+←/→: see [`Segmentation`]. Those entries share
+//!   the history file and its text format: the reading is a *pattern* (the
+//!   committed phrases joined with `|`) and the surface is [`SEG_MARK`].
+//!
 //! Only Japanese and Chinese conversions are learned. English stays raw.
 
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +69,10 @@ const IO_RETRY_MAX: Duration = Duration::from_millis(80);
 const REGISTERED_COUNT: u32 = 8;
 /// Recency half-life of the ranking score.
 const HALF_LIFE_SECS: f64 = 14.0 * 86_400.0;
+
+/// The surface that marks a history entry as a segmentation pattern (its
+/// reading is the committed phrases joined by `|`), not a word.
+pub const SEG_MARK: &str = "|";
 
 /// The learned languages.
 pub fn learns(lang: Language) -> bool {
@@ -116,6 +125,13 @@ impl History {
         self.map.is_empty()
     }
 
+    /// Every entry: language, reading, surface, usage.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Language, &str, &str, Stat)> {
+        self.map
+            .iter()
+            .map(|((l, r, s), st)| (*l, r.as_str(), s.as_str(), *st))
+    }
+
     pub fn get(&self, lang: Language, reading: &str, surface: &str) -> Option<Stat> {
         self.map
             .get(&(lang, reading.to_string(), surface.to_string()))
@@ -160,7 +176,7 @@ impl History {
         let most_other = self
             .map
             .iter()
-            .filter(|((l, r, s), _)| *l == lang && r == reading && s != surface)
+            .filter(|((l, r, s), _)| *l == lang && r == reading && s != surface && s != SEG_MARK)
             .map(|(_, st)| st.count)
             .max()
             .unwrap_or(0);
@@ -281,7 +297,7 @@ impl WordIndex {
     fn build(h: &History, lang: Language, now: u64) -> WordIndex {
         let mut map: BTreeMap<String, Vec<Word>> = BTreeMap::new();
         for ((l, r, s), st) in &h.map {
-            if *l != lang {
+            if *l != lang || s == SEG_MARK {
                 continue;
             }
             let age = now.saturating_sub(st.last) as f64;
@@ -359,6 +375,8 @@ impl WordIndex {
 pub struct Snapshot {
     pub japanese: WordIndex,
     pub chinese: WordIndex,
+    /// The Japanese phrase boundaries the user taught.
+    pub segmentation: crate::seg::Segmentation,
     /// English user-dictionary words by lowercase reading.
     pub english: WordIndex,
     /// Lowercase spellings that are registered English words (never
@@ -782,6 +800,12 @@ impl Learner {
         true
     }
 
+    /// Records a segmentation pattern (phrase readings joined by `|`, see
+    /// [`crate::seg`]) as just learned. Japanese only.
+    pub fn learn_segmentation(&mut self, pattern: &str) -> bool {
+        self.learn(Language::Japanese, pattern, SEG_MARK)
+    }
+
     fn recorded(&mut self, lang: Language, reading: &str, surface: &str, count: u32, now: u64) {
         self.pending.add(lang, reading, surface, count, now);
         // The unsaved part never needs to outgrow the file.
@@ -800,6 +824,7 @@ impl Learner {
         let s = Arc::new(Snapshot {
             japanese: WordIndex::build(&self.merged, Language::Japanese, now),
             chinese: WordIndex::build(&self.merged, Language::Chinese, now),
+            segmentation: crate::seg::Segmentation::build(&self.merged, Language::Japanese),
             ..Snapshot::default()
         });
         self.snapshot = Some(s.clone());
