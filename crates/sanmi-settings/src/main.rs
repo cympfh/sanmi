@@ -12,6 +12,8 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod kbd_ui;
 
 #[cfg(windows)]
 fn main() {

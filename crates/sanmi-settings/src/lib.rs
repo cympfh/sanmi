@@ -5,6 +5,8 @@
 //! layout of the file are kept), key-spec formatting and capture, and binding
 //! conflicts. The window itself is in `main.rs` (Windows only).
 
+pub mod keyboard;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -329,34 +331,6 @@ pub struct Mods {
     pub shift: bool,
 }
 
-/// US-layout character of a key with Shift.
-fn us_shifted(c: char) -> char {
-    match c {
-        '1' => '!',
-        '2' => '@',
-        '3' => '#',
-        '4' => '$',
-        '5' => '%',
-        '6' => '^',
-        '7' => '&',
-        '8' => '*',
-        '9' => '(',
-        '0' => ')',
-        '-' => '_',
-        '=' => '+',
-        '[' => '{',
-        ']' => '}',
-        '\\' => '|',
-        ';' => ':',
-        '\'' => '"',
-        ',' => '<',
-        '.' => '>',
-        '/' => '?',
-        '`' => '~',
-        c => c.to_ascii_uppercase(),
-    }
-}
-
 /// Builds a key spec from a captured key press. `name` is the key name as
 /// egui reports it (`"A"`, `"5"`, `"Enter"`, `"Down"`, `"Minus"`, `"F2"`
 /// ...). Returns `None` for keys sanmi cannot bind. US layout is assumed.
@@ -402,7 +376,7 @@ pub fn spec_from_capture(name: &str, mods: Mods) -> Option<String> {
             }
             c.to_ascii_uppercase()
         } else if mods.shift {
-            us_shifted(c)
+            keyboard::shifted(c)
         } else {
             c
         };

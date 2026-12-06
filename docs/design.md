@@ -28,7 +28,7 @@ sanmi は Windows 11 向けの IME で、日本語・中国語・英語をモー
 - 日本語: 初期値は gogyo のテーブル。普通の QWERTY ローマ字のための標準ローマ字テーブル（Google 日本語入力・MS-IME 互換。`nn`/`n'` で「ん」、`xtu`/`ltu` で「っ」、子音の重ねで「っ」など）も同梱し、設定で選べる。
 - 中国語・英語: 初期値は素の QWERTY。
 
-設定ファイルでは `[layout.japanese]` `[layout.chinese]` `[layout.english]` の節ごとに `base`（今は `"qwerty"` だけ）と `[layout.<言語>.remap]`（一文字ずつの置き換え）を書く。日本語だけは `table` でかなテーブルを指定する。エンジンの API も言語ごとのキー配置を受け取る形にしてある（`Layouts` / `LanguageLayout` / `KeyMap`）。
+設定ファイルでは `[layout.japanese]` `[layout.chinese]` `[layout.english]` の節ごとに `base`（今は `"qwerty"` だけ）と `[layout.<言語>.remap]`（一文字ずつの置き換え）を書く。設定画面は、この置き換えをキーボードの絵で編集する。キーは打った文字（Shift を押した文字も別の項目）で数える。日本語だけは `table` でかなテーブルを指定する。エンジンの API も言語ごとのキー配置を受け取る形にしてある（`Layouts` / `LanguageLayout` / `KeyMap`）。
 
 かなテーブルは Google 日本語入力のローマ字テーブル形式（`入力<TAB>出力[<TAB>次の入力]`）のテキストファイルで、差し替えられる。gogyo と標準ローマ字はどちらも同じ形式・同じ処理で扱い、エンジンにどちらか専用の分岐はない。
 

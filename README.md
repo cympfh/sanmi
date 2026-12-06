@@ -126,7 +126,9 @@ On a test machine, `launch-install.cmd` (in the artifact) saves the current buil
 
 ## Settings
 
-Right-click the sanmi icon in the taskbar (the input indicator next to the clock) and pick **設定...**. The settings screen (`sanmi-settings.exe`) edits key bindings (press a key to record it), the kana table and key remaps per language, display options, and punctuation (a preset per language, plus per-key overrides). Saving writes only what you changed into `%APPDATA%\sanmi\config.toml` (comments are kept; the previous file is kept as `config.toml.bak`). The IME reads the file again when it changes, at the start of the next input; apps need no restart.
+Right-click the sanmi icon in the taskbar (the input indicator next to the clock) and pick **設定...**. The settings screen (`sanmi-settings.exe`) edits key bindings (press a key to record it), the kana table, key remaps per language, display options, and punctuation (a preset per language, plus per-key overrides). Saving writes only what you changed into `%APPDATA%\sanmi\config.toml` (comments are kept; the previous file is kept as `config.toml.bak`). The IME reads the file again when it changes, at the start of the next input; apps need no restart.
+
+The key remap page draws a keyboard (US, or HHKB with a US layout). For the language you pick (Japanese, Chinese or English) each key shows what it is read as when pressed. Changed keys are yellow, with the original character at the top left; for Japanese, the bottom right shows what the key does in the kana table (あ, か行 ...). The tabs switch between the plain and the Shift layer. Drag a key onto another to swap their assignments (the Shift layer moves too, by default); click a key to type a character for it or to reset just that key. The result is saved to `[layout.<language>.remap]` in the same form as before. The keyboard shape you pick is remembered in `settings-ui.toml` next to `config.toml`.
 
 The file can also be edited by hand: `%APPDATA%\sanmi\config.toml`. To type Japanese with ordinary romaji:
 
