@@ -161,6 +161,14 @@ pub struct Engine {
     /// The language of the last conversion of this composition (Ctrl+R
     /// registers into it).
     last_lang: Option<Language>,
+    /// The language converted in last, across compositions (the taskbar
+    /// mode). Smart conversion (Space) leans towards it.
+    mode: Language,
+    /// The language the last key used without leaving a conversion
+    /// behind (Space committing English). Cleared by every key.
+    used_lang: Option<Language>,
+    /// `[smart_convert] mode_bias`.
+    smart_mode_bias: f32,
     /// Registrations in progress, innermost last (Ctrl+R; see
     /// [`Registration`]).
     reg: Vec<Registration>,
@@ -405,6 +413,9 @@ impl Engine {
             user_dict: None,
             snap_cache: RefCell::new(None),
             last_lang: None,
+            mode: Language::Japanese,
+            used_lang: None,
+            smart_mode_bias: config.smart_mode_bias,
             reg: Vec::new(),
         }
     }
@@ -630,6 +641,7 @@ impl Engine {
         self.punct = config.punct;
         self.mode_indicator = config.mode_indicator;
         self.use_sanmi_dict = config.sanmi_dict;
+        self.smart_mode_bias = config.smart_mode_bias;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -650,6 +662,25 @@ impl Engine {
     /// The language of the conversion in progress (none unless converting).
     pub fn conversion_language(&self) -> Option<Language> {
         self.conv.as_ref().map(|c| c.language)
+    }
+
+    /// The language the last key converted in: the conversion in progress,
+    /// or English when Space just committed the keys as English. `None`:
+    /// the key used no language (the mode stays as it was).
+    pub fn language_used(&self) -> Option<Language> {
+        self.conversion_language().or(self.used_lang)
+    }
+
+    /// The language converted in last (the taskbar mode), which smart
+    /// conversion (Space) leans towards.
+    pub fn last_mode(&self) -> Language {
+        self.mode
+    }
+
+    /// Sets the language converted in last, e.g. from another thread or
+    /// the previous session (the taskbar mode is shared by every app).
+    pub fn set_last_mode(&mut self, mode: Language) {
+        self.mode = mode;
     }
 
     pub fn is_composing(&self) -> bool {
@@ -1055,12 +1086,15 @@ impl Engine {
                 return Some(Step::Ignore);
             }
         }
+        // With nothing typed, Space (smart conversion too) belongs to the
+        // application: it types its own space.
         if ev.mods.has_command() {
             return None;
         }
         match ev.key {
             Key::Char(c) if is_input_char(c) => Some(Step::Insert(c)),
-            // Space is only a space: finish what is shown, then type ' '.
+            // Unbound Space (and Shift+Space always): finish what is
+            // shown, then type ' '.
             Key::Space if self.is_composing() => Some(Step::Space(ev.mods.shift)),
             // Unbound Alt keys always belong to the application (menus,
             // AltGr and user shortcuts).
@@ -1074,6 +1108,7 @@ impl Engine {
 
     /// Feeds a key press.
     pub fn handle_key(&mut self, ev: &KeyEvent) -> Response {
+        self.used_lang = None;
         if !self.reg.is_empty() {
             return self.registration_key(ev);
         }
@@ -1085,6 +1120,12 @@ impl Engine {
 
     fn run_step(&mut self, step: Step) -> Response {
         let r = self.run_step_inner(step);
+        if let Some(c) = &self.conv {
+            self.mode = c.language;
+        }
+        if let Some(l) = self.used_lang {
+            self.mode = l;
+        }
         if self.comp.is_empty() {
             self.last_lang = None;
         } else if let Some(c) = &self.conv {
@@ -1112,15 +1153,124 @@ impl Engine {
                 self.comp.push(c);
                 self.update()
             }
-            Step::Space(shift) => {
-                self.learn_now();
-                let text = self.finish_text(shift) + " ";
-                self.clear_input();
-                Response::Commit { text }
-            }
+            Step::Space(shift) => self.space(shift),
             Step::Ignore => self.update(),
             Step::Action(a) => self.act(a),
         }
+    }
+
+    /// Space as a plain space: finish what is shown, then type ' '.
+    fn space(&mut self, shift: bool) -> Response {
+        self.learn_now();
+        let text = self.finish_text(shift) + " ";
+        self.clear_input();
+        Response::Commit { text }
+    }
+
+    /// Smart conversion (Space): converts the keys as the language they
+    /// read best as (see [`crate::smart`]); English commits them as typed
+    /// followed by a space. While converting: the next candidate.
+    fn smart_convert(&mut self) -> Response {
+        if self.comp.is_empty() {
+            return self.space(false);
+        }
+        if self.conv.is_some() {
+            self.cycle(true);
+            return self.update();
+        }
+        match self.smart_language() {
+            Language::Japanese => {
+                self.start_conversion();
+            }
+            Language::Chinese => {
+                self.start_chinese_conversion();
+            }
+            Language::English => {}
+        }
+        if self.conv.is_some() {
+            return self.update();
+        }
+        let text = self.views().english + " ";
+        self.clear_input();
+        self.used_lang = Some(Language::English);
+        Response::Commit { text }
+    }
+
+    /// The language smart conversion (Space) would convert the current
+    /// keys as.
+    pub fn smart_language(&self) -> Language {
+        crate::smart::classify(&self.smart_features(), self.mode, self.smart_mode_bias)
+    }
+
+    /// How each language reads the current keys (see [`crate::smart`]).
+    pub fn smart_features(&self) -> crate::smart::Features {
+        use crate::smart::{EnFeatures, Features, JaFeatures, ZhFeatures};
+        let views = self.views();
+        let raw = self.comp.raw_string();
+        let kana = self.kana_text();
+        let clean = !kana.chars().any(|c| c.is_ascii_alphabetic());
+        let ja = self.japanese_conversion().map(|c| {
+            let units = c.graph.len();
+            match (self.dict.as_deref(), c.lattice.as_ref()) {
+                (Some(d), Some(l)) => {
+                    let st = l.best_stats(d).unwrap_or_default();
+                    JaFeatures {
+                        clean,
+                        units,
+                        words: st.words,
+                        unknown_units: st.unknown_units,
+                        cost: Some(st.cost),
+                    }
+                }
+                _ => JaFeatures {
+                    clean,
+                    units,
+                    words: 1,
+                    unknown_units: 0,
+                    cost: None,
+                },
+            }
+        });
+        let zh = self.zh_dict.as_deref().and_then(|d| {
+            let c = self.chinese_conversion()?;
+            let st = c.zh.as_ref()?.best_stats();
+            let letters: String = views
+                .chinese
+                .chars()
+                .map(|c| {
+                    if Some(c) == self.syllable_separator || !c.is_ascii_alphabetic() {
+                        '\''
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                })
+                .collect();
+            Some(ZhFeatures {
+                letters: st.letters,
+                syllables: crate::smart::full_syllables(&letters, |s| d.is_syllable(s)),
+                words: st.words,
+                unknown_letters: st.unknown_letters,
+                cost: st.cost,
+                vowels: letters.chars().filter(|c| "aeiouv".contains(*c)).count(),
+            })
+        });
+        // Only the keys as a whole are a word: `;a` (gogyo は) is not `a`.
+        let lower = views.english.to_lowercase();
+        let is_word = lower.chars().all(|c| c.is_ascii_lowercase() || c == '\'');
+        let registered = self
+            .user_snapshot()
+            .is_some_and(|s| s.english_words.contains(&lower));
+        let en = EnFeatures {
+            letters: raw.chars().filter(|c| c.is_ascii_alphabetic()).count(),
+            upper: raw.chars().any(|c| c.is_ascii_uppercase()),
+            freq: self
+                .en_dict
+                .as_deref()
+                .filter(|_| is_word)
+                .and_then(|d| d.freq(&lower)),
+            registered,
+        };
+        Features { ja, zh, en }
     }
 
     fn update(&self) -> Response {
@@ -1538,6 +1688,7 @@ impl Engine {
                 Response::Commit { text }
             }
             Action::Register => self.start_registration(),
+            Action::SmartConvert => self.smart_convert(),
             Action::Backspace | Action::Cancel if converting => {
                 self.conv = None;
                 self.update()
@@ -2797,9 +2948,10 @@ commit_hiragana = ["F8"]
         let mut out = type_text(&mut e, "see hal");
         assert_eq!(out, "see ");
         assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
-        // Space keeps the conversion as shown and types a space.
+        // Shift+Space keeps the conversion as shown and types a space
+        // (Space is smart conversion: the next candidate here).
         assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
+            e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
             Response::Commit {
                 text: "仮名 ".into()
             }

@@ -26,6 +26,11 @@ pub struct ActionInfo {
 /// Every action in `[keys]`, in screen order.
 pub const ACTIONS: &[ActionInfo] = &[
     ActionInfo {
+        name: "smart_convert",
+        label: "スマート変換",
+        help: "打ったキーを日本語 / 中国語 / 英語のどれかに. 英語なら空白を入れる. 変換中は次の候補",
+    },
+    ActionInfo {
         name: "convert_japanese",
         label: "日本語に変換",
         help: "直前のスペースより後を日本語に. もう一度押すと次の候補",

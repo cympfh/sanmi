@@ -5,12 +5,13 @@
 # Easier: right-click the sanmi icon in the taskbar > 設定... (settings screen).
 # Changes apply from the next input; no restart needed.
 
-# Typing works like having no IME: letters show as typed, Space types a
-# space (finishing what is shown), Enter commits what is shown. Conversion
-# is explicit: Ctrl+J (Japanese), Ctrl+K (Chinese), Ctrl+I (katakana).
+# Typing works like having no IME: letters show as typed. Space converts
+# them as Japanese, Chinese or English (a space), whichever they read best
+# as; Enter commits what is shown. Conversion is also explicit: Ctrl+J
+# (Japanese), Ctrl+K (Chinese), Ctrl+I (katakana).
 #
 # What the composition shows while typing: "raw" (the keys as typed) or
-# "kana" (the Japanese kana reading). Enter/Space commit what is shown.
+# "kana" (the Japanese kana reading). Enter commits what is shown.
 display_default = "raw"
 # While Shift is held, show the other view (with "raw": the kana reading).
 # Display only.
@@ -58,6 +59,13 @@ mode_indicator = true
 # false: do not use it (the file is kept).
 [dict]
 sanmi_dict = true
+
+# Smart conversion (Space): which language the keys are converted as.
+# The language converted in last (the taskbar mode) gets mode_bias on top
+# of its score, so sanmi keeps converting in that language unless the keys
+# clearly read as another one. 0 judges every word on its own.
+[smart_convert]
+mode_bias = 2.0
 
 # User dictionary: words you register (Ctrl+R while typing, or the
 # settings screen) are kept in %APPDATA%\sanmi\user_dict.tsv. They always
@@ -144,7 +152,12 @@ preset = "fullwidth"
 # ---------------------------------------------------------------------------
 
 [keys]
-# Space is not an action: it always types a space (and finishes what is shown).
+# Space is smart conversion: Japanese or Chinese (as if Ctrl+J / Ctrl+K
+# were pressed), or for English the keys as typed and a space. While
+# converting it is the next candidate. With nothing typed it is a space.
+# Shift+Space is always a space (finishing what is shown).
+# smart_convert = [] makes Space a plain space again.
+smart_convert    = ["Space"]
 convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Again: next candidate
 convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
 convert_katakana = ["Ctrl+I"]       # convert to full-width katakana (the focused phrase while converting). Enter commits

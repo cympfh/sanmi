@@ -59,6 +59,10 @@ jobs:
         run: |
           cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
           cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_extra_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+      - name: Smart conversion (Space) language pick
+        shell: bash
+        run: |
+          cargo run --release -q -p sanmi-engine --example smart_eval -- target/dict tests/smart_eval.tsv -v
       - name: Check PowerShell scripts parse
         shell: pwsh
         run: |

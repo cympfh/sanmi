@@ -301,6 +301,7 @@ $keys = @{
     bs     = Get-Binding $configText 'backspace' 'Backspace'
     cancel = Get-Binding $configText 'cancel' 'Escape'
     reg    = Get-Binding $configText 'register' 'Ctrl+R'
+    smart  = Get-Binding $configText 'smart_convert' 'Space'
     next   = $null
 }
 # Ctrl+N (next candidate) only if it is bound: the default, or listed.
@@ -380,6 +381,9 @@ $cases = @(
     @{ name = 'Japanese: a word from the supplementary dictionary'; steps = @("text:$extraWord", 'key:ja', 'key:commit');
        expect = '^' + $kimetsu + '$'; skip = $noExtra },
     @{ name = 'Chinese: convert + Enter'; steps = @('text:nihao', 'key:zh', 'key:commit'); expect = '^\p{IsCJKUnifiedIdeographs}{2}$' },
+    @{ name = 'Space: zhongguo converts as Chinese'; steps = @('text:zhongguo', 'key:smart', 'key:commit'); expect = '^\p{IsCJKUnifiedIdeographs}{2}$' },
+    @{ name = 'Space: a Japanese word converts as Japanese'; steps = @("text:$jaWord", 'key:smart', 'key:commit');
+       expect = '^[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}\u30FC\u3005]+$' },
     @{ name = 'half-width katakana (chord eaten)'; steps = @("text:$jaWord", 'key:hkata', 'key:commit'); expect = '^' + $hk + '$' },
     @{ name = 'katakana, then English back to keys'; steps = @("text:$jaWord", 'key:kata', "check:^$fk$", 'key:en', 'key:commit');
        expect = '^' + [regex]::Escape($jaWord) + '$' },

@@ -845,6 +845,20 @@ fn edges(
     out
 }
 
+/// The best conversion of a pinyin input, summarized
+/// (see [`ZhLattice::best_stats`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ZhPathStats {
+    /// Sum of the word costs on the path (without bigrams).
+    pub cost: i64,
+    /// Letters of the input.
+    pub letters: usize,
+    /// Dictionary words on the path.
+    pub words: usize,
+    /// Letters no dictionary word covers.
+    pub unknown_letters: usize,
+}
+
 /// The edges found in a typed input, queryable by range: the basis of
 /// phrase-by-phrase conversion (`Ctrl+K` with ←/→ and Shift+←/→).
 ///
@@ -1069,6 +1083,31 @@ impl ZhLattice {
             prev_punct = punct;
         }
         out
+    }
+
+    /// Summary of the best conversion of the whole input: what the smart
+    /// conversion (Space) uses to judge how Chinese the keys read.
+    pub fn best_stats(&self) -> ZhPathStats {
+        let mut s = ZhPathStats {
+            letters: self
+                .letters
+                .iter()
+                .filter(|c| c.is_ascii_alphabetic())
+                .count(),
+            ..ZhPathStats::default()
+        };
+        for ei in self.best_path(0, self.n) {
+            let e = &self.edges[ei];
+            s.cost += e.cost as i64;
+            if e.known {
+                s.words += 1;
+            } else {
+                s.unknown_letters += (e.start..e.end)
+                    .filter(|&i| self.letters[i].is_ascii_alphabetic())
+                    .count();
+            }
+        }
+        s
     }
 
     /// The edges of the best conversion of `start..end`, in order.

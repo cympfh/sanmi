@@ -16,6 +16,7 @@ pub mod learn;
 pub mod numerals;
 pub mod punct;
 pub mod seg;
+pub mod smart;
 pub mod userdict;
 pub mod zh;
 
@@ -27,6 +28,8 @@ mod learning_tests;
 mod registration_tests;
 #[cfg(test)]
 mod segmentation_tests;
+#[cfg(test)]
+mod smart_tests;
 
 pub use config::{Action, Bindings, Config, ConfigError, DisplayMode, HintMode};
 pub use convert::Candidate;

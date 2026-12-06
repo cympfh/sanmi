@@ -79,6 +79,32 @@ pub struct ConfigFile {
     /// Per-language punctuation. See [`PunctuationSection`].
     #[serde(default)]
     pub punctuation: PunctuationSection,
+    /// Smart conversion (Space). See [`SmartConvertSection`].
+    #[serde(default)]
+    pub smart_convert: SmartConvertSection,
+}
+
+/// `[smart_convert]`: how Space picks the language to convert as.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmartConvertSection {
+    /// Bonus for the language converted in last (the taskbar mode). Larger
+    /// keeps Space in that language more stubbornly; 0 judges every word
+    /// on its own.
+    #[serde(default = "default_mode_bias")]
+    pub mode_bias: f32,
+}
+
+impl Default for SmartConvertSection {
+    fn default() -> Self {
+        SmartConvertSection {
+            mode_bias: default_mode_bias(),
+        }
+    }
+}
+
+fn default_mode_bias() -> f32 {
+    crate::smart::DEFAULT_MODE_BIAS
 }
 
 /// What the composition shows while typing (not converting).
@@ -211,6 +237,7 @@ impl Default for ConfigFile {
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
             punctuation: PunctuationSection::default(),
+            smart_convert: SmartConvertSection::default(),
         }
     }
 }
@@ -280,6 +307,10 @@ pub struct KeysSection {
     pub convert_japanese: Vec<String>,
     #[serde(default = "d_convert_chinese")]
     pub convert_chinese: Vec<String>,
+    /// Smart conversion: Japanese, Chinese or English (a space), whichever
+    /// the keys read best as. While converting: next candidate.
+    #[serde(default = "d_smart_convert")]
+    pub smart_convert: Vec<String>,
     #[serde(default = "d_commit")]
     pub commit: Vec<String>,
     #[serde(default = "d_commit_english")]
@@ -336,6 +367,9 @@ fn d_convert_japanese() -> Vec<String> {
 }
 fn d_convert_chinese() -> Vec<String> {
     v(&["Ctrl+K"])
+}
+fn d_smart_convert() -> Vec<String> {
+    v(&["Space"])
 }
 fn d_commit() -> Vec<String> {
     v(&["Enter"])
@@ -422,7 +456,8 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 
 impl KeysSection {
     /// Names of every configurable action, in the order of `default.toml`.
-    pub const ACTION_NAMES: [&'static str; 20] = [
+    pub const ACTION_NAMES: [&'static str; 21] = [
+        "smart_convert",
         "convert_japanese",
         "convert_chinese",
         "convert_english",
@@ -448,6 +483,7 @@ impl KeysSection {
     /// The bindings of the action `name` (one of [`Self::ACTION_NAMES`]).
     pub fn get(&self, name: &str) -> Option<&Vec<String>> {
         Some(match name {
+            "smart_convert" => &self.smart_convert,
             "convert_japanese" => &self.convert_japanese,
             "convert_chinese" => &self.convert_chinese,
             "convert_english" => &self.convert_english,
@@ -516,6 +552,7 @@ impl Default for KeysSection {
             convert_auto: None,
             convert_japanese: d_convert_japanese(),
             convert_chinese: d_convert_chinese(),
+            smart_convert: d_smart_convert(),
             commit: d_commit(),
             commit_english: d_commit_english(),
             convert_english: d_convert_english(),
@@ -543,6 +580,10 @@ impl Default for KeysSection {
 /// What a bound key does while a composition is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
+    /// Convert as whichever of Japanese / Chinese the keys read best as,
+    /// or commit them as English followed by a space. While converting:
+    /// next candidate. With nothing typed: a space.
+    SmartConvert,
     /// Convert as Japanese only. While converting: next candidate.
     ConvertJapanese,
     /// Convert as Chinese only (not implemented yet: no-op).
@@ -619,7 +660,8 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 19] = [
+        let groups: [(&Vec<String>, Action); 20] = [
+            (&keys.smart_convert, Action::SmartConvert),
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
@@ -712,6 +754,8 @@ pub struct Config {
     pub mode_indicator: bool,
     /// Use `sanmi-dict.dict` (`[dict] sanmi_dict`).
     pub sanmi_dict: bool,
+    /// `[smart_convert] mode_bias`.
+    pub smart_mode_bias: f32,
 }
 
 impl Default for Config {
@@ -858,6 +902,11 @@ impl Config {
             punct,
             mode_indicator: file.taskbar.mode_indicator,
             sanmi_dict: file.dict.sanmi_dict,
+            smart_mode_bias: if file.smart_convert.mode_bias.is_finite() {
+                file.smart_convert.mode_bias
+            } else {
+                crate::smart::DEFAULT_MODE_BIAS
+            },
         })
     }
 
@@ -882,8 +931,11 @@ mod tests {
         assert_eq!(c.display_default, DisplayMode::Raw);
         assert_eq!(c.hint, HintMode::JaZh);
         assert_eq!(c.syllable_separator, Some('\''));
-        // Space has no binding: it always types a space.
-        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        // Space is smart conversion; Shift+Space stays unbound (a space).
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::Space)),
+            Some(Action::SmartConvert)
+        );
         assert_eq!(
             c.bindings
                 .lookup(&KeyEvent::new(Key::Space, Modifiers::shift())),
@@ -928,13 +980,29 @@ mod tests {
     }
 
     #[test]
+    fn smart_convert_mode_bias_is_configurable() {
+        assert_eq!(
+            Config::default().smart_mode_bias,
+            crate::smart::DEFAULT_MODE_BIAS
+        );
+        let c =
+            Config::from_toml_str("[smart_convert]\nmode_bias = 0.5\n", Path::new(".")).unwrap();
+        assert_eq!(c.smart_mode_bias, 0.5);
+        assert!(Config::from_toml_str("[smart_convert]\nnope = 1\n", Path::new(".")).is_err());
+    }
+
+    #[test]
     fn bindings_are_configurable() {
         let c = Config::from_toml_str(
             "[keys]\ncommit = [\"Ctrl+m\"]\nconvert_auto = [\"Space\"]\n",
             Path::new("."),
         )
         .unwrap();
-        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        // The removed convert_auto is ignored; Space is smart conversion.
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::Space)),
+            Some(Action::SmartConvert)
+        );
         assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Enter)), None);
         let mut ctrl = Modifiers::NONE;
         ctrl.ctrl = true;
@@ -942,6 +1010,9 @@ mod tests {
             c.bindings.lookup(&KeyEvent::new(Key::Char('m'), ctrl)),
             Some(Action::Commit)
         );
+        // smart_convert = [] makes Space a plain space again.
+        let c = Config::from_toml_str("[keys]\nsmart_convert = []\n", Path::new(".")).unwrap();
+        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
     }
 
     #[test]
@@ -995,7 +1066,10 @@ mod tests {
         ctrl.ctrl = true;
         assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::RAlt)), None);
         assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::LAlt)), None);
-        assert_eq!(c.bindings.lookup(&KeyEvent::plain(Key::Space)), None);
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::Space)),
+            Some(Action::SmartConvert)
+        );
         assert_eq!(
             c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
             Some(Action::ConvertJapanese)

@@ -384,6 +384,19 @@ const JOIN_PENALTY: i32 = 6_000;
 /// ...and a word that straddles a boundary the user wants costs this much.
 const CUT_PENALTY: i32 = 6_000;
 
+/// The best path of a conversion, summarized (see [`Lattice::best_stats`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PathStats {
+    /// Total cost of the path.
+    pub cost: i32,
+    /// Input units (kana) of the input.
+    pub units: usize,
+    /// Dictionary words on the path.
+    pub words: usize,
+    /// Units no dictionary word covers (passed through as typed).
+    pub unknown_units: usize,
+}
+
 /// A phrase (文節) of the best path: units `start..end` read as `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Phrase {
@@ -617,6 +630,26 @@ impl Lattice {
                 first_len: self.nodes[path[0]].end - start,
             })
             .collect()
+    }
+
+    /// Summary of the best path over the whole input: what the smart
+    /// conversion (Space) uses to judge how Japanese the keys read.
+    pub fn best_stats(&self, dict: &Dictionary) -> Option<PathStats> {
+        let (cost, path) = self.paths(dict, 0, self.n, 1).into_iter().next()?;
+        let mut s = PathStats {
+            cost,
+            units: self.n,
+            ..PathStats::default()
+        };
+        for &k in &path {
+            let node = &self.nodes[k];
+            if node.unknown {
+                s.unknown_units += node.end - node.start;
+            } else {
+                s.words += 1;
+            }
+        }
+        Some(s)
     }
 
     /// Splits the best path over `start..end` into phrases: a word starts a

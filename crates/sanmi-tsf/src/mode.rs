@@ -32,11 +32,20 @@ impl Mode {
         }
     }
 
+    pub fn language(self) -> Language {
+        match self {
+            Mode::Japanese => Language::Japanese,
+            Mode::Chinese => Language::Chinese,
+            Mode::English => Language::English,
+        }
+    }
+
     /// The mode after `engine` handled a key: the language of the
-    /// conversion in progress, or `None` if nothing is being converted
-    /// (the mode stays as it was).
+    /// conversion in progress (or English when Space just committed the
+    /// keys as English), or `None` if the key used no language (the mode
+    /// stays as it was).
     pub fn of_engine(engine: &Engine) -> Option<Mode> {
-        engine.conversion_language().map(Mode::of_language)
+        engine.language_used().map(Mode::of_language)
     }
 
     pub fn icon_id(self) -> u16 {
@@ -91,6 +100,9 @@ mod tests {
         assert_eq!(Mode::of_language(Language::Japanese), Mode::Japanese);
         assert_eq!(Mode::of_language(Language::Chinese), Mode::Chinese);
         assert_eq!(Mode::of_language(Language::English), Mode::English);
+        for m in [Mode::Japanese, Mode::Chinese, Mode::English] {
+            assert_eq!(Mode::of_language(m.language()), m);
+        }
     }
 
     #[test]
