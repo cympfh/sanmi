@@ -275,6 +275,124 @@ pub fn is_kana_str(s: &str) -> bool {
             .all(|c| ('\u{3041}'..='\u{309f}').contains(&c) || c == 'ー')
 }
 
+/// Katakana (full-width and half-width, including voiced marks) -> hiragana.
+/// Other characters are kept. `ー` is unchanged.
+pub fn to_hiragana(s: &str) -> String {
+    let wide = halfwidth_katakana_to_full(s);
+    wide.chars()
+        .map(|c| match c {
+            '\u{30a1}'..='\u{30f6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+fn halfwidth_katakana_to_full(s: &str) -> String {
+    const PAIRS: &[(char, char)] = &[
+        ('ｱ', 'ア'),
+        ('ｧ', 'ァ'),
+        ('ｲ', 'イ'),
+        ('ｨ', 'ィ'),
+        ('ｳ', 'ウ'),
+        ('ｩ', 'ゥ'),
+        ('ｴ', 'エ'),
+        ('ｪ', 'ェ'),
+        ('ｵ', 'オ'),
+        ('ｫ', 'ォ'),
+        ('ｶ', 'カ'),
+        ('ｷ', 'キ'),
+        ('ｸ', 'ク'),
+        ('ｹ', 'ケ'),
+        ('ｺ', 'コ'),
+        ('ｻ', 'サ'),
+        ('ｼ', 'シ'),
+        ('ｽ', 'ス'),
+        ('ｾ', 'セ'),
+        ('ｿ', 'ソ'),
+        ('ﾀ', 'タ'),
+        ('ﾁ', 'チ'),
+        ('ﾂ', 'ツ'),
+        ('ｯ', 'ッ'),
+        ('ﾃ', 'テ'),
+        ('ﾄ', 'ト'),
+        ('ﾅ', 'ナ'),
+        ('ﾆ', 'ニ'),
+        ('ﾇ', 'ヌ'),
+        ('ﾈ', 'ネ'),
+        ('ﾉ', 'ノ'),
+        ('ﾊ', 'ハ'),
+        ('ﾋ', 'ヒ'),
+        ('ﾌ', 'フ'),
+        ('ﾍ', 'ヘ'),
+        ('ﾎ', 'ホ'),
+        ('ﾏ', 'マ'),
+        ('ﾐ', 'ミ'),
+        ('ﾑ', 'ム'),
+        ('ﾒ', 'メ'),
+        ('ﾓ', 'モ'),
+        ('ﾔ', 'ヤ'),
+        ('ｬ', 'ャ'),
+        ('ﾕ', 'ユ'),
+        ('ｭ', 'ュ'),
+        ('ﾖ', 'ヨ'),
+        ('ｮ', 'ョ'),
+        ('ﾗ', 'ラ'),
+        ('ﾘ', 'リ'),
+        ('ﾙ', 'ル'),
+        ('ﾚ', 'レ'),
+        ('ﾛ', 'ロ'),
+        ('ﾜ', 'ワ'),
+        ('ｦ', 'ヲ'),
+        ('ﾝ', 'ン'),
+        ('ｰ', 'ー'),
+        ('･', '・'),
+        ('｢', '「'),
+        ('｣', '」'),
+        ('｡', '。'),
+        ('､', '、'),
+        ('ﾞ', '゛'),
+        ('ﾟ', '゜'),
+    ];
+    let full = |c: char| PAIRS.iter().find(|(h, _)| *h == c).map(|(_, f)| *f);
+    let voiced = |c: char| -> Option<char> {
+        if "カキクケコサシスセソタチツテトハヒフヘホ".contains(c) {
+            char::from_u32(c as u32 + 1)
+        } else if c == 'ウ' {
+            Some('ヴ')
+        } else {
+            None
+        }
+    };
+    let semi = |c: char| -> Option<char> {
+        if "ハヒフヘホ".contains(c) {
+            char::from_u32(c as u32 + 2)
+        } else {
+            None
+        }
+    };
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        let Some(base) = full(c) else {
+            out.push(c);
+            continue;
+        };
+        // Dakuten / handakuten may be half-width or full-width.
+        match it.peek().copied() {
+            Some('ﾞ' | '゛') => {
+                it.next();
+                out.push(voiced(base).unwrap_or(base));
+            }
+            Some('ﾟ' | '゜') => {
+                it.next();
+                out.push(semi(base).unwrap_or(base));
+            }
+            _ => out.push(base),
+        }
+    }
+    out
+}
+
 /// Hiragana -> katakana.
 pub fn to_katakana(s: &str) -> String {
     s.chars()
@@ -614,6 +732,10 @@ mod tests {
     #[test]
     fn katakana() {
         assert_eq!(to_katakana("かんじー"), "カンジー");
+        assert_eq!(to_hiragana("カンジー"), "かんじー");
+        assert_eq!(to_hiragana("ｶﾞｯｺｳﾊﾟﾝｳﾞｨ"), "がっこうぱんゔぃ");
+        assert_eq!(to_hiragana("ガッカワパンヴィkー"), "がっかわぱんゔぃkー");
+        assert_eq!(to_hiragana("さんみ"), "さんみ");
     }
 
     #[test]

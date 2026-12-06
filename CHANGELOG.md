@@ -6,6 +6,12 @@
 
 ## [未リリース]
 
+## [0.6.0] - 2026-12-06
+
+### 追加
+
+- 設定画面の「ユーザー辞書」に「書き出し」「読み込み」「クリップボードにコピー」を付けた。書き出しは [`sanmi-dict`](https://github.com/cympfh/sanmi-dict) の `words.tsv` と同じ形式 (UTF-8, 改行は LF, (読み, 表記) の順)。コストは書かないので, sanmi-dict に足すと 5000 になる。中国語・英語の語は同じ場所の `<名前>.other.tsv` に書く (`言語 TAB 読み TAB 表記`)。読み込みは、その形式のほか、Google 日本語入力 / Mozc の TSV、MS-IME の書き出し (UTF-16LE でも可)、sanmi 自身の `user_dict.tsv` を自動で見分ける。同じ (言語, 読み, 単語) は重ねて入れない。カタカナの読みはひらがなにする。追加・スキップ・失敗の件数が画面に出る。
+
 ## [0.5.1] - 2026-12-06
 
 ### 変更
@@ -114,7 +120,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.4.1...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/cympfh/sanmi/releases/tag/v0.5.0
 [0.4.1]: https://github.com/cympfh/sanmi/releases/tag/v0.4.1
 [0.4.0]: https://github.com/cympfh/sanmi/releases/tag/v0.4.0
 [0.3.2]: https://github.com/cympfh/sanmi/releases/tag/v0.3.2

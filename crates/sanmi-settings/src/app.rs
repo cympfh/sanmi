@@ -906,6 +906,12 @@ impl App {
             )
             .color(ACCENT),
         );
+        ui.label(
+            "書き出しは sanmi-dict の words.tsv と同じ形式です (UTF-8, 改行は LF). 日本語の語だけを (読み, 表記) の順に出します. コストは書かないので, sanmi-dict に足すと 5000 になります. 中国語・英語の語があるときは, 同じ場所に <名前>.other.tsv も書きます. 「クリップボードにコピー」は日本語の行だけをコピーします (words.tsv にそのまま貼れます).",
+        );
+        ui.label(
+            "読み込みは, この形式のほか, Google 日本語入力 / Mozc と MS-IME の書き出し, および sanmi 自身の user_dict.tsv もそのまま読めます. 同じ (言語, 読み, 単語) は重ねて入れません. カタカナの読みはひらがなにします.",
+        );
         let path = self.dict_path();
         if self.dict.is_none() {
             self.dict = Some(userdict::read_entries(&path));
@@ -972,6 +978,19 @@ impl App {
             if ui.button("読み直す").clicked() {
                 self.dict = None;
             }
+            if ui.button("書き出し...").clicked() {
+                self.export_user_dict();
+            }
+            if ui.button("読み込み...").clicked() {
+                self.import_user_dict();
+            }
+            if ui
+                .button("クリップボードにコピー")
+                .on_hover_text("日本語の語を, sanmi-dict の words.tsv の行としてコピーします")
+                .clicked()
+            {
+                self.copy_user_dict(ui.ctx());
+            }
         });
         let Some(entries) = self.dict.clone() else {
             return;
@@ -1022,6 +1041,119 @@ impl App {
     }
 
     /// `%APPDATA%\sanmi` (next to the settings file).
+
+    fn loaded_dict(&mut self) -> &sanmi_engine::userdict::Entries {
+        let path = self.dict_path();
+        if self.dict.is_none() {
+            self.dict = Some(sanmi_engine::userdict::read_entries(&path));
+        }
+        self.dict.as_ref().unwrap()
+    }
+
+    fn export_user_dict(&mut self) {
+        use sanmi_engine::userdict_io::{self, export_from_entries, other_export_path, write_lf};
+        let x = export_from_entries(self.loaded_dict());
+        if x.ja_count == 0 && x.other_count == 0 {
+            self.status = Some(("書き出す単語がありません.".into(), true));
+            return;
+        }
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("ユーザー辞書の書き出し (sanmi-dict の words.tsv 形式)")
+            .add_filter("TSV", &["tsv"])
+            .add_filter("テキスト", &["txt", "tsv"])
+            .set_file_name("sanmi-user-words.tsv");
+        if let Some(dir) = self.path.parent() {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(path) = dlg.save_file() else {
+            return;
+        };
+        if let Err(e) = write_lf(&path, &x.ja) {
+            self.status = Some((format!("書き出せませんでした: {e}"), true));
+            return;
+        }
+        let mut msg = format!("{} 語を {} に書き出しました", x.ja_count, path.display());
+        if x.skipped > 0 {
+            msg.push_str(&format!(
+                " (読みがひらがなでない日本語の語を {} 件飛ばしました)",
+                x.skipped
+            ));
+        }
+        if let Some(other) = &x.other {
+            let other_path = other_export_path(&path);
+            match write_lf(&other_path, other) {
+                Ok(()) => msg.push_str(&format!(
+                    ". 中国語・英語の {} 語は {} に書きました",
+                    x.other_count,
+                    other_path.display()
+                )),
+                Err(e) => msg.push_str(&format!(". 中国語・英語のファイルは書けませんでした: {e}")),
+            }
+        }
+        msg.push('.');
+        self.status = Some((msg, false));
+    }
+
+    fn import_user_dict(&mut self) {
+        use sanmi_engine::userdict_io::import_into_file;
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("ユーザー辞書の読み込み")
+            .add_filter("TSV / テキスト", &["tsv", "txt"])
+            .add_filter("すべてのファイル", &["*"]);
+        if let Some(dir) = self.path.parent() {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(path) = dlg.pick_file() else {
+            return;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = Some((format!("読めませんでした: {e}"), true));
+                return;
+            }
+        };
+        match import_into_file(&self.dict_path(), &bytes) {
+            Ok(Some(report)) => {
+                self.dict = None;
+                let err = report.added == 0 && report.errors > 0;
+                self.status = Some((report.summary_ja(), err));
+            }
+            Ok(None) => {
+                self.status = Some((
+                    "読み込めませんでした (他のアプリが使用中かも). もう一度試してください".into(),
+                    true,
+                ));
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    fn copy_user_dict(&mut self, ctx: &egui::Context) {
+        use sanmi_engine::userdict_io::export_from_entries;
+        let x = export_from_entries(self.loaded_dict());
+        if x.ja_count == 0 {
+            let msg = if x.other_count > 0 {
+                "日本語の語がありません (中国語・英語は「書き出し」で別ファイルになります)."
+                    .to_string()
+            } else {
+                "コピーする日本語の語がありません.".to_string()
+            };
+            self.status = Some((msg, true));
+            return;
+        }
+        ctx.copy_text(x.ja_lines.clone());
+        let mut msg = format!("{} 語をクリップボードにコピーしました", x.ja_count);
+        if x.skipped > 0 {
+            msg.push_str(&format!(
+                " (読みがひらがなでない語を {} 件飛ばしました)",
+                x.skipped
+            ));
+        }
+        msg.push('.');
+        self.status = Some((msg, false));
+    }
+
     fn user_dir(&self) -> PathBuf {
         self.path
             .parent()

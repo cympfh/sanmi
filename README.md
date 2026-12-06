@@ -64,7 +64,7 @@ Register a word on the spot, SKK style: type its reading, press Ctrl+R, type the
 - English registration starts with the spelling already typed as the word, so Ctrl+E Ctrl+R Enter registers a word (a name, say) that is never spell-corrected again. A different word (`btw` → `by the way`) becomes the second Ctrl+E candidate, after the spelling.
 - Registered words come first for their reading, also inside longer Japanese and Chinese input, are never dropped, and work with learning off. When Ctrl+J (or Ctrl+K) finds nothing but kana (or the letters), a small window above the composition shows "Ctrl+R で登録".
 - Ctrl+R with nothing composed goes to the application (browser reload still works).
-- The words are in `%APPDATA%\sanmi\user_dict.tsv` (`lang TAB reading TAB word TAB added`), written under a lock file like the history and shared by every app. The settings screen (ユーザー辞書) lists, searches, adds and deletes them.
+- The words are in `%APPDATA%\sanmi\user_dict.tsv` (`lang TAB reading TAB word TAB added`), written under a lock file like the history and shared by every app. The settings screen (ユーザー辞書) lists, searches, adds and deletes them. 「書き出し」 and 「クリップボードにコピー」 write the Japanese words in the [`sanmi-dict`](https://github.com/cympfh/sanmi-dict) `words.tsv` format (UTF-8, LF, sorted by reading then surface; the cost column is omitted, so they default to 5000 when added there). Chinese and English words go to a sibling `<name>.other.tsv`. 「読み込み」 accepts that format, Google IME / Mozc and MS-IME exports, and sanmi's own `user_dict.tsv`. Exact duplicates are skipped; katakana readings become hiragana.
 
 ### Supplementary dictionary (SudachiDict)
 
