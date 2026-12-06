@@ -293,6 +293,7 @@ pub fn ja_extra_dictionary() -> Option<Arc<ExtraDictionary>> {
         sanmi_engine::jaextra::FILE_NAME,
         "SANMI_JA_EXTRA",
         "SudachiDict",
+        true,
     )
 }
 
@@ -312,6 +313,42 @@ pub fn sanmi_dictionary() -> Option<Arc<ExtraDictionary>> {
         sanmi_engine::jaextra::WORDS_FILE_NAME,
         "SANMI_DICT",
         "sanmi-dict",
+        true,
+    )
+}
+
+/// `sanmi-dict-zh.dict`: the Chinese words of sanmi-dict. Same places and
+/// rules as [`sanmi_dictionary`] (`SANMI_DICT=none` turns it off too); it
+/// uses no POS ids, so it fits any `sanmi.dict`.
+pub fn sanmi_chinese_dictionary() -> Option<Arc<ExtraDictionary>> {
+    static CACHE: Mutex<JaExtraCache> = Mutex::new(JaExtraCache {
+        checked: None,
+        stamp: None,
+        dict: None,
+    });
+    cached_extra(
+        &CACHE,
+        sanmi_engine::jaextra::WORDS_ZH_FILE_NAME,
+        "SANMI_DICT",
+        "sanmi-dict zh",
+        false,
+    )
+}
+
+/// `sanmi-dict-en.dict`: the English words of sanmi-dict (see
+/// [`sanmi_chinese_dictionary`]).
+pub fn sanmi_english_dictionary() -> Option<Arc<ExtraDictionary>> {
+    static CACHE: Mutex<JaExtraCache> = Mutex::new(JaExtraCache {
+        checked: None,
+        stamp: None,
+        dict: None,
+    });
+    cached_extra(
+        &CACHE,
+        sanmi_engine::jaextra::WORDS_EN_FILE_NAME,
+        "SANMI_DICT",
+        "sanmi-dict en",
+        false,
     )
 }
 
@@ -320,6 +357,7 @@ fn cached_extra(
     file_name: &str,
     env: &str,
     label: &str,
+    fit_main: bool,
 ) -> Option<Arc<ExtraDictionary>> {
     if std::env::var(env).is_ok_and(|v| v.eq_ignore_ascii_case("none")) {
         return None;
@@ -350,7 +388,9 @@ fn cached_extra(
         return c.dict.clone();
     }
     c.stamp = Some(stamp);
-    let main = dictionary();
+    // The Japanese files carry the main dictionary's POS ids; the Chinese
+    // and English word lists do not.
+    let main = if fit_main { dictionary() } else { None };
     let found = sanmi_engine::jaextra::load_best(
         installed.as_deref().filter(|p| p.is_file()),
         user.as_deref().filter(|p| p.is_file()),

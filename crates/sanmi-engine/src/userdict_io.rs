@@ -1,32 +1,36 @@
 //! Export and import of the user dictionary.
 //!
-//! The main export is the [`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)
+//! The export is ONE file in the [`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)
 //! `words.tsv` format, so a written file can be pasted or merged into that
-//! repository:
+//! repository as it is:
 //!
 //! ```text
-//! 読み(ひらがな)<TAB>表記[<TAB>コスト[<TAB>メモ]]
+//! 言語<TAB>読み<TAB>表記[<TAB>コスト[<TAB>メモ]]
 //! ```
 //!
-//! Japanese entries only go there, sorted by `(reading, word)`, UTF-8 (no
-//! BOM), LF. The cost column is omitted, so sanmi-dict treats the word as
-//! cost 5000 (its default). Readings written in katakana are turned into
+//! - `言語` is `ja`, `zh` or `en`;
+//! - the reading is hiragana (`ja`), toneless pinyin in lowercase letters
+//!   without spaces (`zh`), or the typed keys in lowercase (`en`);
+//! - sorted by `(言語, 読み, 表記)`, UTF-8 (no BOM), LF; `#` lines are
+//!   comments.
+//!
+//! The cost column is omitted, so sanmi-dict treats the word as cost 5000
+//! (its default). Japanese readings written in katakana are turned into
 //! hiragana first.
 //!
-//! Chinese and English entries are not valid in sanmi-dict (Japanese only).
-//! They are written to a sibling file `<name>.other.tsv`:
-//! `lang TAB reading TAB word` (`z` or `e`), with a `#` comment header.
-//!
 //! Import autodetects:
-//! - this `words.tsv` format (comments, optional cost / memo)
+//! - this format (comments, optional cost / memo)
+//! - the previous Japanese-only `words.tsv` (`読み TAB 表記 [TAB コスト [TAB メモ]]`)
 //! - sanmi's own `user_dict.tsv` (`sanmi-user-dict\t1`)
-//! - the sibling `<name>.other.tsv` language-tagged lines
+//! - the language-tagged lines of the old `<name>.other.tsv` export
+//!   (`z` / `e` TAB reading TAB word)
 //! - Google 日本語入力 / Mozc TSV (`読み TAB 単語 TAB 品詞 [TAB コメント]`)
 //! - MS-IME dictionary export (often UTF-16LE with a BOM; same columns,
 //!   sometimes a `!Microsoft IME...` header)
 //!
-//! Exact `(language, reading, word)` duplicates are skipped. Katakana
-//! readings (full-width or half-width) become hiragana.
+//! Exact `(language, reading, word)` duplicates are skipped (English
+//! readings compare in lowercase). Katakana readings (full-width or
+//! half-width) become hiragana.
 
 use crate::kana::to_hiragana;
 use crate::layout::Language;
@@ -44,20 +48,36 @@ pub struct Transfer {
     pub word: String,
 }
 
-/// Result of writing the two export texts (Japanese `words.tsv`, and
-/// optional non-Japanese sibling).
+/// The export: one file for all languages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
-    /// `words.tsv` body (header comments + sorted Japanese lines).
-    pub ja: String,
+    /// The whole file (header comments + sorted lines).
+    pub text: String,
     /// Data lines only (no comments), for the clipboard or appending.
-    pub ja_lines: String,
+    pub lines: String,
     pub ja_count: usize,
-    /// Sibling file body, if any Chinese / English words were present.
-    pub other: Option<String>,
-    pub other_count: usize,
-    /// Japanese entries whose reading could not be made hiragana.
+    pub zh_count: usize,
+    pub en_count: usize,
+    /// Entries that cannot be written in the sanmi-dict format (a Japanese
+    /// reading that is not kana, an English reading with spaces, ...).
     pub skipped: usize,
+}
+
+impl Export {
+    pub fn count(&self) -> usize {
+        self.ja_count + self.zh_count + self.en_count
+    }
+
+    /// `3 語 (日本語 2, 中国語 1, 英語 0)` for the settings screen.
+    pub fn counts_ja(&self) -> String {
+        format!(
+            "{} 語 (日本語 {}, 中国語 {}, 英語 {})",
+            self.count(),
+            self.ja_count,
+            self.zh_count,
+            self.en_count
+        )
+    }
 }
 
 /// Counts from an import (good lines applied or prepared).
@@ -114,14 +134,25 @@ pub fn ja_reading_for_dict(reading: &str) -> Option<String> {
     is_dict_hiragana(&h).then_some(h)
 }
 
-fn tag(lang: Language) -> char {
+/// The sanmi-dict language code.
+pub fn lang_code(lang: Language) -> &'static str {
     match lang {
-        Language::Japanese => 'j',
-        Language::Chinese => 'z',
-        Language::English => 'e',
+        Language::Japanese => "ja",
+        Language::Chinese => "zh",
+        Language::English => "en",
     }
 }
 
+fn from_code(s: &str) -> Option<Language> {
+    match s {
+        "ja" => Some(Language::Japanese),
+        "zh" => Some(Language::Chinese),
+        "en" => Some(Language::English),
+        _ => None,
+    }
+}
+
+/// The single-letter tags of sanmi's own files and the old `.other.tsv`.
 fn from_tag(s: &str) -> Option<Language> {
     match s {
         "j" => Some(Language::Japanese),
@@ -131,77 +162,57 @@ fn from_tag(s: &str) -> Option<Language> {
     }
 }
 
-/// Builds the two texts from the current user dictionary.
-pub fn export_from_entries(entries: &Entries) -> Export {
-    let mut ja_pairs: Vec<(String, String)> = Vec::new();
-    let mut other_lines: Vec<String> = Vec::new();
-    let mut skipped = 0;
-    for e in entries.iter() {
-        match e.lang {
-            Language::Japanese => match ja_reading_for_dict(&e.reading) {
-                Some(r) => ja_pairs.push((r, e.word.clone())),
-                None => skipped += 1,
-            },
-            Language::Chinese | Language::English => {
-                other_lines.push(format!("{}\t{}\t{}", tag(e.lang), e.reading, e.word));
-            }
+/// The reading as sanmi-dict writes it, or `None` if it cannot be.
+fn reading_for_dict(lang: Language, reading: &str) -> Option<String> {
+    match lang {
+        Language::Japanese => ja_reading_for_dict(reading),
+        Language::Chinese => {
+            let r = userdict::normalize_reading(lang, reading);
+            (!r.is_empty()).then_some(r)
         }
-    }
-    ja_pairs.sort();
-    ja_pairs.dedup();
-    other_lines.sort();
-    other_lines.dedup();
-
-    let mut ja_lines = String::new();
-    for (r, w) in &ja_pairs {
-        ja_lines.push_str(r);
-        ja_lines.push('\t');
-        ja_lines.push_str(w);
-        ja_lines.push('\n');
-    }
-
-    let mut ja = format!(
-        "# sanmi ユーザー辞書からの書き出し (日本語).\n         # 形式は sanmi-dict の words.tsv と同じ: 読み(ひらがな) TAB 表記 [TAB コスト [TAB メモ]]\n         # コストは書いていないので, sanmi-dict に足すと {DEFAULT_COST} になる.\n",
-    );
-    ja.push_str(&ja_lines);
-
-    let other = if other_lines.is_empty() {
-        None
-    } else {
-        let mut s = String::from(
-            "# sanmi ユーザー辞書からの書き出し (中国語・英語).\n\
-             # sanmi-dict には入れられません. 形式: 言語(z/e) TAB 読み TAB 表記\n",
-        );
-        for line in &other_lines {
-            s.push_str(line);
-            s.push('\n');
+        Language::English => {
+            let r = reading.trim().to_lowercase();
+            let ok = !r.is_empty()
+                && r.chars().count() <= 64
+                && !r.chars().any(|c| c.is_whitespace() || c.is_control());
+            ok.then_some(r)
         }
-        Some(s)
-    };
-
-    Export {
-        ja,
-        ja_lines,
-        ja_count: ja_pairs.len(),
-        other_count: other_lines.len(),
-        other,
-        skipped,
     }
 }
 
-/// Path of the sibling file written next to a Japanese export.
-pub fn other_export_path(ja_path: &std::path::Path) -> std::path::PathBuf {
-    let stem = ja_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("sanmi-user-words");
-    let name = match ja_path.extension().and_then(|s| s.to_str()) {
-        Some(ext) if !ext.is_empty() => format!("{stem}.other.{ext}"),
-        _ => format!("{stem}.other.tsv"),
-    };
-    match ja_path.parent() {
-        Some(dir) => dir.join(name),
-        None => std::path::PathBuf::from(name),
+/// Builds the export from the current user dictionary.
+pub fn export_from_entries(entries: &Entries) -> Export {
+    let mut rows: Vec<(&'static str, String, String)> = Vec::new();
+    let mut skipped = 0;
+    for e in entries.iter() {
+        match reading_for_dict(e.lang, &e.reading) {
+            Some(r) if e.word == e.word.trim() => rows.push((lang_code(e.lang), r, e.word.clone())),
+            _ => skipped += 1,
+        }
+    }
+    rows.sort();
+    rows.dedup();
+
+    let count = |code: &str| rows.iter().filter(|r| r.0 == code).count();
+    let (ja_count, zh_count, en_count) = (count("ja"), count("zh"), count("en"));
+    let mut lines = String::new();
+    for (lang, r, w) in &rows {
+        lines.push_str(&format!("{lang}\t{r}\t{w}\n"));
+    }
+    let mut text = format!(
+        "# sanmi ユーザー辞書からの書き出し.\n\
+         # 形式は sanmi-dict の words.tsv と同じ: 言語 TAB 読み TAB 表記 [TAB コスト [TAB メモ]]\n\
+         # 言語は ja / zh / en. 読みは ja: ひらがな, zh: 声調なしのピンヌン(小文字, 空白なし), en: 打つキー(小文字).\n\
+         # コストは書いていないので, sanmi-dict に足すと {DEFAULT_COST} になる.\n",
+    );
+    text.push_str(&lines);
+    Export {
+        text,
+        lines,
+        ja_count,
+        zh_count,
+        en_count,
+        skipped,
     }
 }
 
@@ -277,7 +288,11 @@ fn looks_like_utf16_le(bytes: &[u8]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
     Native,
+    /// `ja|zh|en TAB reading TAB word [TAB cost [TAB memo]]`.
+    SanmiDictLangs,
+    /// `z|e TAB reading TAB word` (the old `.other.tsv`).
     LangTagged,
+    /// The previous Japanese-only `words.tsv`.
     SanmiDict,
     Ime,
 }
@@ -324,6 +339,7 @@ fn detect_format(text: &str) -> Format {
             return Format::Native;
         }
     }
+    let mut langs = 0;
     let mut lang = 0;
     let mut ime = 0;
     let mut dict = 0;
@@ -338,6 +354,10 @@ fn detect_format(text: &str) -> Format {
             continue;
         }
         n += 1;
+        if from_code(cols[0]).is_some() && cols.len() >= 3 {
+            langs += 1;
+            continue;
+        }
         if from_tag(cols[0]).is_some() && cols.len() >= 3 {
             lang += 1;
             continue;
@@ -350,6 +370,9 @@ fn detect_format(text: &str) -> Format {
     }
     if n == 0 {
         return Format::SanmiDict;
+    }
+    if langs * 2 >= n {
+        return Format::SanmiDictLangs;
     }
     if lang * 2 >= n {
         return Format::LangTagged;
@@ -392,6 +415,7 @@ pub fn parse_import(bytes: &[u8]) -> Result<(Vec<Transfer>, ImportReport), Strin
         }
         let parsed = match fmt {
             Format::Native => unreachable!(),
+            Format::SanmiDictLangs => parse_sanmi_dict_langs(&cols),
             Format::LangTagged => parse_lang_tagged(&cols),
             Format::SanmiDict => parse_sanmi_dict(&cols),
             Format::Ime => parse_ime(&cols),
@@ -417,22 +441,37 @@ fn parse_lang_tagged(cols: &[&str]) -> Result<(Language, String, String), String
     Ok((lang, cols[1].to_string(), cols[2].to_string()))
 }
 
+fn check_cost(cost: &str) -> Result<(), String> {
+    let cost = cost.trim();
+    if cost.is_empty() {
+        return Ok(());
+    }
+    match cost.parse::<i16>() {
+        Ok(c) if c >= 0 => Ok(()),
+        _ => Err(format!(
+            "コストは 0 から 32767 の整数にしてください: {cost}"
+        )),
+    }
+}
+
+fn parse_sanmi_dict_langs(cols: &[&str]) -> Result<(Language, String, String), String> {
+    if cols.len() < 3 || cols.len() > 5 {
+        return Err("言語 TAB 読み TAB 表記 [TAB コスト [TAB メモ]] の形にしてください".into());
+    }
+    let lang =
+        from_code(cols[0]).ok_or_else(|| format!("言語は ja / zh / en です: {}", cols[0]))?;
+    if cols.len() >= 4 {
+        check_cost(cols[3])?;
+    }
+    Ok((lang, cols[1].to_string(), cols[2].to_string()))
+}
+
 fn parse_sanmi_dict(cols: &[&str]) -> Result<(Language, String, String), String> {
     if cols.len() < 2 || cols.len() > 4 {
         return Err("読み TAB 表記 [TAB コスト [TAB メモ]] の形にしてください".into());
     }
     if cols.len() >= 3 {
-        let cost = cols[2].trim();
-        if !cost.is_empty() {
-            match cost.parse::<i16>() {
-                Ok(c) if c >= 0 => {}
-                _ => {
-                    return Err(format!(
-                        "コストは 0 から 32767 の整数にしてください: {cost}"
-                    ))
-                }
-            }
-        }
+        check_cost(cols[2])?;
     }
     Ok((Language::Japanese, cols[0].to_string(), cols[1].to_string()))
 }
@@ -476,7 +515,7 @@ fn push_transfer(
             .filter(|c| c.is_ascii_alphabetic())
             .map(|c| c.to_ascii_lowercase())
             .collect(),
-        Language::English => reading.to_string(),
+        Language::English => reading.to_lowercase(),
     };
     if !userdict::storable(lang, &userdict::normalize_reading(lang, &reading), word) {
         report.errors += 1;
@@ -514,7 +553,14 @@ pub fn merge_import(
     report: &mut ImportReport,
 ) {
     for w in words {
-        if entries.contains(w.lang, &w.reading, &w.word) {
+        let known = match w.lang {
+            // English readings are keys typed in any case.
+            Language::English => entries.iter().any(|e| {
+                e.lang == w.lang && e.reading.to_lowercase() == w.reading && e.word == w.word
+            }),
+            _ => entries.contains(w.lang, &w.reading, &w.word),
+        };
+        if known {
             report.skipped += 1;
             continue;
         }
@@ -567,54 +613,54 @@ mod tests {
     }
 
     #[test]
-    fn export_is_sorted_lf_utf8_and_omits_cost() {
+    fn export_is_one_sorted_lf_utf8_file_without_cost() {
         let d = entries(&[
             (Japanese, "なとりさな", "名取さな"),
             (Japanese, "つきのみと", "月ノ美兎"),
             (Japanese, "サンミ", "sanmi"), // katakana reading -> hiragana
-            (Chinese, "nihao", "你好"),
-            (English, "Nagato", "Nagato"),
+            (Chinese, "NiHao", "你好"),
+            (English, "Nagato", "Nagato"), // reading lowercased
+            (English, "btw", "by the way"),
         ]);
         let x = export_from_entries(&d);
-        assert!(!x.ja.contains('\r'));
-        assert!(!x.ja.starts_with('\u{feff}'));
-        assert_eq!(x.ja_count, 3);
-        assert_eq!(x.other_count, 2);
+        assert!(!x.text.contains('\r'));
+        assert!(!x.text.starts_with('\u{feff}'));
+        assert_eq!((x.ja_count, x.zh_count, x.en_count), (3, 1, 2));
+        assert_eq!(x.count(), 6);
+        assert_eq!(x.counts_ja(), "6 語 (日本語 3, 中国語 1, 英語 2)");
         assert_eq!(x.skipped, 0);
+        // Sorted by (lang, reading, word): en < ja < zh.
         assert_eq!(
-            x.ja_lines,
-            "さんみ\tsanmi\nつきのみと\t月ノ美兎\nなとりさな\t名取さな\n"
+            x.lines,
+            "en\tbtw\tby the way\nen\tnagato\tNagato\n\
+             ja\tさんみ\tsanmi\nja\tつきのみと\t月ノ美兎\nja\tなとりさな\t名取さな\n\
+             zh\tnihao\t你好\n"
         );
-        // Cost is omitted (sanmi-dict default 5000).
-        for line in x.ja_lines.lines() {
-            assert_eq!(line.split('\t').count(), 2);
+        // Cost is omitted (sanmi-dict default 5000); the file is the
+        // comment header and the lines, nothing else.
+        for line in x.lines.lines() {
+            assert_eq!(line.split('\t').count(), 3);
         }
-        let other = x.other.unwrap();
-        assert!(other.contains("e\tNagato\tNagato\n"));
-        assert!(other.contains("z\tnihao\t你好\n"));
+        assert!(x.text.ends_with(&x.lines));
+        assert!(x.text.lines().take_while(|l| l.starts_with('#')).count() >= 2);
+        assert!(x
+            .text
+            .lines()
+            .skip_while(|l| l.starts_with('#'))
+            .eq(x.lines.lines()));
     }
 
     #[test]
-    fn export_skips_non_hiragana_japanese() {
-        let d = entries(&[(Japanese, "sanmi", "sanmi"), (Japanese, "あ", "亜")]);
+    fn export_skips_what_sanmi_dict_cannot_hold() {
+        let d = entries(&[
+            (Japanese, "sanmi", "sanmi"),
+            (Japanese, "あ", "亜"),
+            (English, "by the way", "btw"),
+        ]);
         let x = export_from_entries(&d);
-        assert_eq!(x.ja_count, 1);
-        assert_eq!(x.skipped, 1);
-        assert_eq!(x.ja_lines, "あ\t亜\n");
-    }
-
-    #[test]
-    fn other_path_uses_stem() {
-        let p = std::path::Path::new("/tmp/words.tsv");
-        assert_eq!(
-            other_export_path(p),
-            std::path::PathBuf::from("/tmp/words.other.tsv")
-        );
-        let p = std::path::Path::new("out");
-        assert_eq!(
-            other_export_path(p),
-            std::path::PathBuf::from("out.other.tsv")
-        );
+        assert_eq!(x.count(), 1);
+        assert_eq!(x.skipped, 2);
+        assert_eq!(x.lines, "ja\tあ\t亜\n");
     }
 
     #[test]
@@ -695,33 +741,87 @@ mod tests {
     }
 
     #[test]
-    fn export_import_round_trip_all_languages() {
+    fn export_import_round_trip_all_languages_in_one_file() {
         let src = entries(&[
             (Japanese, "つきのみと", "月ノ美兎"),
             (Japanese, "なとりさな", "名取さな"),
             (Chinese, "nihao", "你好"),
-            (English, "Nagato", "Nagato"),
+            (English, "btw", "by the way"),
+            (English, "nagato", "Nagato"),
         ]);
         let x = export_from_entries(&src);
         let mut dst = Entries::default();
-        let a = import_into_entries(&mut dst, x.ja.as_bytes(), 10).unwrap();
-        assert_eq!(a.added, 2);
-        let b = import_into_entries(&mut dst, x.other.as_ref().unwrap().as_bytes(), 11).unwrap();
-        assert_eq!(b.added, 2);
+        let a = import_into_entries(&mut dst, x.text.as_bytes(), 10).unwrap();
+        assert_eq!((a.added, a.skipped, a.errors), (5, 0, 0));
         assert!(dst.contains(Japanese, "つきのみと", "月ノ美兎"));
         assert!(dst.contains(Japanese, "なとりさな", "名取さな"));
         assert!(dst.contains(Chinese, "nihao", "你好"));
-        assert!(dst.contains(English, "Nagato", "Nagato"));
+        assert!(dst.contains(English, "btw", "by the way"));
+        assert!(dst.contains(English, "nagato", "Nagato"));
 
         // Importing again is a no-op.
-        let c = import_into_entries(&mut dst, x.ja.as_bytes(), 12).unwrap();
-        assert_eq!(c.added, 0);
-        assert_eq!(c.skipped, 2);
-        assert_eq!(dst.len(), 4);
+        let c = import_into_entries(&mut dst, x.text.as_bytes(), 12).unwrap();
+        assert_eq!((c.added, c.skipped), (0, 5));
+        assert_eq!(dst.len(), 5);
 
-        // Export of dst matches the original Japanese lines.
-        let y = export_from_entries(&dst);
-        assert_eq!(y.ja_lines, x.ja_lines);
+        // The data lines alone (the clipboard) import the same way, and
+        // the export of dst is the same file.
+        let mut dst2 = Entries::default();
+        let d = import_into_entries(&mut dst2, x.lines.as_bytes(), 13).unwrap();
+        assert_eq!(d.added, 5);
+        assert_eq!(export_from_entries(&dst), x);
+        assert_eq!(export_from_entries(&dst2), x);
+    }
+
+    #[test]
+    fn import_new_format_with_costs_memos_and_all_languages() {
+        let text = "# c\nja\tドッカー\tDocker\t3000\tコンテナ\nzh\tZhongGuo\t中国\t100\nen\tBTW\tby the way\t\tmemo\nen\tnagato\tNagato\n";
+        let (words, report) = parse_import(text.as_bytes()).unwrap();
+        assert_eq!(report.errors, 0, "{report:?}");
+        assert_eq!(words.len(), 4);
+        assert_eq!(
+            (words[0].lang, words[0].reading.as_str()),
+            (Japanese, "どっかー")
+        );
+        assert_eq!(
+            (words[1].lang, words[1].reading.as_str()),
+            (Chinese, "zhongguo")
+        );
+        assert_eq!((words[2].lang, words[2].reading.as_str()), (English, "btw"));
+        assert_eq!(words[3].word, "Nagato");
+    }
+
+    #[test]
+    fn import_new_format_rejects_bad_lines() {
+        let text = "ja\tabc\tx\nja\tあ\t亜\tabc\nzh\t123\t中\nja\tあ\nja\tい\t伊\n";
+        let (words, report) = parse_import(text.as_bytes()).unwrap();
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].word, "伊");
+        assert!(report.errors >= 3, "{report:?}");
+    }
+
+    #[test]
+    fn english_duplicates_ignore_the_case_of_the_reading() {
+        let mut d = entries(&[(English, "Nagato", "Nagato")]);
+        let report = import_into_entries(
+            &mut d,
+            "en\tnagato\tNagato\nen\tbtw\tby the way\n".as_bytes(),
+            9,
+        )
+        .unwrap();
+        assert_eq!((report.added, report.skipped), (1, 1));
+        assert_eq!(d.len(), 2);
+    }
+
+    #[test]
+    fn the_previous_japanese_only_words_tsv_still_imports() {
+        // 2-4 columns, with and without cost / memo: what v0.6.0 wrote.
+        let text = "# sanmi ユーザー辞書からの書き出し (日本語).\nさんみ\tsanmi\nつきのみと\t月ノ美兎\t3000\tメモ\n";
+        assert_eq!(detect_format(text), Format::SanmiDict);
+        let (words, report) = parse_import(text.as_bytes()).unwrap();
+        assert_eq!(report.errors, 0);
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().all(|w| w.lang == Japanese));
     }
 
     #[test]
@@ -733,6 +833,10 @@ mod tests {
             Format::Native
         );
         assert_eq!(detect_format("z\tnihao\t你好\n"), Format::LangTagged);
+        assert_eq!(
+            detect_format("ja\tあ\t亜\nzh\tnihao\t你好\nen\tbtw\tx\n"),
+            Format::SanmiDictLangs
+        );
     }
 
     #[test]

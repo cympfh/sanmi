@@ -19,6 +19,7 @@ pub mod seg;
 pub mod smart;
 pub mod userdict;
 pub mod userdict_io;
+pub mod words_en;
 pub mod zh;
 
 #[cfg(test)]
@@ -27,6 +28,8 @@ mod hint_agreement_tests;
 mod learning_tests;
 #[cfg(test)]
 mod registration_tests;
+#[cfg(test)]
+mod sanmi_dict_tests;
 #[cfg(test)]
 mod segmentation_tests;
 #[cfg(test)]

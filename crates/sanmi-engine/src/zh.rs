@@ -38,6 +38,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::dict::DictError;
+use crate::jaextra::ExtraDictionary;
 use crate::learn::WordIndex;
 use crate::numerals;
 use crate::punct::PunctMap;
@@ -742,6 +743,52 @@ fn learned_edges(
     }
 }
 
+/// sanmi-dict costs are on the Japanese scale (5000 by default); the
+/// Chinese word costs are `-100 ln p`, so they are divided by this.
+pub const SANMI_DICT_COST_DIVISOR: u32 = 4;
+
+/// The words of `sanmi-dict-zh.dict` found in `input` as edges. They are
+/// peers of the dictionary's words: only their own cost ranks them (the
+/// user's learned and registered words are cheaper).
+fn extra_edges(
+    dict: Option<&ZhDictionary>,
+    input: &Input,
+    extra: &ExtraDictionary,
+    out: &mut Vec<Edge>,
+) {
+    let n = input.chars.len();
+    for start in 0..n {
+        let mut reading = String::new();
+        for end in start + 1..=n.min(start + 40) {
+            let Some(c) = input.letter(end - 1) else {
+                break;
+            };
+            reading.push(c as char);
+            if !extra.has_prefix(&reading) {
+                break;
+            }
+            let entries = extra.lookup(&reading);
+            if entries.is_empty() {
+                continue;
+            }
+            let sylends: Vec<usize> = dict
+                .and_then(|d| split_syllables(d, &reading))
+                .map(|v| v.into_iter().map(|e| start + e).collect())
+                .unwrap_or_else(|| vec![end]);
+            for e in entries {
+                out.push(Edge {
+                    start,
+                    end,
+                    cost: WORD_COST + e.cost.max(0) as u32 / SANMI_DICT_COST_DIVISOR,
+                    surface: e.surface,
+                    known: true,
+                    sylends: sylends.clone(),
+                });
+            }
+        }
+    }
+}
+
 /// All words found in `input`, plus pass-through edges for every character.
 /// Splits `start..end` so each punctuation character is its own span
 /// and neighbouring non-punctuation stays together.
@@ -770,11 +817,15 @@ fn edges(
     split: &[bool],
     user: Option<&WordIndex>,
     punct_map: Option<&PunctMap>,
+    extra: Option<&ExtraDictionary>,
 ) -> Vec<Edge> {
     let n = input.chars.len();
     let mut out = Vec::new();
     if let Some(u) = user.filter(|u| !u.is_empty()) {
         learned_edges(dict, input, u, &mut out);
+    }
+    if let Some(x) = extra {
+        extra_edges(dict, input, x, &mut out);
     }
     if let Some(dict) = dict {
         let mut visits = 0;
@@ -922,13 +973,27 @@ impl ZhLattice {
         user: Option<&WordIndex>,
         punct_map: Option<&PunctMap>,
     ) -> Option<Self> {
+        Self::with_extra(dict, pinyin, separator, user, punct_map, None)
+    }
+
+    /// [`with_user_punct`] plus the Chinese words of sanmi-dict
+    /// (`sanmi-dict-zh.dict`), which compete with the dictionary's words
+    /// by cost.
+    pub fn with_extra(
+        dict: Option<&ZhDictionary>,
+        pinyin: &str,
+        separator: Option<char>,
+        user: Option<&WordIndex>,
+        punct_map: Option<&PunctMap>,
+        extra: Option<&ExtraDictionary>,
+    ) -> Option<Self> {
         let input = Input::with_separator(pinyin, separator);
         let n = input.chars.len();
         if n == 0 {
             return None;
         }
         let split = split_boundaries(dict, &input);
-        let edges = edges(dict, &input, &split, user, punct_map);
+        let edges = edges(dict, &input, &split, user, punct_map, extra);
         let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         for (i, e) in edges.iter().enumerate() {

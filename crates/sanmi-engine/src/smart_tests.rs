@@ -438,3 +438,32 @@ fn space_in_a_registration_types_a_space_into_the_word() {
     assert!(e.is_registering());
     assert!(e.display().contains("hello hello "), "{}", e.display());
 }
+
+#[test]
+fn english_words_of_sanmi_dict_count_as_registered_english() {
+    let mut e = engine("");
+    typed(&mut e, "btw");
+    assert!(!e.smart_features().en.registered);
+    e.reset();
+
+    let mut b = crate::jaextra::ExtraBuilder::new(1, crate::jaextra::Meta::new());
+    b.add("btw", 0, 0, 5000, "by the way");
+    b.add("nagato", 0, 0, 5000, "Nagato");
+    e.set_sanmi_english_dictionary(Some(Arc::new(
+        crate::jaextra::ExtraDictionary::from_bytes(b.build().unwrap()).unwrap(),
+    )));
+    // By the typed keys and by the word itself, like the user's own.
+    typed(&mut e, "btw");
+    assert!(e.smart_features().en.registered);
+    e.reset();
+    typed(&mut e, "nagato");
+    assert!(e.smart_features().en.registered);
+    e.reset();
+    typed(&mut e, "negate");
+    assert!(!e.smart_features().en.registered);
+    // With `[dict] sanmi_dict = false` they are not used.
+    let mut off = engine("[dict]\nsanmi_dict = false\n");
+    off.set_sanmi_english_dictionary(e.sanmi_english_dictionary().cloned());
+    typed(&mut off, "btw");
+    assert!(!off.smart_features().en.registered);
+}

@@ -695,6 +695,13 @@ pub const JA_EXTRA_URL: &str =
 pub const SANMI_DICT_URL: &str =
     "https://github.com/cympfh/sanmi-dict/releases/latest/download/sanmi-dict.dict";
 
+/// The Chinese and English parts of sanmi-dict (published with the same
+/// release; a release from before they existed has neither).
+pub const SANMI_DICT_ZH_URL: &str =
+    "https://github.com/cympfh/sanmi-dict/releases/latest/download/sanmi-dict-zh.dict";
+pub const SANMI_DICT_EN_URL: &str =
+    "https://github.com/cympfh/sanmi-dict/releases/latest/download/sanmi-dict-en.dict";
+
 /// One `sanmi-ja-extra.dict` on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraFile {
@@ -795,7 +802,8 @@ pub fn apply_update(
 }
 
 /// [`apply_update`] for any of the dictionary files
-/// ([`sanmi_engine::jaextra::FILE_NAME`], [`sanmi_engine::jaextra::WORDS_FILE_NAME`]).
+/// ([`sanmi_engine::jaextra::FILE_NAME`], [`sanmi_engine::jaextra::WORDS_FILE_NAME`],
+/// and the Chinese / English word lists, which pass `main = None`).
 pub fn apply_update_as(
     user_dir: &Path,
     file_name: &str,
@@ -1187,6 +1195,24 @@ mod tests {
         let cur = Some(("20261206".to_string(), 1));
         let r = apply_update_as(&dir, name, &bytes, None, cur, None).unwrap();
         assert_eq!(r, UpdateOutcome::UpToDate("20261206".into()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn chinese_and_english_word_lists_install_without_the_main_dictionary() {
+        let dir = std::env::temp_dir().join(format!("sanmi-words-zh-{}", std::process::id()));
+        for name in [
+            sanmi_engine::jaextra::WORDS_ZH_FILE_NAME,
+            sanmi_engine::jaextra::WORDS_EN_FILE_NAME,
+        ] {
+            let mut b =
+                sanmi_engine::jaextra::ExtraBuilder::new(1, sanmi_engine::jaextra::Meta::new());
+            b.add("nihao", 0, 0, 5000, "你好");
+            let bytes = b.build().unwrap();
+            let r = apply_update_as(&dir, name, &bytes, None, None, None).unwrap();
+            assert!(matches!(r, UpdateOutcome::Installed(..)), "{name}");
+            assert!(dir.join(name).is_file());
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
