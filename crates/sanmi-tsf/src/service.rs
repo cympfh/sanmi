@@ -270,10 +270,16 @@ impl TextService_Impl {
             let Some(engine) = st.engine.as_mut() else {
                 return Ok(false);
             };
+            // Smart conversion (Space) leans towards the language converted
+            // in last, in any app.
+            engine.set_last_mode(crate::langbar::last_mode().language());
             let edit = flow::key_edit(engine, &ev, keyconv::modifiers().shift);
             mode = Mode::of_engine(engine);
             edit
         };
+        if let Some(mode) = mode {
+            crate::langbar::remember_mode(mode);
+        }
         let Some(edit) = edit else {
             return Ok(false);
         };

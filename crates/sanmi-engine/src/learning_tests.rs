@@ -248,12 +248,12 @@ fn typing_on_and_space_commit_learn_too() {
         Response::CommitAndUpdate { .. }
     ));
     e.reset();
-    // Space commits too.
+    // Shift+Space commits too.
     type_str(&mut e, "kanji");
     e.handle_key(&ctrl('j'));
     e.handle_key(&key(Key::Down));
     e.handle_key(&key(Key::Down));
-    e.handle_key(&key(Key::Space));
+    e.handle_key(&KeyEvent::new(Key::Space, crate::keys::Modifiers::shift()));
     let l2 = l.lock().unwrap();
     assert!(l2
         .history()

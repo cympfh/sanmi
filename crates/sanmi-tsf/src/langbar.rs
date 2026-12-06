@@ -119,6 +119,18 @@ static SHARED_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 const MODE_KEY: &str = "Software\\sanmi";
 const MODE_VALUE: &str = "Mode";
 
+/// The language converted in last by any app thread of this process (or
+/// the previous session): smart conversion (Space) leans towards it.
+pub fn last_mode() -> Mode {
+    shared_mode()
+}
+
+/// Records `mode` as the last conversion language, with or without a
+/// taskbar button.
+pub fn remember_mode(mode: Mode) {
+    set_shared_mode(mode);
+}
+
 fn shared_mode() -> Mode {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
