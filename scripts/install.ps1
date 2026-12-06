@@ -34,7 +34,7 @@
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [Alias('s')][string]$Source = '',
     [Alias('f')][switch]$Force,
