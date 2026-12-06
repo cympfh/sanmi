@@ -395,9 +395,11 @@ mod tests {
                 ..Default::default()
             };
             let (editor, map) = (&mut self.editor, &mut self.map);
-            let _ = self.ctx.run_ui(input, |ui| {
+            let mut out = self.ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| editor.show(ui, map, None));
             });
+            // Nothing paints these frames; the texture updates are dropped.
+            out.textures_delta.clear();
         }
 
         fn center(&self, key: char) -> Pos2 {
