@@ -92,9 +92,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit
 1. 今入っているビルド（`%ProgramFiles%\sanmi`）を `previous\` に写す。
 2. `install.ps1` でインストールする（UAC が一回）。
 3. `smoke.ps1` を走らせる。
-4. FAIL なら、`previous\` を `install.ps1 -Source previous`（名前付き引数）で入れ直す（UAC がもう一回）。ERROR なら新しいビルドのままにする。配列の展開（`@('-Source', $previous)`）は、Windows PowerShell 5.1 では位置指定の引数になり、`install.ps1` が受け取らない。CI の `tools/smoke/test-run-install.ps1` が、この呼び方を UAC なしで確かめている（`-CheckSource`）。
+4. FAIL なら、`previous\` を `install.ps1 -Source previous`（名前付き引数）で入れ直す（UAC がもう一回）。ERROR なら新しいビルドのままにする。配列の展開（`@('-Source', $previous)`）は、Windows PowerShell 5.1 では位置指定の引数になり、`install.ps1` が受け取らない。CI の `tools/smoke/test-run-install.ps1` が、この呼び方を UAC なしで確かめている（`-CheckSource`）。`tools/smoke/test-old-cleanup.ps1` は、残した `*.old-<日時>` をファイルごとに一つ前の世代だけ残し、それより古いものを消す処理を、一時フォルダで UAC なしで確かめている。
 
-`install.log` は UTF-8 で書く。Windows PowerShell 5.1 の `Tee-Object` は UTF-16 で追記するので使わない。
+`install.log` は UTF-8 で書く。Windows PowerShell 5.1 の `Tee-Object` は UTF-16 で追記するので使わない。昇格した `install.ps1` の出力も、同じファイルに追記する（UAC の窓にだけ出て消えないようにするため）。
 
 書き出すファイルは次のとおりである。
 

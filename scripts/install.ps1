@@ -27,6 +27,10 @@
     Only resolve sanmi.dll from -Source (or the usual search path) and print
     it. No copy, no registration, no elevation. Used to test rollback args.
 
+.PARAMETER LogFile
+    UTF-8 log the elevated install appends to (used by run-install.ps1).
+    When set, the UAC process is hidden and does not wait for a key.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1
 #>
@@ -35,7 +39,8 @@ param(
     [Alias('s')][string]$Source = '',
     [Alias('f')][switch]$Force,
     [Alias('m')][switch]$MachineOnly,
-    [switch]$CheckSource
+    [switch]$CheckSource,
+    [string]$LogFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,7 +90,7 @@ function Install-Machine {
         # A loaded DLL cannot be overwritten, but it can be renamed.
         $old = "$target.old-$(Get-Date -Format yyyyMMddHHmmss)"
         Move-Item -LiteralPath $target -Destination $old
-        Write-Note "previous DLL moved to $(Split-Path -Leaf $old) (deleted on a later install)"
+        Write-Note "previous DLL moved to $(Split-Path -Leaf $old) (kept as the previous copy)"
     }
     try {
         Copy-Item -LiteralPath $dll -Destination $target
@@ -143,11 +148,9 @@ function Install-Machine {
     if (-not ($dictFiles | Where-Object { $_ -like '*sanmi-ja-extra.dict' })) {
         Write-Note 'sanmi-ja-extra.dict not found; Japanese conversion uses Mozc only (settings: 辞書を更新 can fetch it)'
     }
-    Get-ChildItem -LiteralPath $InstallDir -Filter '*.old-*' -ErrorAction SilentlyContinue |
-        ForEach-Object {
-            try { Remove-Item -LiteralPath $_.FullName -Force }
-            catch { Write-Note "could not delete $($_.Name): $_" }
-        }
+    # Keep the newest *.old-<stamp> for each file (one generation back);
+    # delete older copies, or schedule a reboot deletion if they are in use.
+    Remove-SanmiStaleOldFiles $InstallDir | Out-Null
     # %ProgramFiles% already grants read/execute to ALL APPLICATION PACKAGES;
     # make it explicit so the DLL loads into UWP / AppContainer apps.
     foreach ($sid in $AppContainerSids) {
@@ -160,8 +163,14 @@ function Install-Machine {
 }
 
 if ($MachineOnly) {
+    if ($LogFile) { Set-SanmiLogFile $LogFile }
     try { Install-Machine; exit 0 }
-    catch { Write-Host $_ -ForegroundColor Red; Read-Host 'Press Enter to close'; exit 1 }
+    catch {
+        Write-Host $_ -ForegroundColor Red
+        Write-SanmiLog "$_"
+        if (-not $LogFile) { Read-Host 'Press Enter to close' }
+        exit 1
+    }
 }
 
 # --- machine-wide part -------------------------------------------------------
@@ -170,7 +179,16 @@ if (Test-Admin) {
 } else {
     Write-Step 'Machine-wide registration needs administrator rights once (UAC prompt)'
     $args2 = @('-MachineOnly', '-Source', "`"$(Split-Path -Parent $dll)`"")
-    $code = Invoke-Elevated $PSCommandPath $args2
+    if ($LogFile) {
+        # The elevated process's current directory may be System32; use a full path.
+        $logDir = Split-Path -Parent $LogFile
+        $logName = Split-Path -Leaf $LogFile
+        if ($logDir -and (Test-Path -LiteralPath $logDir)) {
+            $LogFile = Join-Path (Resolve-Path -LiteralPath $logDir).Path $logName
+        }
+        $args2 += @('-LogFile', "`"$LogFile`"")
+    }
+    $code = Invoke-Elevated -script $PSCommandPath -arguments $args2 -Hidden:([bool]$LogFile)
     if ($code -ne 0) { throw "elevated install failed (exit code $code)" }
     Write-Ok 'registered'
 }

@@ -80,10 +80,13 @@ function Invoke-Install {
     param([string]$Source = '')
     try {
         $script = Join-Path $here 'install.ps1'
+        # -LogFile lets the elevated child append to this UTF-8 log; its
+        # console is hidden, so nothing flashes unseen. The unelevated
+        # output is still captured here.
         if ($Source) {
-            & $script -Source $Source *>&1 | ForEach-Object { Write-InstallLog "$_" }
+            & $script -Source $Source -LogFile $log *>&1 | ForEach-Object { Write-InstallLog "$_" }
         } else {
-            & $script *>&1 | ForEach-Object { Write-InstallLog "$_" }
+            & $script -LogFile $log *>&1 | ForEach-Object { Write-InstallLog "$_" }
         }
         $code = $LASTEXITCODE
         if ($null -eq $code) { $code = 0 }

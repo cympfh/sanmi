@@ -106,7 +106,7 @@ TSF のテキストサービスの登録には、最初の一回だけ管理者�
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   UAC の確認が一回出ます。DLL は `%ProgramFiles%\sanmi` に、設定は `%APPDATA%\sanmi\config.toml` に置かれます。
+   UAC の確認が一回出ます。DLL は `%ProgramFiles%\sanmi` に、設定は `%APPDATA%\sanmi\config.toml` に置かれます。使用中のファイルは `*.old-<日時>` に改名します。ファイルごとに一つ前の世代は残し、それより古いものは消します（使用中なら再起動のときに消します）。
 3. Win+Space で sanmi（日本語の下にあります）を選びます。すでに開いていたアプリは再起動してください。
 
 アンインストールは `.\uninstall.ps1` です。`-Purge`（`-p`）を付けると `%APPDATA%\sanmi` も消します。

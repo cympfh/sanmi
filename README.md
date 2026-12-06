@@ -116,7 +116,7 @@ Registering a TSF text service needs administrator rights once; there is no full
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   One UAC prompt appears. The DLL goes to `%ProgramFiles%\sanmi`, settings to `%APPDATA%\sanmi\config.toml`.
+   One UAC prompt appears. The DLL goes to `%ProgramFiles%\sanmi`, settings to `%APPDATA%\sanmi\config.toml`. A loaded file is renamed to `*.old-<timestamp>`; the newest previous copy of each file is kept, and older copies are deleted (or on the next reboot if they are still in use).
 3. Press Win+Space and pick sanmi (listed under Japanese). Restart apps that were already open.
 
 Uninstall with `.\uninstall.ps1` (add `-Purge` / `-p` to delete `%APPDATA%\sanmi`).

@@ -70,6 +70,9 @@ jobs:
       - name: Check rollback argument passing
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke/test-run-install.ps1
+      - name: Check old-file cleanup
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke/test-old-cleanup.ps1
       - name: Package
         shell: pwsh
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/package_windows.ps1 -OutDir dist/sanmi
