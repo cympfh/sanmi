@@ -19,6 +19,8 @@ pub mod userdict;
 pub mod zh;
 
 #[cfg(test)]
+mod hint_agreement_tests;
+#[cfg(test)]
 mod learning_tests;
 #[cfg(test)]
 mod registration_tests;
