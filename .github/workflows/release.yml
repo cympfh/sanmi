@@ -1,0 +1,96 @@
+name: Release
+
+# Software releases only. The dictionary updater uses the separate
+# `ja-extra-dict` tag (see ja-extra-dict.yml) and must not run here.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build and publish Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against Cargo.toml
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag $TAG is not vMAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ $CARGO != "$VER" ]]; then
+            echo "tag $TAG does not match [workspace.package] version $CARGO" >&2
+            exit 1
+          fi
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - run: cargo test -p sanmi-engine -p sanmi-tsf
+      - run: cargo build -p sanmi-tsf -p sanmi-settings --release
+
+      - name: Build dictionary (Mozc OSS)
+        shell: bash
+        run: tools/build_dict.sh
+      - name: Build Chinese dictionary (jieba + pinyin-data)
+        shell: bash
+        run: tools/build_zh_dict.sh
+      - name: Build English dictionary (SymSpell frequency list)
+        shell: bash
+        run: tools/build_en_dict.sh
+      - name: Cache SudachiDict sources
+        uses: actions/cache@v6
+        with:
+          path: target/sudachi-*/*.zip
+          key: sudachi-${{ hashFiles('tools/sudachi_version.txt') }}
+      - name: Build supplementary Japanese dictionary (SudachiDict)
+        shell: bash
+        run: tools/build_ja_extra_dict.sh
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ver = $env:VERSION
+          $name = "sanmi-$ver-windows-x64"
+          $out = "dist/$name"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/package_windows.ps1 -OutDir $out
+          New-Item -ItemType Directory -Force dist | Out-Null
+          if (Test-Path -LiteralPath "dist/$name.zip") { Remove-Item -LiteralPath "dist/$name.zip" }
+          tar -a -c -f "dist/$name.zip" -C dist $name
+          $hash = (Get-FileHash -LiteralPath "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "${hash}  $name.zip" | Out-File -FilePath "dist/$name.zip.sha256" -Encoding ascii -NoNewline
+          Write-Host "SHA-256 $hash"
+
+      - name: Notes from CHANGELOG
+        id: notes
+        shell: bash
+        run: tools/changelog_notes.sh "$VERSION" > release-notes.md
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "sanmi $VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "dist/sanmi-${VERSION}-windows-x64.zip" \
+            "dist/sanmi-${VERSION}-windows-x64.zip.sha256"

@@ -15,6 +15,7 @@ use sanmi_settings::{
 const WARN: Color32 = Color32::from_rgb(170, 30, 20);
 const OK: Color32 = Color32::from_rgb(20, 110, 40);
 const ACCENT: Color32 = Color32::from_rgb(0, 95, 135);
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -23,6 +24,7 @@ enum Section {
     Display,
     Dictionary,
     Extra,
+    About,
 }
 
 /// The 辞書を更新 download, run on a worker thread.
@@ -97,7 +99,7 @@ pub fn main() {
         .unwrap_or_else(|| PathBuf::from("config.toml"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("sanmi 設定")
+            .with_title(format!("sanmi 設定  v{VERSION}"))
             .with_inner_size([820.0, 680.0])
             .with_min_inner_size([560.0, 400.0])
             .with_icon(Arc::new(icon())),
@@ -1048,6 +1050,20 @@ impl App {
             });
         });
     }
+
+    fn about_ui(&self, ui: &mut egui::Ui) {
+        ui.heading("このアプリについて");
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("sanmi {VERSION}"))
+                .size(18.0)
+                .strong(),
+        );
+        ui.label("日本語・中国語・英語を, モードを切り替えずに混ぜて書くための IME です.");
+        ui.add_space(8.0);
+        ui.label("ライセンス: MIT");
+        ui.label("https://github.com/cympfh/sanmi");
+    }
 }
 
 /// Downloads `url` to `dest` (system proxy and certificates). A query
@@ -1151,7 +1167,11 @@ impl eframe::App for App {
             if let Some((msg, err)) = &self.status {
                 ui.colored_label(if *err { WARN } else { OK }, msg);
             }
-            ui.label(RichText::new(self.path.display().to_string()).small());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("sanmi {VERSION}")).small());
+                ui.label(RichText::new("·").small());
+                ui.label(RichText::new(self.path.display().to_string()).small());
+            });
             ui.add_space(4.0);
         });
 
@@ -1163,6 +1183,7 @@ impl eframe::App for App {
                 (Section::Display, "表示"),
                 (Section::Dictionary, "ユーザー辞書"),
                 (Section::Extra, "追加辞書"),
+                (Section::About, "このアプリについて"),
             ] {
                 ui.selectable_value(&mut self.section, s, RichText::new(label).size(17.0));
                 ui.add_space(4.0);
@@ -1181,6 +1202,7 @@ impl eframe::App for App {
                 Section::Display => self.display_ui(ui),
                 Section::Dictionary => self.dictionary_ui(ui),
                 Section::Extra => self.extra_ui(ui),
+                Section::About => self.about_ui(ui),
             });
         });
 

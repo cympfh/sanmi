@@ -17,6 +17,16 @@ function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan 
 function Write-Ok([string]$msg)   { Write-Host "    $msg" -ForegroundColor Green }
 function Write-Note([string]$msg) { Write-Host "    $msg" -ForegroundColor Yellow }
 
+# FileVersion from the DLL's VERSIONINFO (same number as Cargo.toml).
+function Get-SanmiVersion([string]$DllPath) {
+    if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath)) { return 'unknown' }
+    try {
+        $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($DllPath).FileVersion
+        if ($v -and $v.Trim() -and $v.Trim() -notmatch '^0(\.0)+$') { return $v.Trim() }
+    } catch {}
+    return 'unknown'
+}
+
 function Test-Admin {
     $p = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

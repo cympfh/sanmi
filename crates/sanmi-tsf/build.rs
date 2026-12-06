@@ -1,5 +1,8 @@
-//! Embeds `assets/icon/sanmi.ico` as a Win32 resource in the IME DLL.
+//! Embeds `assets/icon/sanmi.ico` and a VERSIONINFO resource in the IME DLL.
 //! On non-Windows targets this is a no-op so `cargo test` still works on Linux.
+
+#[path = "../win32_versioninfo.rs"]
+mod win32_versioninfo;
 
 fn main() {
     let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -9,11 +12,10 @@ fn main() {
         return;
     }
     let ico = ico.canonicalize().expect("assets/icon/sanmi.ico");
-    let ico = ico.display().to_string().replace('\\', "/");
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let rc = out.join("sanmi.rc");
-    std::fs::write(&rc, format!("101 ICON \"{ico}\"\n")).expect("write sanmi.rc");
-    embed_resource::compile(&rc, embed_resource::NONE)
-        .manifest_optional()
-        .expect("embed sanmi.ico into the DLL");
+    win32_versioninfo::compile(&win32_versioninfo::VersionResource {
+        icon: &ico,
+        original_filename: "sanmi.dll",
+        file_description: "sanmi IME",
+        file_type: 2,
+    });
 }
