@@ -157,7 +157,7 @@ shift_preview_raw = false
 
 Kana tables use the Google IME romaji table format (`input<TAB>output[<TAB>next]`).
 
-Punctuation is configured per language. Typed punctuation is rewritten according to the conversion chord: Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings, the previous defaults stay in effect (Japanese `、。`「」〜, Chinese `，。？！：；（）` and `\` → `、`).
+Punctuation is configured per language. Typed punctuation is rewritten according to the conversion chord: Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings, the previous defaults stay in effect (Japanese `、。`「」〜, Chinese `，。？！：；（）` and `\` → `、`). On conversion, punctuation keeps the preset (or custom) surface first and also offers other forms: `(` `)` and `!` `?` `:` `;` prefer full-width then half-width; `[` `]` keep the preset first (Japanese `「」`, raw `[]` under `halfwidth` or the Chinese default, `“”` under Chinese `quotes`) and then Japanese `『』` `【】` and raw `[]`, or Chinese `《》` `〈〉` `【】` and raw `[]`. A closer follows the kind chosen for its opener when possible.
 
 ```toml
 [punctuation.ja]

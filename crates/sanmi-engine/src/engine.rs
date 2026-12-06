@@ -18,7 +18,7 @@ use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
 use crate::learn::{SharedLearner, Snapshot, WordIndex};
 use crate::numerals;
-use crate::punct::PunctSettings;
+use crate::punct::{self, PunctSettings};
 use crate::userdict::SharedUserDict;
 use crate::zh::{ZhDictionary, ZhLattice};
 
@@ -238,6 +238,8 @@ pub struct Conversion {
     /// Japanese: the reading with a pending tail resolved (`n` -> `ん`), one
     /// char per input unit (empty if that does not line up).
     finished: Vec<char>,
+    /// Punctuation maps (so conversion can offer typographic alternatives).
+    punct: PunctSettings,
 }
 
 impl Conversion {
@@ -1338,6 +1340,7 @@ impl Engine {
             focus: 0,
             user,
             finished,
+            punct: self.punct.clone(),
         };
         let n = conv.graph.len();
         conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
@@ -1374,6 +1377,7 @@ impl Engine {
             focus: 0,
             user,
             finished: Vec::new(),
+            punct: self.punct.clone(),
         };
         conv.segments = zh_segments(&conv, 0, conv.zh.as_ref().map_or(0, |z| z.len()));
         (!conv.segments.is_empty()).then_some(conv)
@@ -1402,6 +1406,7 @@ impl Engine {
             focus: 0,
             user: None,
             finished: Vec::new(),
+            punct: self.punct.clone(),
         });
     }
 
@@ -1488,6 +1493,7 @@ impl Engine {
             } else {
                 (seg.index + n - 1) % n
             };
+            refresh_punct_closers(c);
         }
     }
 
@@ -1526,6 +1532,16 @@ impl Engine {
                 index: 0,
                 resized: false,
             };
+            let surface = focused.candidates.first().cloned().unwrap_or_default();
+            let before = c.segments[..c.focus].to_vec();
+            decorate_punct_candidates(
+                c,
+                start,
+                new_end,
+                &surface,
+                &before,
+                &mut focused.candidates,
+            );
             c.promote(&mut focused);
             let mut segments = vec![focused];
             segments.extend(zh_segments(
@@ -1535,6 +1551,7 @@ impl Engine {
             ));
             c.segments.truncate(c.focus);
             c.segments.extend(segments);
+            refresh_punct_closers(c);
             return;
         }
         if c.language != Language::Japanese {
@@ -1569,11 +1586,22 @@ impl Engine {
             index: 0,
             resized: true,
         };
+        let surface = focused.candidates.first().cloned().unwrap_or_default();
+        let before = c.segments[..c.focus].to_vec();
+        decorate_punct_candidates(
+            c,
+            start,
+            new_end,
+            &surface,
+            &before,
+            &mut focused.candidates,
+        );
         c.promote(&mut focused);
         let rest = segment_range(dict.as_deref(), c, new_end, n);
         c.segments.truncate(c.focus);
         c.segments.push(focused);
         c.segments.extend(rest);
+        refresh_punct_closers(c);
     }
 
     fn select(&mut self, pos: usize) -> Response {
@@ -1587,6 +1615,7 @@ impl Engine {
             return self.update();
         }
         seg.index = i;
+        refresh_punct_closers(c);
         if c.focus + 1 < c.segments.len() {
             c.focus += 1;
             self.update()
@@ -1900,6 +1929,124 @@ fn split_zh_digit_spans(
     }
 }
 
+/// The punctuation key a phrase was typed as, if we offer typographic
+/// alternatives for it.
+fn punct_typed_key(c: &Conversion, start: usize, end: usize, surface: &str) -> Option<char> {
+    if c.language == Language::Chinese {
+        if end == start + 1 {
+            if let Some(ch) = c.zh.as_ref().and_then(|z| z.input_char(start)) {
+                return punct::typed_punct_key(&ch.to_string(), &c.punct.zh)
+                    .or_else(|| punct::typed_punct_key(surface, &c.punct.zh));
+            }
+        }
+        return punct::typed_punct_key(surface, &c.punct.zh);
+    }
+    if c.language == Language::Japanese {
+        if end == start + 1 {
+            if let Some(u) = c.graph.units.get(start) {
+                if let Some(k) = punct::typed_punct_key(&u.text, &c.punct.ja) {
+                    return Some(k);
+                }
+            }
+        }
+        return punct::typed_punct_key(surface, &c.punct.ja);
+    }
+    None
+}
+
+fn punct_map_and_custom(
+    c: &Conversion,
+) -> Option<(
+    &crate::punct::PunctMap,
+    &std::collections::BTreeMap<String, String>,
+)> {
+    match c.language {
+        Language::Japanese => Some((&c.punct.ja, &c.punct.ja_custom)),
+        Language::Chinese => Some((&c.punct.zh, &c.punct.zh_custom)),
+        Language::English => None,
+    }
+}
+
+/// A closer matching an already chosen opener of the same typed pair, if any.
+fn preferred_closer(c: &Conversion, before: &[Segment], typed: char) -> Option<String> {
+    if !punct::is_closer_key(typed) {
+        return None;
+    }
+    for seg in before.iter().rev() {
+        let open = seg.current();
+        let Some(ok) = punct_typed_key(c, seg.start, seg.end, open) else {
+            continue;
+        };
+        let pair = |k: char| match k {
+            '(' | ')' => Some('('),
+            '[' | ']' => Some('['),
+            '<' | '>' => Some('<'),
+            _ => None,
+        };
+        if pair(ok) == pair(typed) {
+            if let Some(cl) = punct::paired_closer(open) {
+                return Some(cl.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn decorate_punct_candidates(
+    c: &Conversion,
+    start: usize,
+    end: usize,
+    surface: &str,
+    before: &[Segment],
+    cands: &mut Vec<String>,
+) {
+    let Some(typed) = punct_typed_key(c, start, end, surface) else {
+        return;
+    };
+    // Only single punctuation phrases (one typographic mark).
+    let mark = if surface.chars().count() == 1 {
+        surface
+    } else if let Some(first) = cands.first() {
+        if first.chars().count() == 1 && punct::is_punct_surface(first) {
+            first.as_str()
+        } else {
+            return;
+        }
+    } else {
+        return;
+    };
+    if !punct::is_punct_surface(mark) {
+        return;
+    }
+    let Some((map, custom)) = punct_map_and_custom(c) else {
+        return;
+    };
+    let alts = punct::conversion_alternatives(c.language, map, custom, typed);
+    let preferred = preferred_closer(c, before, typed);
+    punct::merge_conversion_candidates(cands, &alts, preferred.as_deref());
+}
+
+fn refresh_punct_closers(c: &mut Conversion) {
+    let n = c.segments.len();
+    for i in 0..n {
+        let start = c.segments[i].start;
+        let end = c.segments[i].end;
+        let current = c.segments[i].current().to_string();
+        let Some(typed) = punct_typed_key(c, start, end, &current) else {
+            continue;
+        };
+        if !punct::is_closer_key(typed) {
+            continue;
+        }
+        let before = c.segments[..i].to_vec();
+        let mut cands = c.segments[i].candidates.clone();
+        decorate_punct_candidates(c, start, end, &current, &before, &mut cands);
+        let pos = cands.iter().position(|s| *s == current).unwrap_or(0);
+        c.segments[i].candidates = cands;
+        c.segments[i].index = pos;
+    }
+}
+
 /// Splits units `start..end` into phrases with their candidates. Without a
 /// dictionary the range is one phrase offering kana.
 fn segment_range(
@@ -1924,29 +2071,35 @@ fn segment_range(
             .collect()
     };
     let spans = split_digit_spans(&c.graph, spans);
-    spans
-        .into_iter()
-        .map(|(s, e, first)| {
-            let mut seg = Segment {
-                start: s,
-                end: e,
-                candidates: span_candidates(
-                    dict,
-                    c.lattice.as_ref(),
-                    &c.graph,
-                    s,
-                    e,
-                    first.as_deref(),
-                    CANDIDATE_LIMIT,
-                ),
-                index: 0,
-                resized: false,
-            };
-            c.promote(&mut seg);
-            seg
-        })
-        .filter(|s| !s.candidates.is_empty())
-        .collect()
+    let mut out = Vec::new();
+    for (s, e, first) in spans {
+        let mut cands = span_candidates(
+            dict,
+            c.lattice.as_ref(),
+            &c.graph,
+            s,
+            e,
+            first.as_deref(),
+            CANDIDATE_LIMIT,
+        );
+        let surface = first
+            .clone()
+            .or_else(|| cands.first().cloned())
+            .unwrap_or_default();
+        decorate_punct_candidates(c, s, e, &surface, &out, &mut cands);
+        let mut seg = Segment {
+            start: s,
+            end: e,
+            candidates: cands,
+            index: 0,
+            resized: false,
+        };
+        c.promote(&mut seg);
+        if !seg.candidates.is_empty() {
+            out.push(seg);
+        }
+    }
+    out
 }
 
 /// Splits pinyin letters `start..end` into words with their candidates.
@@ -1975,22 +2128,31 @@ fn zh_segments(c: &Conversion, start: usize, end: usize) -> Vec<Segment> {
     let Some(zh) = c.zh.as_ref() else {
         return Vec::new();
     };
-    zh.phrases(start, end)
+    let mut out = Vec::new();
+    for (s, e, first) in zh
+        .phrases(start, end)
         .into_iter()
         .flat_map(|(s, e, first)| split_zh_digit_spans(zh, s, e, Some(first)))
-        .map(|(s, e, first)| {
-            let mut seg = Segment {
-                start: s,
-                end: e,
-                candidates: zh_span_candidates(zh, s, e, first.as_deref(), CANDIDATE_LIMIT),
-                index: 0,
-                resized: false,
-            };
-            c.promote(&mut seg);
-            seg
-        })
-        .filter(|s| !s.candidates.is_empty())
-        .collect()
+    {
+        let mut cands = zh_span_candidates(zh, s, e, first.as_deref(), CANDIDATE_LIMIT);
+        let surface = first
+            .clone()
+            .or_else(|| cands.first().cloned())
+            .unwrap_or_default();
+        decorate_punct_candidates(c, s, e, &surface, &out, &mut cands);
+        let mut seg = Segment {
+            start: s,
+            end: e,
+            candidates: cands,
+            index: 0,
+            resized: false,
+        };
+        c.promote(&mut seg);
+        if !seg.candidates.is_empty() {
+            out.push(seg);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3410,5 +3572,130 @@ commit_hiragana = ["F8"]
         typed(&mut custom, "[kanji]");
         assert_eq!(custom.display(), "『かんじ』");
         assert_eq!(custom.handle_key(&ctrl('j')), converted("『漢字』"));
+    }
+
+    fn cand_of(e: &Engine, i: usize) -> Vec<String> {
+        e.conversion().unwrap().segments[i].candidates.clone()
+    }
+
+    #[test]
+    fn ja_paren_conversion_offers_fullwidth_then_halfwidth() {
+        for preset in ["ten-maru", "halfwidth"] {
+            let mut e = punct_engine(&format!(
+                "[layout.japanese]\ntable = \"builtin:romaji\"\n\
+                 [punctuation.ja]\npreset = \"{preset}\"\n"
+            ));
+            typed(&mut e, "(kanji)");
+            assert_eq!(e.handle_key(&ctrl('j')), converted("（漢字）"));
+            let segs = &e.conversion().unwrap().segments;
+            assert_eq!(
+                segs.iter().map(|s| s.current()).collect::<Vec<_>>(),
+                ["（", "漢字", "）"],
+                "{preset}"
+            );
+            assert_eq!(
+                &segs[0].candidates[..2],
+                &["（".to_string(), "(".into()],
+                "{preset}"
+            );
+            assert_eq!(
+                &segs[2].candidates[..2],
+                &["）".to_string(), ")".into()],
+                "{preset}"
+            );
+            e.reset();
+        }
+        // Custom override of "(" stays first.
+        let mut c = punct_engine(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n\
+             [punctuation.ja.custom]\n\"(\" = \"(\"\n",
+        );
+        typed(&mut c, "(kanji)");
+        // The chosen opener is half-width, so the closer pairs with it.
+        assert_eq!(c.handle_key(&ctrl('j')), converted("(漢字)"));
+        assert_eq!(cand_of(&c, 0)[0], "(");
+        assert!(cand_of(&c, 0).contains(&"（".to_string()));
+        assert_eq!(cand_of(&c, 2)[0], ")");
+        assert!(cand_of(&c, 2).contains(&"）".to_string()));
+    }
+
+    #[test]
+    fn ja_brackets_keep_kagi_first_and_offer_raw() {
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        typed(&mut e, "[kanji]");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("「漢字」"));
+        let open = cand_of(&e, 0);
+        assert_eq!(open[0], "「");
+        assert!(open.contains(&"[".to_string()));
+        assert!(open.contains(&"『".to_string()));
+        assert!(open.contains(&"【".to_string()));
+        let close = cand_of(&e, 2);
+        assert_eq!(close[0], "」");
+        assert!(close.contains(&"]".to_string()));
+        assert!(close.contains(&"』".to_string()));
+        assert!(close.contains(&"】".to_string()));
+
+        let mut half = punct_engine(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n\
+             [punctuation.ja]\npreset = \"halfwidth\"\n",
+        );
+        typed(&mut half, "[kanji]");
+        assert_eq!(half.handle_key(&ctrl('j')), converted("[漢字]"));
+        let open = cand_of(&half, 0);
+        assert_eq!(open[0], "[");
+        assert!(open.contains(&"「".to_string()));
+    }
+
+    #[test]
+    fn zh_paren_and_brackets_conversion_candidates() {
+        let mut e = punct_engine("");
+        typed(&mut e, "(nihao)");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("（你好）"));
+        assert_eq!(&cand_of(&e, 0)[..2], &["（".to_string(), "(".into()]);
+        assert_eq!(&cand_of(&e, 2)[..2], &["）".to_string(), ")".into()]);
+        e.reset();
+
+        typed(&mut e, "[nihao]");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("[你好]"));
+        let open = cand_of(&e, 0);
+        assert_eq!(open[0], "[");
+        assert_eq!(&open[1..], &["《".to_string(), "〈".into(), "【".into()]);
+        let close = cand_of(&e, 2);
+        assert_eq!(close[0], "]");
+        assert!(close.contains(&"》".to_string()));
+        assert!(close.contains(&"〉".to_string()));
+        assert!(close.contains(&"】".to_string()));
+        // Picking 《 for [ promotes 》 for ].
+        e.conversion(); // keep
+                        // cycle open until 《
+        let pos = open.iter().position(|s| s == "《").unwrap();
+        for _ in 0..pos {
+            e.handle_key(&ctrl('k')); // next candidate of focused (first) segment?
+                                      // ConvertChinese while already Chinese cycles the focused segment
+        }
+        // After pos cycles, focus is still 0 if we used cycle via Ctrl+K
+        assert_eq!(e.conversion().unwrap().segments[0].current(), "《");
+        assert_eq!(e.conversion().unwrap().segments[2].candidates[0], "》");
+
+        let mut q = punct_engine("[punctuation.zh]\npreset = \"quotes\"\n");
+        typed(&mut q, "[nihao]");
+        assert_eq!(q.handle_key(&ctrl('k')), converted("“你好”"));
+        let open = cand_of(&q, 0);
+        assert_eq!(open[0], "“");
+        assert!(open.contains(&"《".to_string()));
+        assert!(open.contains(&"[".to_string()));
+    }
+
+    #[test]
+    fn smart_space_uses_the_same_punct_candidates() {
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        e.set_last_mode(Language::Japanese);
+        typed(&mut e, "(kanji)");
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Space)),
+            converted("（漢字）")
+        );
+        assert_eq!(cand_of(&e, 0)[0], "（");
+        assert!(cand_of(&e, 0).contains(&"(".to_string()));
     }
 }
