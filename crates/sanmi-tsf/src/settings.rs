@@ -81,6 +81,51 @@ pub fn debug_log(msg: &str) {
     };
 }
 
+/// Appends a line to `%APPDATA%\sanmi\trace.log`, but only while the file
+/// `%APPDATA%\sanmi\trace.on` exists (for finding out why a window does not
+/// show in some app; off by default, capped at 1 MB). Whether the switch is
+/// on is looked up at most once a second.
+pub fn trace(msg: &str) {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static SWITCH: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
+    let Ok(mut sw) = SWITCH.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    if sw
+        .as_ref()
+        .is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(1))
+    {
+        let dir = appdata().map(|d| d.join("sanmi"));
+        let on = dir.filter(|d| d.join("trace.on").is_file());
+        *sw = Some((now, on));
+    }
+    let Some((_, Some(dir))) = sw.as_ref() else {
+        return;
+    };
+    let path = dir.join("trace.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+        return;
+    }
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{ms} {exe}[{}] {msg}", std::process::id());
+    }
+}
+
 /// The kana-kanji dictionary (`sanmi.dict`), memory-mapped once per process.
 /// Loaded from next to the DLL (`%ProgramFiles%\sanmi` after a normal
 /// install), not from `%APPDATA%`.
