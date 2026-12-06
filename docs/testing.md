@@ -3,7 +3,7 @@
 sanmi のテストは二段ある。
 
 - **A: キー操作のテスト（CI）。** プルリクエストごとに Linux と Windows で走る。TSF の層のロジックを、偽物の文書（モック）を相手に動かす。
-- **B: 実機のスモークテスト。** インストールの直後に、テスト用の PC で走る。本物の Windows に本物のキー入力を送り、入った文字を読み取る。
+- **B: 実機のスモークテスト。** テスト用の PC で、インストールのあと、必要なときに自分で走らせる。本物の Windows に本物のキー入力を送り、入った文字を読み取る。インストールからは自動では走らない。
 
 A は速く、どの OS でも走るが、TSF の API そのもの（`ITfRange` の扱い、アプリごとの癖）は試せない。B はそこを試すが、テスト用の PC と数秒のフォーカスが要る。2026-12-05 の PR #13 の不具合（打つたびに `a (あ / 啊)` が括弧ごと確定された）は、A でも B でも見つかる。
 
@@ -85,32 +85,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1             # �
 powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit -OutFile smoke.json
 ```
 
-### インストールの流れに組み込む
+### インストール・スモーク・巻き戻し（別々に行う）
 
-`scripts/run-install.ps1` と `scripts/launch-install.cmd` が、インストール・スモークテスト・巻き戻しをまとめて行う。どちらも CI の成果物に入る。成果物を展開したフォルダで `launch-install.cmd` を実行すると、見えるウィンドウで次の順に動く。
+`scripts/run-install.ps1` と `scripts/launch-install.cmd` がインストールを行う。どちらも CI の成果物に入る。成果物を展開したフォルダで `launch-install.cmd` を実行すると、見えるウィンドウで次の順に動く。
 
 1. 今入っているビルド（`%ProgramFiles%\sanmi`）を `previous\` に写す。
 2. `install.ps1` でインストールする（UAC が一回）。
-3. `smoke.ps1` を走らせる。
-4. FAIL なら、`previous\` を `install.ps1 -Source previous`（名前付き引数）で入れ直す（UAC がもう一回）。ERROR なら新しいビルドのままにする。配列の展開（`@('-Source', $previous)`）は、Windows PowerShell 5.1 では位置指定の引数になり、`install.ps1` が受け取らない。CI の `tools/smoke/test-run-install.ps1` が、この呼び方を UAC なしで確かめている（`-CheckSource`）。`tools/smoke/test-old-cleanup.ps1` は、残した `*.old-<日時>` をファイルごとに一つ前の世代だけ残し、それより古いものを消す処理を、一時フォルダで UAC なしで確かめている。
 
-`install.log` は UTF-8 で書く。Windows PowerShell 5.1 の `Tee-Object` は UTF-16 で追記するので使わない。昇格した `install.ps1` の出力も、同じファイルに追記する（UAC の窓にだけ出て消えないようにするため）。
+スモークテストも自動の巻き戻しも、ここでは走らない（キーボードを取って、打っている最中の入力とぶつかるため）。
+
+インストールのあとに確かめるときは、キーボードが空いているタイミングで `smoke.cmd`（中身は `smoke.ps1`）を実行する。管理者権限は不要で、同じフォルダに `smoke.json` を書く。終了コードは PASS が 0、FAIL が 1、ERROR が 2 である。
+
+新しいビルドをやめたいときは、同じフォルダで `rollback.cmd` を実行する。`previous\` を `install.ps1 -Source previous`（名前付き引数）で入れ直す（UAC が一回）。配列の展開（`@('-Source', $previous)`）は、Windows PowerShell 5.1 では位置指定の引数になり、`install.ps1` が受け取らない。CI の `tools/smoke/test-run-install.ps1` が、この呼び方を UAC なしで確かめている（`install.ps1 -CheckSource` と `run-rollback.ps1 -CheckSource`）。`tools/smoke/test-old-cleanup.ps1` は、残した `*.old-<日時>` をファイルごとに一つ前の世代だけ残し、それより古いものを消す処理を、一時フォルダで UAC なしで確かめている。
+
+`install.log`（巻き戻しでは `rollback.log`）は UTF-8 で書く。Windows PowerShell 5.1 の `Tee-Object` は UTF-16 で追記するので使わない。昇格した `install.ps1` の出力も、同じファイルに追記する（UAC の窓にだけ出て消えないようにするため）。
 
 書き出すファイルは次のとおりである。
 
-- `install.log`: 全部の出力。
-- `smoke.json`: スモークテストの結果。巻き戻したあとの結果は `smoke-rollback.json` に書く。
-- `install.result.json`: まとめ（`source`、`install_exit`、`smoke`、`rolled_back` など）。
+- `install.log`: インストールの全部の出力。
+- `install.result.json`: まとめ（`source`、`install_exit`、`previous` など）。
 - `installed.txt`: いま入っているビルドの `SOURCE.txt`。次のインストールで `previous\SOURCE.txt` になる。
-- `install.exit`: 最後に書く。0 はインストール済み（スモークは PASS か、飛ばしたか、ERROR）、1 はインストールの失敗、3 はスモークが FAIL で前のビルドに戻した、4 はスモークが FAIL で戻せなかった（前のビルドがない、`-NoRollback`、巻き戻しの失敗）。
-
-スモークテストは次のどれかで止められる。
-
-- `launch-install.cmd -NoSmoke`
-- フォルダに `no-smoke` という名前のファイルを置く
-- 環境変数 `SANMI_NO_SMOKE=1`
-
-`-NoRollback` を付けると、FAIL でも新しいビルドのままにする。
+- `install.exit`: 最後に書く。0 はインストール済み、1 はインストールの失敗。
+- `smoke.json`: スモークテストを走らせたときの結果（インストールでは作らない）。
+- `rollback.log` / `rollback.result.json` / `rollback.exit`: `rollback.cmd` を走らせたとき。0 は巻き戻し済み、1 は失敗（`previous\` がない、または入れ直しの失敗）。
 
 ### 自動でインストールする人へ
 
@@ -118,8 +115,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit
 
 1. 成果物の zip をステージングのフォルダ（`C:\Users\cympf\Downloads\Tools\sanmi\`）に置いて展開し、`SOURCE.txt` に出どころ（例: `main 1234abc run 123456`）を書く。
 2. ほかのインストールが走っていないことを確かめる（`install.ps1` を含むコマンドラインの `powershell.exe` がないこと）。
-3. `launch-install.cmd` を実行し、`install.exit` ができるまで待つ。UAC は人がクリックする。
-4. `install.result.json` を読む。`smoke` が `PASS` なら完了である。`FAIL` なら前のビルドに戻っているので、`smoke.json` の `cases`（`actual` に入った文字）と `leaked` を見て直す。`ERROR` なら `smoke_report.error` を見る。たいていはフォアグラウンドを取れなかったときで、ビルドのせいではない。そのときは `smoke.ps1` を単独でもう一度走らせる。
+3. 人が用意できてから `launch-install.cmd` を実行し、`install.exit` ができるまで待つ。UAC は人がクリックする。インストールからはスモークテストを走らせない。
+4. `install.result.json` を読む。`exit` が 0 ならインストール済みである。
+5. スモークテストは、キーボードが空いているときに人が `smoke.cmd` を実行して行う。`smoke.json` の `result` が `FAIL` なら、`cases`（`actual` に入った文字）と `leaked` を見て直す。戻したいときは `rollback.cmd` を実行する（UAC が一回）。`ERROR` なら `error` を見る。たいていはフォアグラウンドを取れなかったときで、ビルドのせいではない。
 
 ## C: 変換の評価
 

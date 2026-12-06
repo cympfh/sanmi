@@ -93,7 +93,7 @@ cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict 
 
 `vX.Y.Z` のタグを付けると、同じ一式が [GitHub Releases](https://github.com/cympfh/sanmi/releases) に `sanmi-X.Y.Z-windows-x64.zip`（SHA-256 付き）として載ります。手順は [docs/release.md](docs/release.md) にあります。CI は main への push のたびに、`sanmi-windows-x64` という成果物 (artifact) にもまとめます。
 
-テストは [docs/testing.md](docs/testing.md) に書いてあります。プルリクエストごとに、`crates/sanmi-tsf/src/flow_tests.rs` がキー操作を TSF の層のロジックに流し、モックの文書で結果を確かめます。インストールの直後には、`tools/smoke/smoke.ps1` が実機の新しいウィンドウに打ち込んで確かめます。
+テストは [docs/testing.md](docs/testing.md) に書いてあります。プルリクエストごとに、`crates/sanmi-tsf/src/flow_tests.rs` がキー操作を TSF の層のロジックに流し、モックの文書で結果を確かめます。実機では、必要なときに `tools/smoke/smoke.ps1` が新しいウィンドウに打ち込んで確かめます（インストールからは自動では走りません）。
 
 ## インストール (Windows, x64)
 
@@ -111,7 +111,7 @@ TSF のテキストサービスの登録には、最初の一回だけ管理者�
 
 アンインストールは `.\uninstall.ps1` です。`-Purge`（`-p`）を付けると `%APPDATA%\sanmi` も消します。
 
-テスト用の PC では、成果物の `launch-install.cmd` を使うと、インストールのあとにスモークテストを走らせます（数秒、テスト用のウィンドウに打ち込みます）。失敗したら、前のビルドを入れ直します。スモークテストを飛ばすには `launch-install.cmd -NoSmoke` とします。詳しくは [docs/testing.md](docs/testing.md) を読んでください。
+テスト用の PC では、成果物の `launch-install.cmd` が今のビルドを `previous\` に残してからインストールします（UAC が一回）。ウィンドウへの打ち込みはしません。あとから確かめるときは `smoke.cmd`（管理者権限は不要、`smoke.json` を書きます）を、元に戻すときは `rollback.cmd` を実行します。詳しくは [docs/testing.md](docs/testing.md) を読んでください。
 
 ## 設定
 

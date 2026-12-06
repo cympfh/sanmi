@@ -4,8 +4,13 @@
     fresh window with sanmi active and checks the text that ends up there.
 
 .DESCRIPTION
-    Meant to run right after install.ps1 (run-install.ps1 calls it). Takes a
-    few seconds and steals keyboard focus while it types.
+    On-demand test: run it yourself after an install, when the keyboard is
+    free (launch-install.cmd does not run it). Takes a few seconds and
+    steals keyboard focus while it types. Writes smoke.json next to this
+    script unless -OutFile is given. No administrator rights are needed.
+
+    To restore the previous build after a FAIL, run rollback.cmd from the
+    install folder (one UAC prompt). This script does not roll back itself.
 
     1. Opens a fresh test window in a new process, so it loads the sanmi.dll
        that was just installed (apps that were already open keep the old one):
@@ -24,8 +29,8 @@
 
     FAIL means sanmi produced wrong text (or let a chord through to the app):
     the build is broken. ERROR means the test could not run (no focus, sanmi
-    not loaded, ...): says nothing about the build. Only FAIL should trigger a
-    rollback.
+    not loaded, ...): says nothing about the build. After a FAIL, restore
+    the previous build with rollback.cmd if you want to.
 
     Key bindings and the Japanese table are read from %APPDATA%\sanmi\config.toml
     (defaults if missing); a case whose binding cannot be typed is skipped.
@@ -42,7 +47,7 @@
     auto | richedit | notepad
 
 .PARAMETER OutFile
-    Also write the JSON here.
+    Also write the JSON here. Default: smoke.json next to this script.
 
 .PARAMETER KeyDelayMs
     Pause after each key event (default 15).
@@ -596,6 +601,9 @@ try {
 }
 
 $json = $report | ConvertTo-Json -Depth 5
-if ($OutFile) { Set-Content -LiteralPath $OutFile -Value $json -Encoding UTF8 }
+if (-not $HostWindow) {
+    if (-not $OutFile) { $OutFile = Join-Path $PSScriptRoot 'smoke.json' }
+    Set-Content -LiteralPath $OutFile -Value $json -Encoding UTF8
+}
 $json
 switch ($report.result) { 'PASS' { exit 0 } 'FAIL' { exit 1 } default { exit 2 } }

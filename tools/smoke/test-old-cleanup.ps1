@@ -37,6 +37,8 @@ function New-OldFile([string]$dir, [string]$name) {
 
 $work = Join-Path $env:TEMP ("sanmi-old-cleanup-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# $env:TEMP may be an 8.3 path; Get-ChildItem returns the long path.
+$work = (Get-Item -LiteralPath $work).FullName
 try {
     # Three generations of the DLL, two of the settings exe, one of a dict,
     # plus a file that must be left alone.
@@ -102,7 +104,11 @@ try {
         $fs.Close()
     }
     $scheduledItems = @($r2 | Where-Object { $_.Action -eq 'scheduled' })
-    if ($scheduled.Count -ne 1 -or $scheduled[0] -ne $stale) {
+    function Get-LongPath([string]$p) {
+        if (Test-Path -LiteralPath $p) { return (Get-Item -LiteralPath $p).FullName }
+        return [System.IO.Path]::GetFullPath($p)
+    }
+    if ($scheduled.Count -ne 1 -or ((Get-LongPath $scheduled[0]) -ine (Get-LongPath $stale))) {
         Fail "OnInUse got '$($scheduled -join ', ')', expected '$stale'"
     } elseif ($scheduledItems.Count -ne 1) {
         Fail "expected one scheduled result, got $(($r2 | ForEach-Object { $_.Action + ':' + $_.Name }) -join ', ')"
