@@ -18,6 +18,7 @@ pub mod punct;
 pub mod seg;
 pub mod smart;
 pub mod userdict;
+pub mod userdict_io;
 pub mod zh;
 
 #[cfg(test)]
