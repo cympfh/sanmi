@@ -176,7 +176,7 @@ Mozc の OSS 辞書には、ここ数年の言葉や作品名が少ない。そ�
 
 ### sanmi-dict（自分用の単語表）
 
-- リポジトリ `cympfh/sanmi-dict`（CC0）の `words.tsv`（`読み TAB 表記 [TAB メモ]`）を `sanmi-dictgen --ja-words` が `sanmi-dict.dict` にする。形式は追加辞書と同じ（`SANMIJEX`）で、品詞はすべて「名詞,一般」、コストは一律 9,000。Mozc にも追加辞書にもない語だけを置く決まりで、`sanmi-dictgen --ja-words-check`（`--strict` で CI を落とす）が、Mozc か追加辞書にすでにある（読みと表記が同じ）項目を探す。
+- リポジトリ `cympfh/sanmi-dict`（CC0）の `words.tsv`（`読み TAB 表記 [TAB メモ]`）を `sanmi-dictgen --ja-words` が `sanmi-dict.dict` にする。形式は追加辞書と同じ（`SANMIJEX`）で、品詞はすべて「名詞,一般」、コストは一律 9,000。Mozc にも追加辞書にもない語を集める表だが、重なっても構わない（ほかの辞書にある表記は、下のとおり実行時に落とす）。
 - 順位は次のとおり。ユーザー辞書（Ctrl+R）と学習した語が先頭、そのあとに Mozc、追加辞書（SudachiDict）、いちばん後ろに sanmi-dict。`Lattice::new_with_words` が、`sanmi-dict.dict` の語のコストを「同じ読み・同じ範囲にある、ほかの辞書の語のうち最も高いコスト + `WORDS_MARGIN`（300）」まで引き上げる。だから、同じ読みにほかの候補があれば必ずその後ろに出て、普通の語を押しのけない。ほかに何もない読みでは、そのままのコストで勝つ。ほかの辞書にすでにある表記は落とす。品詞 ID の数が `sanmi.dict` と合わないファイルは使わない。
 - 設定画面の「辞書を更新」は、追加辞書のあとに最新リリースの `sanmi-dict.dict`（`https://github.com/cympfh/sanmi-dict/releases/latest/download/`）を同じ手順で `%APPDATA%\sanmi\sanmi-dict.dict` に置く。片方が失敗しても、もう片方は更新する。IME は 2 秒に一度ファイルを見て、新しい版を使う（`settings::sanmi_dictionary`）。スイッチは `config.toml` の `[dict] sanmi_dict`（初期値 true、設定画面の「sanmi-dict を使う」）。環境変数 `SANMI_DICT=none` でも使わなくなる。インストーラは `sanmi-dict.dict` を同梱しない。
 

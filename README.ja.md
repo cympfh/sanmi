@@ -71,7 +71,7 @@ SKK のように、その場で単語を登録できます。読みを打って 
 
 ### sanmi-dict（自分用の単語表）
 
-[`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)（CC0）は、Mozc にも SudachiDict にもない語を手で書き足していく単語表です。設定画面の「辞書を更新」は、追加辞書のあとにその最新リリース（`sanmi-dict.dict`）も `%APPDATA%\sanmi` にダウンロードします。使うかどうかは `config.toml` の `[dict] sanmi_dict`（設定画面の「sanmi-dict を使う」、初期値はオン）で決めます。この辞書の語は、同じ読みのほかの候補よりかならず後ろに出るので、普通の語を押しのけません。ユーザー辞書（Ctrl+R で登録した単語）はそれより先に出ます。
+[`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)（CC0）は、Mozc や SudachiDict にない語を中心に、手で書き足していく自分用の単語表です。設定画面の「辞書を更新」は、追加辞書のあとにその最新リリース（`sanmi-dict.dict`）も `%APPDATA%\sanmi` にダウンロードします。使うかどうかは `config.toml` の `[dict] sanmi_dict`（設定画面の「sanmi-dict を使う」、初期値はオン）で決めます。この辞書の語は、同じ読みのほかの候補よりかならず後ろに出るので、普通の語を押しのけません。ユーザー辞書（Ctrl+R で登録した単語）はそれより先に出ます。
 
 ## 予定
 

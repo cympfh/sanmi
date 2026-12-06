@@ -1,6 +1,6 @@
 //! Builds `sanmi-dict.dict`: the user's own word list (the `sanmi-dict`
-//! repository, `words.tsv`) for words that neither the Mozc dictionary nor
-//! `sanmi-ja-extra.dict` covers.
+//! repository, `words.tsv`), for words that the Mozc dictionary and
+//! `sanmi-ja-extra.dict` mostly lack.
 //!
 //! Input: a TSV file, or a directory of `*.tsv` files, with
 //! `reading TAB word [TAB note]` per line (`#` starts a comment line; the
@@ -9,13 +9,13 @@
 //! `sanmi-ja-extra.dict` (`SANMIJEX`), with a flat cost: at run time the
 //! engine ranks these words below every other candidate of the reading.
 //!
-//! `check` lists the entries that `sanmi.dict` or `sanmi-ja-extra.dict`
-//! already has (same reading and word), so the list stays gaps only.
+//! Entries may overlap with the Mozc dictionary or `sanmi-ja-extra.dict`;
+//! the engine drops a word another dictionary already has for the reading.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use sanmi_engine::jaextra::{ExtraBuilder, ExtraDictionary, Meta};
+use sanmi_engine::jaextra::{ExtraBuilder, Meta};
 
 /// Revision of the build rules (bump when the cost or POS choice changes).
 pub const RULES_REV: u32 = 1;
@@ -73,23 +73,6 @@ pub fn parse(input: &Path) -> Result<Entries, Box<dyn std::error::Error>> {
         }
     }
     Ok(out)
-}
-
-/// Entries already in `main` (or `extra`): `(reading, word, "mozc" | "ja-extra")`.
-pub fn covered(
-    entries: &Entries,
-    main: &sanmi_engine::Dictionary,
-    extra: Option<&ExtraDictionary>,
-) -> Vec<(String, String, &'static str)> {
-    let mut out = Vec::new();
-    for (reading, word) in entries.keys() {
-        if main.lookup(reading).iter().any(|e| &e.surface == word) {
-            out.push((reading.clone(), word.clone(), "mozc"));
-        } else if extra.is_some_and(|x| x.lookup(reading).iter().any(|e| &e.surface == word)) {
-            out.push((reading.clone(), word.clone(), "ja-extra"));
-        }
-    }
-    out
 }
 
 /// POS id of the nouns and the id count, from the Mozc sources.
@@ -154,35 +137,6 @@ pub fn run(
         entries.len(),
         bytes.len() as f64 / 1e3
     );
-    Ok(())
-}
-
-/// Prints `reading TAB word TAB where` for every covered entry.
-/// With `strict`, covered entries are an error.
-pub fn check(
-    input: &Path,
-    main: &Path,
-    extra: Option<&Path>,
-    strict: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let entries = parse(input)?;
-    let d = sanmi_engine::Dictionary::open(main)?;
-    let x = match extra {
-        Some(p) => Some(ExtraDictionary::open(p)?),
-        None => None,
-    };
-    let c = covered(&entries, &d, x.as_ref());
-    for (r, w, whence) in &c {
-        println!("{r}\t{w}\t{whence}");
-    }
-    eprintln!(
-        "{} entries, {} already covered by Mozc / SudachiDict",
-        entries.len(),
-        c.len()
-    );
-    if strict && !c.is_empty() {
-        return Err("entries already covered (remove them)".into());
-    }
     Ok(())
 }
 
