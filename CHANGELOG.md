@@ -6,6 +6,11 @@
 
 ## [未リリース]
 
+### 修正
+
+- 日本語で `[` と `]` を打っても「」にならなかったのを直した。かなテーブルと句読点の定番（`ten-maru` / `comma-maru` / `comma-dot`。半角定番は `[ ]` のまま）にはもともと対応があったが、IME 動作中に `ToUnicode` が空を返すと、文字キーは `VK_A`..`VK_Z` に落ちる一方、`VK_OEM_4` / `VK_OEM_6`（`[` / `]`）にはその先がなく、合成に入らなかった。US 配列の OEM キーを、`ToUnicode` が文字を返さないときの控えとして使う。`[punctuation.ja.custom]` で上書きできる。中国語の初期値（`fullwidth`）はこれまでどおり `[ ]` のまま（`quotes` 定番の `“”` もそのまま）。
+- 設定画面の文字入力で Ctrl+V / Ctrl+C / Ctrl+X が効かなかったのを直した。eframe の default features を切っていたため、その中のクリップボード機能が入っていなかった。Ctrl+A と Ctrl+Z は、もともと入力欄が持っている。
+
 ## [0.4.0] - 2026-12-06
 
 ### 追加
@@ -83,7 +88,7 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.3.2...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.4.0...HEAD
 [0.3.2]: https://github.com/cympfh/sanmi/releases/tag/v0.3.2
 [0.3.1]: https://github.com/cympfh/sanmi/releases/tag/v0.3.1
 [0.3.0]: https://github.com/cympfh/sanmi/releases/tag/v0.3.0

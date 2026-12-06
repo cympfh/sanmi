@@ -1201,3 +1201,40 @@ fn punctuation_preset_is_applied_in_the_document() {
     i.key(Key::Enter);
     i.assert_doc("你好,", None);
 }
+
+#[test]
+fn japanese_brackets_become_kagi_kakko() {
+    let mut i = ime_with(
+        "display_default = \"kana\"\n\
+         [layout.japanese]\n\
+         table = \"builtin:romaji\"\n",
+    );
+    i.typ("[kanji]");
+    i.assert_doc("", Some("「かんじ」"));
+    i.ctrl('j');
+    i.assert_doc("", Some("「漢字」"));
+    i.key(Key::Enter);
+    i.assert_doc("「漢字」", None);
+
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    i.typ("[kanji]");
+    i.assert_doc("", Some("[kanji]"));
+    i.ctrl('j');
+    i.assert_doc("", Some("「漢字」"));
+    i.key(Key::Enter);
+    i.assert_doc("「漢字」", None);
+
+    let mut i = ime_with(
+        "display_default = \"kana\"\n\
+         [layout.japanese]\n\
+         table = \"builtin:romaji\"\n\
+         [punctuation.ja]\n\
+         preset = \"halfwidth\"\n",
+    );
+    i.typ("[kanji]");
+    i.assert_doc("", Some("[かんじ]"));
+    i.ctrl('j');
+    i.assert_doc("", Some("[漢字]"));
+    i.key(Key::Enter);
+    i.assert_doc("[漢字]", None);
+}

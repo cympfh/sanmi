@@ -1,6 +1,8 @@
 //! Windows virtual keys -> engine key events.
 
 use sanmi_engine::{Key, KeyEvent, Modifiers};
+
+use crate::oem_us::oem_us_char;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -71,6 +73,12 @@ fn to_char(vk: VIRTUAL_KEY, scan: u32, mods: Modifiers) -> Option<char> {
             if !c.is_control() {
                 return Some(c);
             }
+        }
+        // ToUnicode can return nothing while an IME is active. Letters
+        // already fall back to VK_A..VK_Z; punctuation keys do not, so
+        // `[` / `]` never reached the engine and stayed unconverted.
+        if let Some(c) = oem_us_char(vk.0, mods.shift) {
+            return Some(c);
         }
     }
     letter_from_vk(vk, shift_effectively_upper(mods.shift))

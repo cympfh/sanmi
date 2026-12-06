@@ -28,6 +28,7 @@ mod keyconv;
 #[cfg(windows)]
 mod langbar;
 pub mod mode;
+pub mod oem_us;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]
