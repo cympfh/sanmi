@@ -5,6 +5,7 @@
 //! so that `cargo test` exercises it on Linux against a mock document
 //! (`flow_tests.rs`).
 
+pub mod anchor;
 #[cfg(windows)]
 mod candwin;
 #[cfg(windows)]

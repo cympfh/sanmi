@@ -22,6 +22,10 @@ impl<T> StaCell<T> {
         self.0.borrow()
     }
 
+    pub fn try_borrow(&self) -> Option<std::cell::Ref<'_, T>> {
+        self.0.try_borrow().ok()
+    }
+
     pub fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
         self.0.borrow_mut()
     }

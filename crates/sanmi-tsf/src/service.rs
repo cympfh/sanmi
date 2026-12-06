@@ -13,6 +13,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::TextServices::*;
 
+use crate::anchor::{Anchor, Area};
 use crate::candwin::CandidateWindow;
 use crate::display_attr::{DisplayAttributeInfo, EnumDisplayAttributeInfo};
 use crate::edit::EditSession;
@@ -42,6 +43,15 @@ struct State {
     /// Floating hints: Chinese first candidate above, Japanese below.
     hint_above: Option<HintWindow>,
     hint_below: Option<HintWindow>,
+    /// Last good positions of the composition (hints) and of the focused
+    /// phrase (candidates); see [`crate::anchor`].
+    hint_anchor: Anchor,
+    cand_anchor: Anchor,
+    /// The range the candidate window was last placed under (None: the
+    /// caret), to place it again on a layout change.
+    cand_range: Option<ITfRange>,
+    /// The layout notification of the composition's context.
+    layout_sink: Option<(ITfSource, u32)>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
     /// The taskbar icon (right click: settings).
@@ -60,6 +70,7 @@ const CONFIG_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     ITfTextInputProcessor,
     ITfKeyEventSink,
     ITfCompositionSink,
+    ITfTextLayoutSink,
     ITfDisplayAttributeProvider
 )]
 pub struct TextService {
@@ -168,6 +179,7 @@ impl TextService_Impl {
 
     fn deactivate(&self) -> Result<()> {
         self.finish_composition();
+        self.forget_layout();
         settings::learner_flush();
         let (thread_mgr, tid, window) = {
             let mut st = self.state.borrow_mut();
@@ -344,6 +356,7 @@ impl TextService_Impl {
     fn abandon_composition(&self, ec: Option<u32>) {
         self.hide_candidates();
         self.hide_hints();
+        self.forget_layout();
         let comp = {
             let mut st = self.state.borrow_mut();
             st.composition_ctx = None;
@@ -398,10 +411,88 @@ impl TextService_Impl {
             let sink: ITfCompositionSink = self.to_interface();
             contexts.StartComposition(ec, &range, &sink)?
         };
-        let mut st = self.state.borrow_mut();
-        st.composition = Some(comp.clone());
-        st.composition_ctx = Some(ctx.clone());
+        {
+            let mut st = self.state.borrow_mut();
+            st.composition = Some(comp.clone());
+            st.composition_ctx = Some(ctx.clone());
+        }
+        self.watch_layout(ctx);
         Ok(comp)
+    }
+
+    /// Starts listening for layout changes of `ctx`: an application that
+    /// lays text out after the edit session (Firefox) says where the
+    /// composition is only then.
+    fn watch_layout(&self, ctx: &ITfContext) {
+        self.forget_layout();
+        let advised = (|| -> Result<(ITfSource, u32)> {
+            unsafe {
+                let source: ITfSource = ctx.cast()?;
+                let sink: ITfTextLayoutSink = self.to_interface();
+                let cookie = source.AdviseSink(&ITfTextLayoutSink::IID, &sink)?;
+                Ok((source, cookie))
+            }
+        })();
+        match advised {
+            Ok(pair) => self.state.borrow_mut().layout_sink = Some(pair),
+            Err(e) => settings::trace(&format!("layout sink: advise failed {:#x}", e.code().0)),
+        }
+    }
+
+    /// Stops listening for layout changes and forgets the window positions.
+    fn forget_layout(&self) {
+        let sink = {
+            let mut st = self.state.borrow_mut();
+            st.hint_anchor.reset();
+            st.cand_anchor.reset();
+            st.cand_range = None;
+            st.layout_sink.take()
+        };
+        if let Some((source, cookie)) = sink {
+            unsafe {
+                let _ = source.UnadviseSink(cookie);
+            }
+        }
+    }
+
+    /// The application laid the text out again (or for the first time):
+    /// place the windows once more. Display only, so a read-only session.
+    fn on_layout_change(&self, ctx: &ITfContext) {
+        // The sink is advised on the composition's own context only.
+        let active = self
+            .state
+            .try_borrow()
+            .is_some_and(|st| st.composition.is_some());
+        if !active {
+            return;
+        }
+        let tid = self.state.borrow().client_id;
+        let this: ComObject<TextService> = self.to_object();
+        let context = ctx.clone();
+        let session = EditSession::create(move |ec| {
+            this.refresh_overlays(ec, &context);
+            Ok(())
+        });
+        let hr = unsafe { ctx.RequestEditSession(tid, &session, TF_ES_ASYNCDONTCARE | TF_ES_READ) };
+        settings::trace(&format!("layout change: refresh requested {hr:?}"));
+    }
+
+    fn refresh_overlays(&self, ec: u32, ctx: &ITfContext) {
+        let (comp, cand, range) = {
+            let st = self.state.borrow();
+            let cand = st
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.candidate_page().is_some());
+            (st.composition.clone(), cand, st.cand_range.clone())
+        };
+        let Some(comp) = comp else {
+            return;
+        };
+        self.show_hints(ec, ctx, &comp);
+        if cand {
+            self.show_candidates(ec, ctx, range.as_ref());
+        }
     }
 
     fn set_composition_text(
@@ -496,20 +587,20 @@ impl TextService_Impl {
             self.hide_candidates();
             return;
         };
-        let rect = range
-            .and_then(|r| unsafe {
-                let view = ctx.GetActiveView().ok()?;
-                let mut rc = RECT::default();
-                let mut clipped = BOOL::default();
-                view.GetTextExt(ec, r, &mut rc, &mut clipped).ok()?;
-                (rc.bottom > rc.top || rc.right > rc.left).then_some(rc)
-            })
-            .or_else(crate::candwin::caret_rect);
-        let Some(rect) = rect else {
+        let ext = range.and_then(|r| text_ext(ec, ctx, r));
+        let found = self
+            .state
+            .borrow_mut()
+            .cand_anchor
+            .resolve(ext, || crate::candwin::caret_rect().map(area));
+        settings::trace(&format!("candidates: {found:?}"));
+        let Some((rect, _)) = found else {
             self.hide_candidates();
             return;
         };
+        let rect = rect.into();
         let mut st = self.state.borrow_mut();
+        st.cand_range = range.cloned();
         if st.candidates.is_none() {
             st.candidates = CandidateWindow::new();
         }
@@ -534,21 +625,18 @@ impl TextService_Impl {
             self.hide_hints();
             return;
         }
-        let rect = unsafe {
-            (|| {
-                let range = comp.GetRange().ok()?;
-                let view = ctx.GetActiveView().ok()?;
-                let mut rc = RECT::default();
-                let mut clipped = BOOL::default();
-                view.GetTextExt(ec, &range, &mut rc, &mut clipped).ok()?;
-                (rc.bottom > rc.top || rc.right > rc.left).then_some(rc)
-            })()
-        }
-        .or_else(crate::candwin::caret_rect);
-        let Some(rect) = rect else {
+        let ext = unsafe { comp.GetRange().ok() }.and_then(|r| text_ext(ec, ctx, &r));
+        let found = self
+            .state
+            .borrow_mut()
+            .hint_anchor
+            .resolve(ext, || crate::candwin::caret_rect().map(area));
+        settings::trace(&format!("hints: {found:?}"));
+        let Some((rect, _)) = found else {
             self.hide_hints();
             return;
         };
+        let rect: RECT = rect.into();
         let mut st = self.state.borrow_mut();
         for (text, above) in [(hints.above, true), (hints.below, false)] {
             let slot = if above {
@@ -595,6 +683,7 @@ impl TextService_Impl {
         st.composition = None;
         st.composition_ctx = None;
         drop(st);
+        self.forget_layout();
         unsafe { comp.EndComposition(ec) }
     }
 }
@@ -742,6 +831,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         // text is shown stays in the document; drop our state.
         self.hide_candidates();
         self.hide_hints();
+        self.forget_layout();
         // Except a registration line (`[登録] ...`): put back what was
         // there before Ctrl+R.
         let fallback = {
@@ -792,6 +882,56 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     }
 }
 
+fn area(r: RECT) -> Area {
+    Area {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+impl From<Area> for RECT {
+    fn from(a: Area) -> RECT {
+        RECT {
+            left: a.left,
+            top: a.top,
+            right: a.right,
+            bottom: a.bottom,
+        }
+    }
+}
+
+/// The screen rectangle of `range` as the application reports it. `None`
+/// when it cannot say (Firefox: `TS_E_NOLAYOUT` until it has laid the new
+/// text out).
+fn text_ext(ec: u32, ctx: &ITfContext, range: &ITfRange) -> Option<Area> {
+    unsafe {
+        let view = match ctx.GetActiveView() {
+            Ok(v) => v,
+            Err(e) => {
+                settings::trace(&format!("GetActiveView failed {:#x}", e.code().0));
+                return None;
+            }
+        };
+        let mut rc = RECT::default();
+        let mut clipped = BOOL::default();
+        if let Err(e) = view.GetTextExt(ec, range, &mut rc, &mut clipped) {
+            settings::trace(&format!("GetTextExt failed {:#x}", e.code().0));
+            return None;
+        }
+        settings::trace(&format!(
+            "GetTextExt ok {},{},{},{} clipped={}",
+            rc.left,
+            rc.top,
+            rc.right,
+            rc.bottom,
+            clipped.as_bool()
+        ));
+        Some(area(rc))
+    }
+}
+
 /// Whether the field at `range` declares the password input scope.
 fn is_password(ec: u32, ctx: &ITfContext, range: &ITfRange) -> bool {
     unsafe {
@@ -815,5 +955,21 @@ fn is_password(ec: u32, ctx: &ITfContext, range: &ITfRange) -> bool {
         let found = std::slice::from_raw_parts(scopes, count as usize).contains(&IS_PASSWORD);
         windows::Win32::System::Com::CoTaskMemFree(Some(scopes as *const _));
         found
+    }
+}
+
+impl ITfTextLayoutSink_Impl for TextService_Impl {
+    fn OnLayoutChange(
+        &self,
+        pic: Ref<ITfContext>,
+        lcode: TfLayoutCode,
+        _pview: Ref<ITfContextView>,
+    ) -> Result<()> {
+        if lcode != TF_LC_DESTROY {
+            if let Ok(ctx) = pic.ok() {
+                self.on_layout_change(ctx);
+            }
+        }
+        Ok(())
     }
 }

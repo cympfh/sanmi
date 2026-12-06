@@ -160,3 +160,21 @@ Mozc の OSS 辞書には、ここ数年の言葉や作品名が少ない。そ�
 - main に入ると（`tools/sudachi_version.txt` や規則のファイルが変わったとき）、`publish` が辞書を作り、リリース `ja-extra-dict` の資産 `sanmi-ja-extra.dict`、`sanmi-ja-extra.dict.sha256`、`JA_EXTRA_DICT_LICENSES.txt` を置き換える。中身が同じなら上げない。手動で `publish` を選んでも動く。
 - 設定画面の「辞書を更新」は、`.sha256` と辞書を `URLDownloadToFileW` でダウンロードし、SHA-256、ヘッダー、埋め込みのチェックサム、fst、品詞 ID の数を確かめる。使っている辞書より新しい（版、次に `rev` が大きい）ときだけ、`%APPDATA%\sanmi\sanmi-ja-extra.dict` に置く。置き換えは、一時ファイルに書いてから名前を変える。使用中の辞書はアプリがメモリマップしているので上書きも削除もできないが、名前は変えられる。そこで古いファイルを `*.old-<時刻>` に移してから新しいファイルの名前を付け、移したファイルは次の更新のときに消す（どのアプリも使っていなければ消える）。
 - IME（`settings::ja_extra_dictionary`）は、DLL の隣のファイルと `%APPDATA%` のファイルを、入力していないときに 2 秒に一度 `stat` する。変わっていれば、新しいほうを開く（同じ版ならインストールしたほう）。開けないファイルや品詞 ID が合わないファイルは飛ばす。環境変数 `SANMI_JA_EXTRA=none` で使わなくなる。
+
+## 浮き候補の位置（Firefox で出なかった問題）
+
+浮き候補（`hintwin.rs`）と候補の小窓（`candwin.rs`）は、合成の画面上の位置を `ITfContextView::GetTextExt` で聞いて、その近くに出す。メモ帳や Chromium は、文字を置いた同じ編集セッションの中でも答えてくれる。Firefox は文字を置いたあとでレイアウトを計算するので、そのセッションの中では `TS_E_NOLAYOUT`（Windows のバージョンによっては `E_FAIL`）を返す（Firefox の `TSFTextStore::GetTextExt`）。以前の sanmi はここで諦めて、システムキャレットを探した。Firefox はシステムキャレットを作らないので、位置が決まらず、窓を隠していた。
+
+実機でも確かめた（`MOZ_LOG=IMEHandler:4,sync` で Firefox 161 のログを取った）。キーを一つ打つたびに、`GetTextExt() returned TS_E_NOLAYOUT` が返り、そのすぐあとに Firefox が `OnLayoutChange` を TSF に送る。送ったあとの `GetTextExt` は成功する。つまり、通知を待って聞き直せば位置は取れる。
+
+Microsoft IME は、Firefox がこの答えを返さないように Firefox 側で作り込んである（`MaybeHackNoErrorLayoutBugs`）。ほかの IME は、位置が取れなければ `ITfTextLayoutSink` でアプリのレイアウト通知を待ち、通知が来たらもう一度聞く。Firefox は `TS_E_NOLAYOUT` を一度返すと、あとで必ずこの通知を送る。sanmi は次のようにした。
+
+- 合成を始めたとき、その文脈に `ITfTextLayoutSink` をつなぐ（`watch_layout`）。合成が終わるとき、フォーカスが外れたとき、アプリが合成を終わらせたときに外す（`forget_layout`）。
+- `OnLayoutChange` が来たら、読み取り専用の編集セッション（`TF_ES_ASYNCDONTCARE | TF_ES_READ`）を頼み、その中で浮き候補と候補の小窓の位置を取り直す（`refresh_overlays`）。文書は書き換えないので、通知が通知を呼ぶことはない。スクロールやウィンドウの移動にも、窓がついてくる。
+- 位置は `anchor.rs` の `Anchor::resolve` で、次の順に決める。(1) `GetTextExt` が空でない矩形を返したとき、その矩形。(2) 同じ合成で最後に取れた矩形。(3) システムキャレット。どれもなければ、窓を隠して通知を待つ。矩形はテストのために `anchor.rs` に分けてあり、Linux でも試せる。
+
+調べるときは、`%APPDATA%\sanmi\trace.on` というファイルを置くと、`%APPDATA%\sanmi\trace.log`（1 MB まで）に、アプリごとに `GetTextExt` の結果、選んだ位置の出どころ、通知の到着を書く。ファイルを消せば止まる。
+
+### 既知の限り
+- UWP など、浮き候補の窓が出ないアプリがあるかもしれない。
+- アプリが `GetTextExt` を一度も答えず、レイアウト通知も送らないときは、システムキャレットがなければ窓は出ない。
