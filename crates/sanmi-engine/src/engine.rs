@@ -99,6 +99,8 @@ struct HintCache {
     raw: Vec<char>,
     /// The user dictionary generation it was computed with.
     dict_gen: u64,
+    /// Pointer of the learned snapshot it was computed with (0 if none).
+    learned: usize,
     ja: Option<String>,
     zh: Option<String>,
     kana: Option<String>,
@@ -359,6 +361,22 @@ impl Engine {
         self.user_dict.as_ref().map_or(0, |d| {
             d.lock().unwrap_or_else(|e| e.into_inner()).generation()
         })
+    }
+
+    /// Identity of the current learned snapshot (0 if learning is off).
+    /// Hint cache must include this so a shared learner's new choices
+    /// are not hidden behind a stale first-candidate.
+    fn learned_stamp(&self) -> usize {
+        if !self.learning {
+            return 0;
+        }
+        self.learner
+            .as_ref()
+            .map(|l| {
+                let snap = l.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+                std::sync::Arc::as_ptr(&snap) as usize
+            })
+            .unwrap_or(0)
     }
 
     /// Shares a learning history with this engine. Without one nothing is
@@ -816,17 +834,19 @@ impl Engine {
 
     fn hint_parts(&self) -> HintCache {
         let dict_gen = self.user_dict_generation();
+        let learned = self.learned_stamp();
         if self.comp.raw().len() > HINT_MAX_KEYS {
             return HintCache {
                 raw: self.comp.raw().to_vec(),
                 dict_gen,
+                learned,
                 ja: None,
                 zh: None,
                 kana: None,
             };
         }
         if let Some(c) = self.hint_cache.borrow().as_ref() {
-            if c.raw == self.comp.raw() && c.dict_gen == dict_gen {
+            if c.raw == self.comp.raw() && c.dict_gen == dict_gen && c.learned == learned {
                 return c.clone();
             }
         }
@@ -855,6 +875,7 @@ impl Engine {
         let c = HintCache {
             raw: self.comp.raw().to_vec(),
             dict_gen,
+            learned,
             ja,
             zh,
             kana,
@@ -864,52 +885,43 @@ impl Engine {
     }
 
     /// The first candidate Ctrl+J would produce for the current keys.
+    /// A digit run's first candidate is the digits themselves, which
+    /// `useful` would drop; the positional numeral is shown instead.
     fn first_japanese_candidate(&self) -> Option<String> {
-        let view = self.views().japanese;
-        let graph = InputGraph::new(&view, self.layouts.japanese.table.as_ref());
-        if graph.is_empty() {
-            return None;
-        }
-        let user = self.user_snapshot();
-        let typed = view.to_string();
-        let mut cands = crate::convert::candidates_full(
-            self.dict.as_deref(),
-            &view,
-            self.layouts.japanese.table.as_ref(),
-            8,
-            user.as_deref().map(|u| &u.japanese),
-            self.ja_extra.as_deref(),
-        )
-        .into_iter();
-        // A digit run's first candidate is the digits themselves, which
-        // `useful` would drop; show the positional numeral instead.
+        let typed = self.views().japanese.to_string();
+        let c = self.japanese_conversion()?;
         if numerals::is_digit_run(&typed) {
-            cands.find(|s| s != &typed)
+            c.segments
+                .first()?
+                .candidates
+                .iter()
+                .find(|s| *s != &typed)
+                .cloned()
         } else {
-            cands.next()
+            Some(c.text())
         }
     }
 
     /// The first candidate Ctrl+K would produce for the current keys.
+    /// A digit run's first candidate is the digits themselves, which
+    /// `useful` would drop; the positional numeral is shown instead.
     fn first_chinese_candidate(&self) -> Option<String> {
         let pinyin = self.views().chinese;
         if pinyin.is_empty() {
             return None;
         }
-        // Skip the typed letters (always among the candidates, and first
-        // for a digit run) so the hint can show a numeral or a dictionary
-        // word. `useful` also drops a result that equals the raw keys.
-        let user = self.user_snapshot();
-        crate::zh::convert_user_punct(
-            self.zh_dict.as_deref(),
-            &pinyin,
-            8,
-            self.syllable_separator,
-            user.as_deref().map(|u| &u.chinese),
-            Some(&self.punct.zh),
-        )
-        .into_iter()
-        .find(|s| s != &pinyin)
+        let c = self.chinese_conversion()?;
+        if numerals::is_digit_run(&pinyin) {
+            c.segments
+                .first()?
+                .candidates
+                .iter()
+                .find(|s| *s != &pinyin)
+                .cloned()
+        } else {
+            let text = c.text();
+            (text != pinyin).then_some(text)
+        }
     }
 
     /// The text that ends up in the document when the composition is
@@ -1037,10 +1049,18 @@ impl Engine {
     }
 
     fn start_conversion(&mut self) {
+        if let Some(conv) = self.japanese_conversion() {
+            self.conv = Some(conv);
+        }
+    }
+
+    /// The conversion Ctrl+J would start for the current keys. Shared with
+    /// the floating hint so the two never disagree.
+    fn japanese_conversion(&self) -> Option<Conversion> {
         let view = self.views().japanese;
         let graph = InputGraph::new(&view, self.layouts.japanese.table.as_ref());
         if graph.is_empty() {
-            return;
+            return None;
         }
         let dict = self.dict.clone();
         let user = self.user_snapshot();
@@ -1070,25 +1090,29 @@ impl Engine {
         };
         let n = conv.graph.len();
         conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
-        if !conv.segments.is_empty() {
-            self.conv = Some(conv);
-        }
+        (!conv.segments.is_empty()).then_some(conv)
     }
 
     /// Converts the Chinese view (pinyin) into words, like Japanese phrases:
     /// ←/→ move between them, Shift+←/→ resize, each offers the N best.
     fn start_chinese_conversion(&mut self) {
+        if let Some(conv) = self.chinese_conversion() {
+            self.conv = Some(conv);
+        }
+    }
+
+    /// The conversion Ctrl+K would start for the current keys. Shared with
+    /// the floating hint so the two never disagree.
+    fn chinese_conversion(&self) -> Option<Conversion> {
         let pinyin = self.views().chinese;
         let user = self.user_snapshot();
-        let Some(zh) = ZhLattice::with_user_punct(
+        let zh = ZhLattice::with_user_punct(
             self.zh_dict.as_deref(),
             &pinyin,
             self.syllable_separator,
             user.as_deref().map(|u| &u.chinese),
             Some(&self.punct.zh),
-        ) else {
-            return;
-        };
+        )?;
         let graph = InputGraph::new(&KanaView { pieces: Vec::new() }, None);
         let mut conv = Conversion {
             language: Language::Chinese,
@@ -1101,9 +1125,7 @@ impl Engine {
             finished: Vec::new(),
         };
         conv.segments = zh_segments(&conv, 0, conv.zh.as_ref().map_or(0, |z| z.len()));
-        if !conv.segments.is_empty() {
-            self.conv = Some(conv);
-        }
+        (!conv.segments.is_empty()).then_some(conv)
     }
 
     /// English: one phrase. The typed spelling is the first candidate (and
@@ -1615,10 +1637,16 @@ fn split_zh_digit_spans(
     zh: &crate::zh::ZhLattice,
     start: usize,
     end: usize,
-) -> Vec<(usize, usize)> {
-    numerals::split_digit_runs(start, end, |i| {
+    first: Option<String>,
+) -> Vec<(usize, usize, Option<String>)> {
+    let parts = numerals::split_digit_runs(start, end, |i| {
         zh.input_char(i).is_some_and(|c| c.is_ascii_digit())
-    })
+    });
+    if parts.len() == 1 {
+        vec![(start, end, first)]
+    } else {
+        parts.into_iter().map(|(a, b)| (a, b, None)).collect()
+    }
 }
 
 /// Splits units `start..end` into phrases with their candidates. Without a
@@ -1670,18 +1698,39 @@ fn segment_range(
 }
 
 /// Splits pinyin letters `start..end` into words with their candidates.
+/// Candidates for a Chinese phrase, with the best-path surface first.
+/// Scoring the span alone can pick a different word (a cheaper unigram
+/// that loses once a neighbour's bigram is considered).
+fn zh_span_candidates(
+    zh: &crate::zh::ZhLattice,
+    start: usize,
+    end: usize,
+    first: Option<&str>,
+    limit: usize,
+) -> Vec<String> {
+    let mut out = zh.candidates(start, end, limit);
+    if let Some(f) = first.filter(|s| !s.is_empty()) {
+        out.retain(|c| c != f);
+        out.insert(0, f.to_string());
+        if limit > 0 && out.len() > limit {
+            out.truncate(limit);
+        }
+    }
+    out
+}
+
 fn zh_segments(c: &Conversion, start: usize, end: usize) -> Vec<Segment> {
     let Some(zh) = c.zh.as_ref() else {
         return Vec::new();
     };
     zh.phrases(start, end)
         .into_iter()
-        .flat_map(|(s, e)| split_zh_digit_spans(zh, s, e))
-        .map(|(s, e)| {
+        .flat_map(|(s, e, first)| split_zh_digit_spans(zh, s, e, Some(first)))
+        .map(|(s, e, first)| {
             let mut seg = Segment {
                 start: s,
                 end: e,
-                candidates: zh.candidates(s, e, CANDIDATE_LIMIT),
+                candidates: zh_span_candidates(zh, s, e, first.as_deref(), CANDIDATE_LIMIT),
                 index: 0,
             };
             c.promote(&mut seg);

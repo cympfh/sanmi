@@ -1032,27 +1032,38 @@ impl ZhLattice {
         }
     }
 
-    /// The best conversion of letters `start..end` as phrases (spans). Each
-    /// dictionary word is a phrase; runs of unconverted letters form one.
-    /// Punctuation is always its own phrase. Without a dictionary: one
-    /// phrase, unless it contains punctuation, which still splits it.
-    pub fn phrases(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
+    /// The best conversion of letters `start..end` as phrases (spans plus
+    /// the surface of the path that chose them). Each dictionary word is a
+    /// phrase; runs of unconverted letters form one. Punctuation is always
+    /// its own phrase. Without a dictionary: one phrase, unless it contains
+    /// punctuation, which still splits it.
+    ///
+    /// The surface is taken from this range's best path, not from scoring
+    /// each span alone: a word that wins because of a bigram with its
+    /// neighbour must stay first when the phrase is shown.
+    pub fn phrases(&self, start: usize, end: usize) -> Vec<(usize, usize, String)> {
         let end = end.min(self.n);
         if start >= end {
             return Vec::new();
         }
         if !self.has_dict {
-            return split_range_on_punct(&self.letters, start, end);
+            return split_range_on_punct(&self.letters, start, end)
+                .into_iter()
+                .map(|(s, e)| (s, e, self.letters[s..e].iter().collect()))
+                .collect();
         }
-        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut out: Vec<(usize, usize, String)> = Vec::new();
         let mut prev_known = true;
         let mut prev_punct = false;
         for ei in self.best_path(start, end) {
             let e = &self.edges[ei];
             let punct = crate::punct::is_punct_surface(&e.surface);
             match out.last_mut() {
-                Some(last) if !e.known && !prev_known && !punct && !prev_punct => last.1 = e.end,
-                _ => out.push((e.start, e.end)),
+                Some(last) if !e.known && !prev_known && !punct && !prev_punct => {
+                    last.1 = e.end;
+                    last.2.push_str(&e.surface);
+                }
+                _ => out.push((e.start, e.end, e.surface.clone())),
             }
             prev_known = e.known;
             prev_punct = punct;
@@ -1353,13 +1364,13 @@ pub(crate) mod tests {
 
     fn spans(l: &ZhLattice, s: usize, e: usize) -> Vec<(usize, usize)> {
         l.phrases(s, e)
+            .into_iter()
+            .map(|(a, b, _)| (a, b))
+            .collect()
     }
 
     fn words(l: &ZhLattice, s: usize, e: usize) -> Vec<String> {
-        l.phrases(s, e)
-            .into_iter()
-            .map(|(a, b)| l.candidates(a, b, 5).remove(0))
-            .collect()
+        l.phrases(s, e).into_iter().map(|(_, _, t)| t).collect()
     }
 
     #[test]
@@ -1401,7 +1412,7 @@ pub(crate) mod tests {
     }
 
     /// The fixture plus a bigram model.
-    fn fixture_lm() -> ZhDictionary {
+    pub(crate) fn fixture_lm() -> ZhDictionary {
         let mut b = ZhBuilder::new();
         for (r, c, w) in [
             ("tai", 600, "太"),
@@ -1446,6 +1457,10 @@ pub(crate) mod tests {
         let l = ZhLattice::new(Some(&d), "taigui").unwrap();
         assert_eq!(l.candidates(3, 6, 5)[0], "跪");
         assert_eq!(l.candidates(0, 6, 5)[0], "太贵");
+        // The phrases of the best path keep 贵, not the isolated 跪.
+        assert_eq!(words(&l, 0, 6), ["太", "贵"]);
+        let l = ZhLattice::new(Some(&d), "zuoditie").unwrap();
+        assert_eq!(words(&l, 0, l.len()), ["坐", "地铁"]);
     }
 
     #[test]
@@ -1486,7 +1501,7 @@ pub(crate) mod tests {
         let l = ZhLattice::new(Some(&d), "nihao,qqq").unwrap();
         assert_eq!(words(&l, 0, l.len()), ["你好", "，", "qqq"]);
         let l = ZhLattice::new(None, "ab,cd").unwrap();
-        assert_eq!(l.phrases(0, l.len()), [(0, 2), (2, 3), (3, 5)]);
+        assert_eq!(spans(&l, 0, l.len()), [(0, 2), (2, 3), (3, 5)]);
         assert_eq!(l.candidates(0, l.len(), 3)[0], "ab，cd");
     }
 
