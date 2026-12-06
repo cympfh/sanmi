@@ -11,9 +11,12 @@
 //! * [`Learner`] owns a history file (`%APPDATA%\sanmi\history`). The text
 //!   service is loaded into many processes at once, so saving *merges*: under
 //!   a lock file it re-reads the file, adds this process's new events, trims
-//!   and replaces the file atomically. Other processes pick the result up
-//!   when the file's stamp changes ([`Learner::tick`]). Replacing the file
-//!   retries on sharing violations (Windows: another handle, the indexer,
+//!   and replaces the file atomically. The lock is not held while the temp
+//!   file is flushed to disk, so other processes are not stuck behind
+//!   `sync_all`; we re-check the file before replacing it and retry if
+//!   someone else saved first. Other processes pick the result up when the
+//!   file's stamp changes ([`Learner::tick`]). Replacing the file retries
+//!   on sharing violations (Windows: another handle, the indexer,
 //!   antivirus).
 //!
 //! The process environment variable `SANMI_HISTORY` overrides the file, and
@@ -42,8 +45,11 @@ const MAX_COUNT: u32 = 1000;
 const HEADER: &str = "sanmi-history\t1";
 /// Save at most this often (the first unsaved event starts the clock).
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
-/// After a failed save (read-only profile, sandboxed app), wait this long.
+/// After a failed save to an unwritable location, wait this long before
+/// the automatic retry in [`Learner::tick`]. [`Learner::flush`] always tries.
 const SAVE_RETRY: Duration = Duration::from_secs(60);
+/// After a lock wait timed out, try again this soon (the holder is mid-save).
+const LOCK_RETRY: Duration = Duration::from_millis(200);
 /// Check the file for changes by other processes at most this often.
 const RELOAD_CHECK: Duration = Duration::from_secs(3);
 /// A lock file older than this belongs to a crashed process.
@@ -571,51 +577,112 @@ pub(crate) fn backup_corrupt(path: &Path) {
     }
 }
 
-/// Reads the file, applies `f` to it and writes it back atomically, all
-/// under the lock. Returns the written history.
-fn update_file(path: &Path, f: impl FnOnce(&mut History)) -> Option<History> {
-    if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    let lock = FileLock::acquire(&path.with_extension("lock"))?;
-    let mut h = match read_file(path) {
+/// Why writing the history file did not complete.
+enum UpdateError {
+    /// The lock file was held until [`LOCK_WAIT`] ran out.
+    Busy,
+    Io,
+}
+
+enum UpdateOnce {
+    Written(History),
+    /// Another process saved after we read and before we replaced.
+    Conflict,
+    Fail(UpdateError),
+}
+
+fn load_for_update(path: &Path) -> History {
+    match read_file(path) {
         Read::Ok(h) => h,
         Read::Missing => History::default(),
         Read::Corrupt => {
             backup_corrupt(path);
             History::default()
         }
+    }
+}
+
+/// Reads the file, applies `f` to it and writes it back atomically.
+///
+/// The lock is held only to read a consistent snapshot and later to
+/// replace the file. `write` + `sync_all` of the temp file happens
+/// without the lock so other processes are not queued behind a disk
+/// flush (Windows CI was losing that wait in 1.5s). If someone else
+/// saved in the gap, we throw the temp file away and try again.
+fn update_file(path: &Path, mut f: impl FnMut(&mut History)) -> Result<History, UpdateError> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    for _ in 0..8 {
+        match update_file_once(path, &mut f) {
+            UpdateOnce::Written(h) => return Ok(h),
+            UpdateOnce::Conflict => continue,
+            UpdateOnce::Fail(e) => return Err(e),
+        }
+    }
+    Err(UpdateError::Busy)
+}
+
+fn update_file_once(path: &Path, f: &mut impl FnMut(&mut History)) -> UpdateOnce {
+    let lock_path = path.with_extension("lock");
+    let (base, h) = {
+        let Some(_lock) = FileLock::acquire(&lock_path) else {
+            return UpdateOnce::Fail(UpdateError::Busy);
+        };
+        let base = load_for_update(path);
+        let mut h = base.clone();
+        f(&mut h);
+        h.trim(MAX_ENTRIES);
+        (base, h)
     };
-    f(&mut h);
-    h.trim(MAX_ENTRIES);
     // Include a unique suffix: several threads in one process would otherwise
     // share the same tmp name (the lock usually prevents that; uniqueness is
     // cheap insurance).
     static TMP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), n));
-    let written = (|| {
-        let mut file = retry_io(|| fs::File::create(&tmp))?;
-        file.write_all(h.to_text().as_bytes())?;
+    let text = h.to_text();
+    let written = retry_io(|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        drop(file);
-        // Replacing an existing file fails on Windows if another process (or
-        // this process's `fs::read` in open/reload) still has it open, or if
-        // the indexer / AV has a brief lock. Retry those.
-        retry_io(|| fs::rename(&tmp, path))
-    })();
+        Ok(())
+    });
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
-        drop(lock);
-        return None;
+        return UpdateOnce::Fail(UpdateError::Io);
     }
-    drop(lock);
-    Some(h)
+
+    let Some(_lock) = FileLock::acquire(&lock_path) else {
+        let _ = fs::remove_file(&tmp);
+        return UpdateOnce::Fail(UpdateError::Busy);
+    };
+    let now = match read_file(path) {
+        Read::Ok(h) => h,
+        Read::Missing => History::default(),
+        Read::Corrupt => {
+            backup_corrupt(path);
+            let _ = fs::remove_file(&tmp);
+            return UpdateOnce::Conflict;
+        }
+    };
+    if now != base {
+        let _ = fs::remove_file(&tmp);
+        return UpdateOnce::Conflict;
+    }
+    // Replacing an existing file fails on Windows if another process (or
+    // this process's `fs::read` in open/reload) still has it open, or if
+    // the indexer / AV has a brief lock. Retry those.
+    if retry_io(|| fs::rename(&tmp, path)).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return UpdateOnce::Fail(UpdateError::Io);
+    }
+    UpdateOnce::Written(h)
 }
 
 /// Empties the history file (the settings screen's "clear" button).
 pub fn clear_file(path: &Path) -> bool {
-    update_file(path, |h| *h = History::default()).is_some()
+    update_file(path, |h| *h = History::default()).is_ok()
 }
 
 /// A learning history bound to a file. One per process; share it as
@@ -766,7 +833,7 @@ impl Learner {
         }
         let pending = self.pending.clone();
         match update_file(&path, |h| h.merge(&pending)) {
-            Some(h) => {
+            Ok(h) => {
                 self.stamp = file_stamp(&path);
                 self.merged = h;
                 self.pending = History::default();
@@ -775,7 +842,14 @@ impl Learner {
                 self.retry_after = None;
                 true
             }
-            None => {
+            Err(UpdateError::Busy) => {
+                // The holder is mid-save; try again soon. Do not use the
+                // minute-long backoff meant for a read-only profile, or a
+                // following flush (focus change, shutdown) would skip.
+                self.retry_after = Some(Instant::now() + LOCK_RETRY);
+                false
+            }
+            Err(UpdateError::Io) => {
                 self.retry_after = Some(Instant::now() + SAVE_RETRY);
                 false
             }
@@ -805,11 +879,10 @@ impl Learner {
         false
     }
 
-    /// Saves now regardless of the debounce (focus change, shutdown).
+    /// Saves now regardless of the debounce and of a previous failed
+    /// attempt's backoff (focus change, shutdown).
     pub fn flush(&mut self) {
-        if self.retry_after.is_none_or(|r| Instant::now() >= r) {
-            self.save();
-        }
+        self.save();
     }
 
     /// Forgets everything, in memory and in the file.
@@ -1019,6 +1092,23 @@ mod tests {
         assert!(a.history().get(J, "x", "y").is_some());
     }
 
+    /// Retries a save until it succeeds or `limit` elapses. A single
+    /// `save` may return false when the lock is busy; the events stay
+    /// pending and must still land.
+    fn save_until_it_sticks(l: &mut Learner, limit: Duration) {
+        let start = Instant::now();
+        loop {
+            if l.save() {
+                return;
+            }
+            assert!(
+                start.elapsed() < limit,
+                "save kept failing for {limit:?}; pending left unsaved"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn concurrent_saves_lose_nothing() {
         let dir = temp_dir("concurrent");
@@ -1031,7 +1121,7 @@ mod tests {
                     for i in 0..8 {
                         l.learn_at(J, &format!("t{t}"), &format!("s{i}"), 10 + i);
                         l.learn_at(J, "shared", "word", 10 + i);
-                        assert!(l.save(), "save failed");
+                        save_until_it_sticks(&mut l, Duration::from_secs(20));
                     }
                 })
             })
@@ -1098,6 +1188,18 @@ mod tests {
         assert!(a.is_empty());
         assert!(Learner::open(&path).is_empty());
         assert!(clear_file(&path));
+    }
+
+    #[test]
+    fn flush_retries_even_during_backoff() {
+        let dir = temp_dir("flush-backoff");
+        let path = history_path(&dir);
+        let mut l = Learner::open(&path);
+        l.learn_at(J, "あ", "亜", 1);
+        l.retry_after = Some(Instant::now() + Duration::from_secs(60));
+        l.flush();
+        assert!(!l.has_unsaved());
+        assert!(Learner::open(&path).history().get(J, "あ", "亜").is_some());
     }
 
     #[test]
