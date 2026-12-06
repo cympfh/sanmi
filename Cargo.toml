@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/sanmi-engine", "crates/sanmi-tsf", "crates/sanmi-dictgen", "crates/sanmi-settings"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/cympfh/sanmi"
