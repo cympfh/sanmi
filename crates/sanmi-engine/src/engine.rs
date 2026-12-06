@@ -146,6 +146,9 @@ pub struct Engine {
     zh_dict: Option<Arc<ZhDictionary>>,
     en_dict: Option<Arc<EnDictionary>>,
     ja_extra: Option<Arc<ExtraDictionary>>,
+    /// `sanmi-dict.dict`, ranked below everything else.
+    sanmi_dict: Option<Arc<ExtraDictionary>>,
+    use_sanmi_dict: bool,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
     learner: Option<SharedLearner>,
@@ -333,6 +336,8 @@ impl Engine {
             zh_dict: None,
             en_dict: None,
             ja_extra: None,
+            sanmi_dict: None,
+            use_sanmi_dict: config.sanmi_dict,
             conv: None,
             hint_cache: RefCell::new(None),
             learner: None,
@@ -511,6 +516,19 @@ impl Engine {
         self.ja_extra.as_ref()
     }
 
+    /// Sets `sanmi-dict.dict`, the user's own word list for words that
+    /// neither the main nor the supplementary dictionary has. Its words
+    /// rank below every other candidate of their reading (see
+    /// [`Lattice::new_with_words`]). Used only if `[dict] sanmi_dict` is on.
+    pub fn set_sanmi_dictionary(&mut self, dict: Option<Arc<ExtraDictionary>>) {
+        self.sanmi_dict = dict;
+        self.hint_cache.borrow_mut().take();
+    }
+
+    pub fn sanmi_dictionary(&self) -> Option<&Arc<ExtraDictionary>> {
+        self.sanmi_dict.as_ref()
+    }
+
     /// Sets the Chinese (pinyin) dictionary. Without one, Chinese conversion
     /// offers only the typed letters.
     pub fn set_chinese_dictionary(&mut self, dict: Option<Arc<ZhDictionary>>) {
@@ -548,6 +566,7 @@ impl Engine {
         self.learning = config.learning;
         self.punct = config.punct;
         self.mode_indicator = config.mode_indicator;
+        self.use_sanmi_dict = config.sanmi_dict;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -1071,11 +1090,12 @@ impl Engine {
             Vec::new()
         };
         let lattice = dict.as_deref().map(|d| {
-            Lattice::new_full(
+            Lattice::new_with_words(
                 d,
                 &graph,
                 user.as_deref().map(|u| &u.japanese),
                 self.ja_extra.as_deref(),
+                self.sanmi_dict.as_deref().filter(|_| self.use_sanmi_dict),
             )
         });
         let mut conv = Conversion {

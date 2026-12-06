@@ -69,6 +69,10 @@ SKK のように、その場で単語を登録できます。読みを打って 
 - GitHub Actions のワークフロー（`.github/workflows/ja-extra-dict.yml`）が月に一度 SudachiDict の新しい版を確かめ、新しければ版の固定を進めるプルリクエストを作ります。main に入った辞書は [`ja-extra-dict` リリース](https://github.com/cympfh/sanmi/releases/tag/ja-extra-dict) に置かれます。
 - 設定画面の「追加辞書」に、使っている辞書の版が出ます。「辞書を更新」を押すと、公開されている辞書を `%APPDATA%\sanmi` にダウンロードし、SHA-256 とヘッダーを確かめてから置き換えます。IME は、そのファイルがインストールした辞書より新しければそちらを使います。開いているアプリも数秒で新しい辞書を使い始めるので、再起動は要りません。
 
+### sanmi-dict（自分用の単語表）
+
+[`cympfh/sanmi-dict`](https://github.com/cympfh/sanmi-dict)（CC0）は、手で書き足していく自分用の単語表です。語ごとにコストを持つので、ほかの辞書の語とコストで混ざって並びます。設定画面の「辞書を更新」は、追加辞書のあとにその最新リリース（`sanmi-dict.dict`）も `%APPDATA%\sanmi` にダウンロードします。使うかどうかは `config.toml` の `[dict] sanmi_dict`（設定画面の「sanmi-dict を使う」、初期値はオン）で決めます。ユーザー辞書（Ctrl+R で登録した単語）はそれより先に出ます。
+
 ## 予定
 
 - 日本語・中国語・英語の候補をまとめて並べ、文節ごとに言語を混ぜられる変換

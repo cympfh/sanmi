@@ -104,6 +104,7 @@ impl TextService_Impl {
             engine.set_user_dict(settings::user_dict());
             engine.set_english_dictionary(settings::english_dictionary());
             engine.set_japanese_extra_dictionary(settings::ja_extra_dictionary());
+            engine.set_sanmi_dictionary(settings::sanmi_dictionary());
             st.engine = Some(engine);
             st.eaten.clear();
         }
@@ -176,6 +177,17 @@ impl TextService_Impl {
             };
             if !same {
                 e.set_japanese_extra_dictionary(extra);
+            }
+        }
+        let words = settings::sanmi_dictionary();
+        if let Some(e) = st.engine.as_mut() {
+            let same = match (e.sanmi_dictionary(), words.as_ref()) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                e.set_sanmi_dictionary(words);
             }
         }
         if st.config_stamp.as_ref() == Some(&stamp) {

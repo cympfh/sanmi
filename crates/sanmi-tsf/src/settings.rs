@@ -288,10 +288,43 @@ pub fn ja_extra_dictionary() -> Option<Arc<ExtraDictionary>> {
         stamp: None,
         dict: None,
     });
-    if std::env::var("SANMI_JA_EXTRA").is_ok_and(|v| v.eq_ignore_ascii_case("none")) {
+    cached_extra(
+        &CACHE,
+        sanmi_engine::jaextra::FILE_NAME,
+        "SANMI_JA_EXTRA",
+        "SudachiDict",
+    )
+}
+
+/// `sanmi-dict.dict`: the user's own word list (the `sanmi-dict`
+/// repository), loaded like [`ja_extra_dictionary`] (next to the DLL or
+/// in `%APPDATA%\sanmi`, the newer one; checked again every two seconds).
+/// `SANMI_DICT=none` turns it off; `[dict] sanmi_dict = false` turns it
+/// off in the engine.
+pub fn sanmi_dictionary() -> Option<Arc<ExtraDictionary>> {
+    static CACHE: Mutex<JaExtraCache> = Mutex::new(JaExtraCache {
+        checked: None,
+        stamp: None,
+        dict: None,
+    });
+    cached_extra(
+        &CACHE,
+        sanmi_engine::jaextra::WORDS_FILE_NAME,
+        "SANMI_DICT",
+        "sanmi-dict",
+    )
+}
+
+fn cached_extra(
+    cache: &Mutex<JaExtraCache>,
+    file_name: &str,
+    env: &str,
+    label: &str,
+) -> Option<Arc<ExtraDictionary>> {
+    if std::env::var(env).is_ok_and(|v| v.eq_ignore_ascii_case("none")) {
         return None;
     }
-    let Ok(mut c) = CACHE.lock() else {
+    let Ok(mut c) = cache.lock() else {
         return None;
     };
     let now = Instant::now();
@@ -303,8 +336,8 @@ pub fn ja_extra_dictionary() -> Option<Arc<ExtraDictionary>> {
     c.checked = Some(now);
     let installed = PathBuf::from(crate::globals::module_path())
         .parent()
-        .map(|d| d.join(sanmi_engine::jaextra::FILE_NAME));
-    let user = appdata().map(|a| a.join("sanmi").join(sanmi_engine::jaextra::FILE_NAME));
+        .map(|d| d.join(file_name));
+    let user = appdata().map(|a| a.join("sanmi").join(file_name));
     let stamp: FileStamp = [&installed, &user]
         .iter()
         .map(|p| {
@@ -326,7 +359,7 @@ pub fn ja_extra_dictionary() -> Option<Arc<ExtraDictionary>> {
     c.dict = match found {
         Some(f) => {
             debug_log(&format!(
-                "sanmi: extra dictionary {} (SudachiDict {} rev {})",
+                "sanmi: {file_name} {} ({label} {} rev {})",
                 f.path.display(),
                 f.dict.meta().version(),
                 f.dict.meta().rev()
@@ -334,7 +367,7 @@ pub fn ja_extra_dictionary() -> Option<Arc<ExtraDictionary>> {
             Some(Arc::new(f.dict))
         }
         None => {
-            debug_log("sanmi: no usable sanmi-ja-extra.dict");
+            debug_log(&format!("sanmi: no usable {file_name}"));
             None
         }
     };

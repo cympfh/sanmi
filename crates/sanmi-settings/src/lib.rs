@@ -180,6 +180,8 @@ pub struct Model {
     pub syllable_separator: String,
     /// `[learning] enabled`.
     pub learning: bool,
+    /// `[dict] sanmi_dict`.
+    pub sanmi_dict: bool,
     /// `[punctuation.ja] preset`.
     pub ja_punct_preset: String,
     /// `[punctuation.ja.custom]`.
@@ -248,6 +250,7 @@ impl Model {
             hint: file.display.hint,
             syllable_separator: file.syllable_separator,
             learning: file.learning.enabled,
+            sanmi_dict: file.dict.sanmi_dict,
             ja_punct_preset: file
                 .punctuation
                 .ja
@@ -511,6 +514,10 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
         let t = table_at(&mut doc, &["learning"])?;
         set_value(t, "enabled", Value::from(new.learning));
     }
+    if old.sanmi_dict != new.sanmi_dict {
+        let t = table_at(&mut doc, &["dict"])?;
+        set_value(t, "sanmi_dict", Value::from(new.sanmi_dict));
+    }
     if old.ja_punct_preset != new.ja_punct_preset {
         let t = table_at(&mut doc, &["punctuation", "ja"])?;
         set_value(t, "preset", Value::from(new.ja_punct_preset.as_str()));
@@ -678,6 +685,11 @@ pub fn default_bindings(name: &str) -> Vec<String> {
 pub const JA_EXTRA_URL: &str =
     "https://github.com/cympfh/sanmi/releases/download/ja-extra-dict/sanmi-ja-extra.dict";
 
+/// Where the newest `sanmi-dict.dict` (the user's own word list, repository
+/// `cympfh/sanmi-dict`) is published: the latest release's asset.
+pub const SANMI_DICT_URL: &str =
+    "https://github.com/cympfh/sanmi-dict/releases/latest/download/sanmi-dict.dict";
+
 /// One `sanmi-ja-extra.dict` on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraFile {
@@ -767,6 +779,26 @@ pub fn apply_update(
     current: Option<(String, u32)>,
     main: Option<&sanmi_engine::Dictionary>,
 ) -> Result<UpdateOutcome, String> {
+    apply_update_as(
+        user_dir,
+        sanmi_engine::jaextra::FILE_NAME,
+        bytes,
+        sha256_text,
+        current,
+        main,
+    )
+}
+
+/// [`apply_update`] for any of the dictionary files
+/// ([`sanmi_engine::jaextra::FILE_NAME`], [`sanmi_engine::jaextra::WORDS_FILE_NAME`]).
+pub fn apply_update_as(
+    user_dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    sha256_text: Option<&str>,
+    current: Option<(String, u32)>,
+    main: Option<&sanmi_engine::Dictionary>,
+) -> Result<UpdateOutcome, String> {
     if let Some(t) = sha256_text {
         let want = t
             .split_whitespace()
@@ -782,7 +814,7 @@ pub fn apply_update(
     if current.as_ref().is_some_and(|c| *c >= meta.freshness()) {
         return Ok(UpdateOutcome::UpToDate(meta.version().to_string()));
     }
-    sanmi_engine::jaextra::install_user_copy(user_dir, bytes, main)
+    sanmi_engine::jaextra::install_user_copy_as(user_dir, file_name, bytes, main)
         .map_err(|e| format!("辞書を置けませんでした ({e})"))?;
     Ok(UpdateOutcome::Installed(
         meta.version().to_string(),
@@ -1123,6 +1155,34 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().learning);
         let back = apply(&out, &loaded, &old).unwrap();
         assert!(Model::from_toml(&back).unwrap().learning);
+    }
+
+    #[test]
+    fn writes_sanmi_dict_toggle() {
+        let old = Model::defaults();
+        assert!(old.sanmi_dict);
+        let mut new = old.clone();
+        new.sanmi_dict = false;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(!Model::from_toml(&out).unwrap().sanmi_dict);
+        assert!(out.contains("sanmi_dict = false"), "{out}");
+        let out = apply("", &old, &new).unwrap();
+        assert!(!Model::from_toml(&out).unwrap().sanmi_dict);
+    }
+
+    #[test]
+    fn sanmi_dict_update_uses_its_own_file() {
+        let dir = std::env::temp_dir().join(format!("sanmi-words-upd-{}", std::process::id()));
+        let name = sanmi_engine::jaextra::WORDS_FILE_NAME;
+        let bytes = extra_bytes("20261206", 1);
+        let r = apply_update_as(&dir, name, &bytes, None, None, None).unwrap();
+        assert_eq!(r, UpdateOutcome::Installed("20261206".into(), 1));
+        assert!(dir.join(name).is_file());
+        assert!(!dir.join(sanmi_engine::jaextra::FILE_NAME).exists());
+        let cur = Some(("20261206".to_string(), 1));
+        let r = apply_update_as(&dir, name, &bytes, None, cur, None).unwrap();
+        assert_eq!(r, UpdateOutcome::UpToDate("20261206".into()));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

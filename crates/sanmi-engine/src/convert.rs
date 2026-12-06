@@ -334,13 +334,32 @@ impl Lattice {
         user: Option<&WordIndex>,
         extra: Option<&ExtraDictionary>,
     ) -> Self {
+        Self::new_with_words(dict, g, user, extra, None)
+    }
+
+    /// Like [`new_full`](Self::new_full), plus `sanmi-dict.dict` (`words`):
+    /// the user's own word list, a peer of the other dictionaries. Each of
+    /// its words carries its own cost (in `words.tsv`), so it is merged with
+    /// the main and supplementary dictionaries by score. (The user
+    /// dictionary and learned words still come before everything.)
+    pub fn new_with_words(
+        dict: &Dictionary,
+        g: &InputGraph,
+        user: Option<&WordIndex>,
+        extra: Option<&ExtraDictionary>,
+        words: Option<&ExtraDictionary>,
+    ) -> Self {
         let extra = extra.filter(|x| x.fits(dict));
+        let words = words.filter(|x| x.fits(dict));
         let n = g.len();
         let mut nodes: Vec<Node> = Vec::new();
         let main_entries = |off: u64| dict.entries_at(off);
         for start in 0..n {
             lookup_from(dict.fst(), &main_entries, g, start, &mut nodes);
             if let Some(x) = extra {
+                lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
+            }
+            if let Some(x) = words {
                 lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
             }
             if let Some(u) = user.filter(|u| !u.is_empty()) {
@@ -712,6 +731,55 @@ pub(crate) mod tests {
         let view = kana_view("ちいかわにへんかんする");
         let c = candidates_full(Some(&d), &view, None, 3, None, Some(&x));
         assert_eq!(c[0], "ちいかわに変換する");
+    }
+
+    fn words(ids: usize) -> ExtraDictionary {
+        let mut b = crate::jaextra::ExtraBuilder::new(ids, crate::jaextra::Meta::new());
+        // Cheaper than the main dictionary's 漢字 (1000): first.
+        b.add("かんじ", 1, 1, 500, "幹事長");
+        // Dearer than all of them: last.
+        b.add("かんじ", 1, 1, 6000, "寒冶");
+        b.add("らすと", 1, 1, 2000, "Rust");
+        ExtraDictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn texts(
+        d: &Dictionary,
+        input: &str,
+        x: Option<&ExtraDictionary>,
+        w: Option<&ExtraDictionary>,
+    ) -> Vec<String> {
+        let g = InputGraph::new(&kana_view(input), None);
+        Lattice::new_with_words(d, &g, None, x, w)
+            .candidates(d, 0, g.len(), 10)
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    }
+
+    #[test]
+    fn sanmi_dict_is_merged_by_its_own_costs() {
+        let d = fixture();
+        let w = words(d.ids());
+        // Its words sit among the others by cost.
+        let c = texts(&d, "かんじ", None, Some(&w));
+        assert_eq!(&c[..4], ["幹事長", "漢字", "感じ", "幹事"], "{c:?}");
+        let pos = |t: &str| c.iter().position(|x| x == t);
+        assert!(pos("寒冶") > pos("幹事"), "{c:?}");
+        // Together with the supplementary dictionary: still one list.
+        let x = extra(d.ids());
+        let c = texts(&d, "かんじ", Some(&x), Some(&w));
+        assert_eq!(c[0], "幹事長");
+        assert_eq!(c.iter().filter(|t| *t == "幹児").count(), 1);
+        // A reading nothing else has: the word is the conversion.
+        let c = texts(&d, "らすとにへんかんする", None, Some(&w));
+        assert_eq!(c[0], "Rustに変換する");
+        // Turned off or built for other POS ids: no effect.
+        assert!(texts(&d, "らすと", None, None).iter().all(|t| t != "Rust"));
+        let other = words(d.ids() + 1);
+        assert!(texts(&d, "らすと", None, Some(&other))
+            .iter()
+            .all(|t| t != "Rust"));
     }
 
     #[test]

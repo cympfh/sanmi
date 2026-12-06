@@ -69,6 +69,9 @@ pub struct ConfigFile {
     /// The taskbar indicator. See [`TaskbarSection`].
     #[serde(default)]
     pub taskbar: TaskbarSection,
+    /// Dictionaries. See [`DictSection`].
+    #[serde(default)]
+    pub dict: DictSection,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -150,6 +153,22 @@ pub struct LearningSection {
     pub enabled: bool,
 }
 
+/// `[dict]`: the dictionaries beyond the main one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DictSection {
+    /// Use `sanmi-dict.dict` (the word list of the `sanmi-dict` repository)
+    /// when it is installed. Its words rank below every other candidate.
+    #[serde(default = "default_true")]
+    pub sanmi_dict: bool,
+}
+
+impl Default for DictSection {
+    fn default() -> Self {
+        DictSection { sanmi_dict: true }
+    }
+}
+
 /// `[taskbar]`: the input indicator in the taskbar.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +206,7 @@ impl Default for ConfigFile {
             display: DisplaySection::default(),
             syllable_separator: default_syllable_separator(),
             taskbar: TaskbarSection::default(),
+            dict: DictSection::default(),
             learning: LearningSection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
@@ -690,6 +710,8 @@ pub struct Config {
     pub punct: PunctSettings,
     /// The taskbar mode icon follows the last conversion language.
     pub mode_indicator: bool,
+    /// Use `sanmi-dict.dict` (`[dict] sanmi_dict`).
+    pub sanmi_dict: bool,
 }
 
 impl Default for Config {
@@ -835,6 +857,7 @@ impl Config {
             learning: file.learning.enabled,
             punct,
             mode_indicator: file.taskbar.mode_indicator,
+            sanmi_dict: file.dict.sanmi_dict,
         })
     }
 
@@ -1049,6 +1072,13 @@ mod tests {
         let c = Config::from_toml_str("syllable_separator = \"*\"\n", Path::new(".")).unwrap();
         assert_eq!(c.syllable_separator, Some('*'));
         assert!(Config::from_toml_str("syllable_separator = \"ab\"\n", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn sanmi_dict_defaults_on_and_can_be_turned_off() {
+        assert!(Config::default().sanmi_dict);
+        let c = Config::from_toml_str("[dict]\nsanmi_dict = false\n", Path::new(".")).unwrap();
+        assert!(!c.sanmi_dict);
     }
 
     #[test]

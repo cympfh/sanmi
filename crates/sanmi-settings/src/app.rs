@@ -76,6 +76,8 @@ struct App {
     add_word: String,
     /// The supplementary dictionary files (None: not read yet).
     extra: Option<sanmi_settings::ExtraStatus>,
+    /// The same for `sanmi-dict.dict`.
+    words: Option<sanmi_settings::ExtraStatus>,
     update: Arc<Mutex<UpdateJob>>,
 }
 
@@ -253,6 +255,7 @@ impl App {
             add_reading: String::new(),
             add_word: String::new(),
             extra: None,
+            words: None,
             update: Arc::new(Mutex::new(UpdateJob::Idle)),
         }
     }
@@ -1105,11 +1108,20 @@ impl App {
                     !running,
                     egui::Button::new(RichText::new("辞書を更新").strong()),
                 )
-                .on_hover_text(sanmi_settings::JA_EXTRA_URL)
+                .on_hover_text(format!(
+                    "{}\n{}",
+                    sanmi_settings::JA_EXTRA_URL,
+                    sanmi_settings::SANMI_DICT_URL
+                ))
                 .clicked()
             {
                 let current = st.active_file().map(|f| (f.version.clone(), f.rev));
-                self.start_update(ui.ctx().clone(), current);
+                let words_current = self
+                    .words
+                    .as_ref()
+                    .and_then(|w| w.active_file())
+                    .map(|f| (f.version.clone(), f.rev));
+                self.start_update(ui.ctx().clone(), current, words_current);
             }
             if running {
                 ui.spinner();
@@ -1117,6 +1129,7 @@ impl App {
             }
             if ui.button("読み直す").clicked() {
                 self.extra = None;
+                self.words = None;
             }
         });
         if let UpdateJob::Done(msg, err) = &job {
@@ -1131,16 +1144,66 @@ impl App {
             )
             .small(),
         );
+        ui.add_space(14.0);
+        self.words_ui(ui);
     }
 
-    fn start_update(&mut self, ctx: egui::Context, current: Option<(String, u32)>) {
+    /// `sanmi-dict.dict`: the user's own word list, with its on/off switch.
+    fn words_ui(&mut self, ui: &mut egui::Ui) {
+        use sanmi_engine::jaextra::{Source, WORDS_FILE_NAME};
+        use sanmi_settings::{format_date, format_version};
+        ui.heading("sanmi-dict (自分用の単語表)");
+        ui.label(
+            "自分で書き足していく単語表です (https://github.com/cympfh/sanmi-dict). \
+             語ごとにコストを持っていて, ほかの辞書の語とコストで混ざって並びます. \
+             ユーザー辞書 (Ctrl+R で登録した単語) はこれより先に出ます.",
+        );
+        ui.checkbox(&mut self.model.sanmi_dict, "sanmi-dict を使う");
+        if self.words.is_none() {
+            let main = Self::main_dictionary();
+            self.words = Some(sanmi_settings::extra_status(
+                &Self::install_dir().join(WORDS_FILE_NAME),
+                &self.user_dir().join(WORDS_FILE_NAME),
+                main.as_ref(),
+            ));
+        }
+        let st = self.words.clone().unwrap_or_default();
+        match st.active_file() {
+            Some(f) => {
+                let place = match st.active {
+                    Some(Source::User) => "ダウンロードしたもの",
+                    _ => "インストールしたもの",
+                };
+                ui.label(format!(
+                    "使用中: {place}, 版 {} (rev {}), {} 語, ファイルの日付 {}",
+                    format_version(&f.version),
+                    f.rev,
+                    f.entries,
+                    format_date(f.modified)
+                ));
+            }
+            None => {
+                ui.colored_label(
+                    WARN,
+                    "まだ入っていません (上の「辞書を更新」で入れられます).",
+                );
+            }
+        }
+    }
+
+    fn start_update(
+        &mut self,
+        ctx: egui::Context,
+        current: Option<(String, u32)>,
+        words_current: Option<(String, u32)>,
+    ) {
         if let Ok(mut j) = self.update.lock() {
             *j = UpdateJob::Running;
         }
         let job = self.update.clone();
         let dir = self.user_dir();
         std::thread::spawn(move || {
-            let result = run_update(&dir, current);
+            let result = run_update(&dir, current, words_current);
             if let Ok(mut j) = job.lock() {
                 *j = match result {
                     Ok(msg) => UpdateJob::Done(msg, false),
@@ -1150,6 +1213,7 @@ impl App {
             ctx.request_repaint();
         });
         self.extra = None;
+        self.words = None;
     }
 
     fn close_modal(&mut self, ctx: &egui::Context) {
@@ -1220,32 +1284,67 @@ fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
     .map_err(|e| format!("ダウンロードできませんでした ({})", e.message()))
 }
 
-/// 辞書を更新: fetch the dictionary and its checksum, check, install.
-fn run_update(dir: &std::path::Path, current: Option<(String, u32)>) -> Result<String, String> {
-    use sanmi_settings::{format_version, UpdateOutcome, JA_EXTRA_URL};
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let part = dir.join("sanmi-ja-extra.dict.part");
-    let sum_part = dir.join("sanmi-ja-extra.dict.sha256.part");
+/// Fetches one dictionary and its checksum, checks and installs it.
+fn update_one(
+    dir: &std::path::Path,
+    file_name: &str,
+    url: &str,
+    current: Option<(String, u32)>,
+) -> Result<sanmi_settings::UpdateOutcome, String> {
+    let part = dir.join(format!("{file_name}.part"));
+    let sum_part = dir.join(format!("{file_name}.sha256.part"));
     let result = (|| {
-        download(&format!("{JA_EXTRA_URL}.sha256"), &sum_part)?;
-        download(JA_EXTRA_URL, &part)?;
+        download(&format!("{url}.sha256"), &sum_part)?;
+        download(url, &part)?;
         let sum = std::fs::read_to_string(&sum_part).map_err(|e| e.to_string())?;
         let bytes = std::fs::read(&part).map_err(|e| e.to_string())?;
         let main = App::main_dictionary();
-        sanmi_settings::apply_update(dir, &bytes, Some(&sum), current, main.as_ref())
+        sanmi_settings::apply_update_as(dir, file_name, &bytes, Some(&sum), current, main.as_ref())
     })();
     let _ = std::fs::remove_file(&part);
     let _ = std::fs::remove_file(&sum_part);
-    match result? {
-        UpdateOutcome::Installed(v, rev) => Ok(format!(
-            "版 {} (rev {rev}) に更新しました. 数秒で変換に使われます.",
-            format_version(&v)
-        )),
-        UpdateOutcome::UpToDate(v) => Ok(format!(
-            "最新です (公開されている版 {} は使用中のものより新しくありません).",
-            format_version(&v)
-        )),
+    result
+}
+
+/// 辞書を更新: SudachiDict's supplementary dictionary and the sanmi-dict
+/// word list. A failure of one does not stop the other; the message names
+/// both. An error only if both failed.
+fn run_update(
+    dir: &std::path::Path,
+    current: Option<(String, u32)>,
+    words_current: Option<(String, u32)>,
+) -> Result<String, String> {
+    use sanmi_engine::jaextra::{FILE_NAME, WORDS_FILE_NAME};
+    use sanmi_settings::{format_version, UpdateOutcome, JA_EXTRA_URL, SANMI_DICT_URL};
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let describe = |label: &str, r: &Result<UpdateOutcome, String>| match r {
+        Ok(UpdateOutcome::Installed(v, rev)) => format!(
+            "{label}: 版 {} (rev {rev}) に更新しました.",
+            format_version(v)
+        ),
+        Ok(UpdateOutcome::UpToDate(v)) => format!(
+            "{label}: 最新です (公開されている版 {} は使用中のものより新しくありません).",
+            format_version(v)
+        ),
+        Err(e) => format!("{label}: {e}"),
+    };
+    let a = update_one(dir, FILE_NAME, JA_EXTRA_URL, current);
+    let b = update_one(dir, WORDS_FILE_NAME, SANMI_DICT_URL, words_current);
+    let msg = format!(
+        "{}\n{}",
+        describe("追加辞書", &a),
+        describe("sanmi-dict", &b)
+    );
+    if a.is_err() && b.is_err() {
+        return Err(msg);
     }
+    let changed = matches!(a, Ok(UpdateOutcome::Installed(..)))
+        || matches!(b, Ok(UpdateOutcome::Installed(..)));
+    Ok(if changed {
+        format!("{msg}\n数秒で変換に使われます.")
+    } else {
+        msg
+    })
 }
 
 impl eframe::App for App {

@@ -50,6 +50,15 @@ enabled = true
 [taskbar]
 mode_indicator = true
 
+# The sanmi-dict word list (your own words, https://github.com/cympfh/sanmi-dict):
+# 辞書を更新 in the settings screen downloads it into
+# %APPDATA%\sanmi\sanmi-dict.dict. Each word has its own cost and is
+# merged with the other dictionaries by score; your user dictionary comes
+# before all of them.
+# false: do not use it (the file is kept).
+[dict]
+sanmi_dict = true
+
 # User dictionary: words you register (Ctrl+R while typing, or the
 # settings screen) are kept in %APPDATA%\sanmi\user_dict.tsv. They always
 # come first for their reading, are never forgotten, and work even with
