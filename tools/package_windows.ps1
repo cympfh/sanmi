@@ -36,7 +36,7 @@ Copy-Need (Join-Path $root 'target/release/sanmi.dll')
 Copy-Need (Join-Path $root 'target/release/sanmi-settings.exe')
 Copy-Need (Join-Path $root 'assets/icon/sanmi.ico')
 Get-ChildItem (Join-Path $root 'scripts') -Filter *.ps1 | ForEach-Object { Copy-Need $_.FullName }
-Copy-Need (Join-Path $root 'scripts/launch-install.cmd')
+Get-ChildItem (Join-Path $root 'scripts') -Filter *.cmd | ForEach-Object { Copy-Need $_.FullName }
 Copy-Need (Join-Path $root 'tools/smoke/smoke.ps1')
 Copy-Need (Join-Path $root 'config/default.toml')
 Copy-Need (Join-Path $root 'crates/sanmi-engine/data/gogyo.txt')

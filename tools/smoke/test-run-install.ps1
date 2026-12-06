@@ -5,7 +5,8 @@
 .DESCRIPTION
     Does not install anything and does not prompt for UAC. Creates a fake
     "previous" folder with a dummy sanmi.dll and calls install.ps1 the same
-    way rollback does (install.ps1 -Source <dir> -CheckSource). Also checks
+    way run-rollback.ps1 does (install.ps1 -Source <dir> -CheckSource), and
+    also calls run-rollback.ps1 -Previous <dir> -CheckSource. Also checks
     that the old array splat (which made rollback fail) is rejected.
 
     Exit 0 on success, 1 on failure. Run from CI on windows-latest.
@@ -39,7 +40,7 @@ $failed = $false
 function Fail([string]$msg) { $script:failed = $true; Write-Host "FAIL: $msg" -ForegroundColor Red }
 function Ok([string]$msg) { Write-Host "ok: $msg" -ForegroundColor Green }
 
-# 1. The way run-install.ps1 now calls rollback: a named -Source.
+# 1. The way run-rollback.ps1 calls install.ps1: a named -Source.
 $out = & $install -Source $prev -CheckSource 2>&1
 $code = $LASTEXITCODE
 $resolved = ($out | Out-String).Trim()
@@ -77,6 +78,47 @@ if ($code -eq 0 -and -not $oldError) {
         Ok "old array splat failed as expected: $msg"
     }
 }
+
+# 3. run-rollback.ps1 -CheckSource uses the same named -Source (no UAC).
+$rollback = Join-Path $root 'scripts\run-rollback.ps1'
+if (-not (Test-Path -LiteralPath $rollback)) {
+    foreach ($c in @(
+        (Join-Path (Split-Path -Parent $install) 'run-rollback.ps1'),
+        (Join-Path $here '..\..\scripts\run-rollback.ps1'),
+        (Join-Path $here 'run-rollback.ps1')
+    )) {
+        if (Test-Path -LiteralPath $c) { $rollback = (Resolve-Path -LiteralPath $c).Path; break }
+    }
+}
+if (-not (Test-Path -LiteralPath $rollback)) {
+    Fail "run-rollback.ps1 not found (looked from $PSScriptRoot)"
+} else {
+    $rbOut = & $rollback -Previous $prev -CheckSource 2>&1
+    $rbCode = $LASTEXITCODE
+    $rbResolved = ($rbOut | Out-String).Trim()
+    $expect = (Resolve-Path (Join-Path $prev 'sanmi.dll')).Path
+    if ($rbCode -ne 0) { Fail "run-rollback -CheckSource exited $rbCode : $rbOut" }
+    elseif ($rbResolved -ne $expect -and $rbResolved -ne (Join-Path $prev 'sanmi.dll')) {
+        Fail "run-rollback -CheckSource printed '$rbResolved', expected '$expect'"
+    } else { Ok "run-rollback -CheckSource binds and resolves sanmi.dll" }
+}
+
+# 4. Missing previous folder is rejected without elevation.
+$missing = Join-Path $work 'no-such-previous'
+$missOut = $null
+$missCode = 0
+$missError = $null
+try {
+    $missOut = & $rollback -Previous $missing -CheckSource 2>&1
+    $missCode = $LASTEXITCODE
+    if ($null -eq $missCode) { $missCode = 0 }
+} catch {
+    $missError = "$_"
+    $missCode = 1
+}
+if ($missCode -eq 0 -and -not $missError) {
+    Fail "run-rollback -CheckSource unexpectedly succeeded with a missing previous folder: $missOut"
+} else { Ok "run-rollback -CheckSource rejects a missing previous folder without UAC" }
 
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { exit 1 }

@@ -104,7 +104,7 @@ cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.di
 
 A tag `vX.Y.Z` builds the same set and publishes it as a [GitHub Release](https://github.com/cympfh/sanmi/releases) (`sanmi-X.Y.Z-windows-x64.zip`, with SHA-256). The procedure is in [docs/release.md](docs/release.md). CI also uploads a `sanmi-windows-x64` artifact on every push to main.
 
-Tests: [docs/testing.md](docs/testing.md) (Japanese). `crates/sanmi-tsf/src/flow_tests.rs` replays key sequences through the TSF-side logic against a mock document on every PR; `tools/smoke/smoke.ps1` types into a fresh window on a real Windows machine right after install.
+Tests: [docs/testing.md](docs/testing.md) (Japanese). `crates/sanmi-tsf/src/flow_tests.rs` replays key sequences through the TSF-side logic against a mock document on every PR; `tools/smoke/smoke.ps1` is an on-demand real-machine test that types into a fresh window (it is not run by the installer).
 
 ## Install (Windows, x64)
 
@@ -117,12 +117,12 @@ Registering a TSF text service needs administrator rights once; there is no full
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   One UAC prompt appears. The DLL goes to `%ProgramFiles%\sanmi`, settings to `%APPDATA%\sanmi\config.toml`.
+   One UAC prompt appears. The DLL goes to `%ProgramFiles%\sanmi`, settings to `%APPDATA%\sanmi\config.toml`. A loaded file is renamed to `*.old-<timestamp>`; the newest previous copy of each file is kept, and older copies are deleted (or on the next reboot if they are still in use).
 3. Press Win+Space and pick sanmi (listed under Japanese). Restart apps that were already open.
 
 Uninstall with `.\uninstall.ps1` (add `-Purge` / `-p` to delete `%APPDATA%\sanmi`).
 
-On a test machine, `launch-install.cmd` (in the artifact) installs, runs the smoke test (types into a test window for a few seconds) and, if it fails, reinstalls the previous build. Skip the smoke test with `launch-install.cmd -NoSmoke`. See [docs/testing.md](docs/testing.md).
+On a test machine, `launch-install.cmd` (in the artifact) saves the current build to `previous\` and installs (one UAC prompt). It does not type into a window. To smoke-test later, run `smoke.cmd` (no admin; writes `smoke.json`). To restore the saved build, run `rollback.cmd`. See [docs/testing.md](docs/testing.md).
 
 ## Settings
 
