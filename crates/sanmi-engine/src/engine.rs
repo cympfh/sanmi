@@ -17,6 +17,7 @@ use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
 use crate::learn::{SharedLearner, Snapshot, WordIndex};
+use crate::numerals;
 use crate::userdict::SharedUserDict;
 use crate::zh::{ZhDictionary, ZhLattice};
 
@@ -852,16 +853,23 @@ impl Engine {
             return None;
         }
         let user = self.user_snapshot();
-        crate::convert::candidates_full(
+        let typed = view.to_string();
+        let mut cands = crate::convert::candidates_full(
             self.dict.as_deref(),
             &view,
             self.layouts.japanese.table.as_ref(),
-            1,
+            8,
             user.as_deref().map(|u| &u.japanese),
             self.ja_extra.as_deref(),
         )
-        .into_iter()
-        .next()
+        .into_iter();
+        // A digit run's first candidate is the digits themselves, which
+        // `useful` would drop; show the positional numeral instead.
+        if numerals::is_digit_run(&typed) {
+            cands.find(|s| s != &typed)
+        } else {
+            cands.next()
+        }
     }
 
     /// The first candidate Ctrl+K would produce for the current keys.
@@ -870,20 +878,19 @@ impl Engine {
         if pinyin.is_empty() {
             return None;
         }
-        // `convert(..., 1)` always appends the raw letters and would evict
-        // the real 1-best (that is how the candidate list keeps a raw
-        // fallback). Ask for 2 and keep the first; `useful` drops it if it
-        // is the raw letters.
+        // Skip the typed letters (always among the candidates, and first
+        // for a digit run) so the hint can show a numeral or a dictionary
+        // word. `useful` also drops a result that equals the raw keys.
         let user = self.user_snapshot();
         crate::zh::convert_user(
             self.zh_dict.as_deref(),
             &pinyin,
-            2,
+            8,
             self.syllable_separator,
             user.as_deref().map(|u| &u.chinese),
         )
         .into_iter()
-        .next()
+        .find(|s| s != &pinyin)
     }
 
     /// The text that ends up in the document when the composition is
@@ -1543,6 +1550,40 @@ fn select_text(seg: &mut Segment, text: String) {
     }
 }
 
+fn is_digit_unit(g: &InputGraph, i: usize) -> bool {
+    g.units
+        .get(i)
+        .is_some_and(|u| u.text.len() == 1 && u.text.as_bytes()[0].is_ascii_digit())
+}
+
+/// Keeps each ASCII-digit run as its own phrase, even when the lattice
+/// merged it with neighbouring unknown units.
+fn split_digit_spans(
+    g: &InputGraph,
+    spans: Vec<(usize, usize, Option<String>)>,
+) -> Vec<(usize, usize, Option<String>)> {
+    let mut out = Vec::new();
+    for (s, e, first) in spans {
+        let parts = numerals::split_digit_runs(s, e, |i| is_digit_unit(g, i));
+        if parts.len() == 1 {
+            out.push((s, e, first));
+        } else {
+            out.extend(parts.into_iter().map(|(a, b)| (a, b, None)));
+        }
+    }
+    out
+}
+
+fn split_zh_digit_spans(
+    zh: &crate::zh::ZhLattice,
+    start: usize,
+    end: usize,
+) -> Vec<(usize, usize)> {
+    numerals::split_digit_runs(start, end, |i| {
+        zh.input_char(i).is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
 /// Splits units `start..end` into phrases with their candidates. Without a
 /// dictionary the range is one phrase offering kana.
 fn segment_range(
@@ -1566,6 +1607,7 @@ fn segment_range(
             .map(|p| (p.start, p.end, Some(p.text)))
             .collect()
     };
+    let spans = split_digit_spans(&c.graph, spans);
     spans
         .into_iter()
         .map(|(s, e, first)| {
@@ -1597,6 +1639,7 @@ fn zh_segments(c: &Conversion, start: usize, end: usize) -> Vec<Segment> {
     };
     zh.phrases(start, end)
         .into_iter()
+        .flat_map(|(s, e)| split_zh_digit_spans(zh, s, e))
         .map(|(s, e)| {
             let mut seg = Segment {
                 start: s,
@@ -2674,5 +2717,78 @@ mod tests {
         e.reset();
         typed(&mut e, "boin");
         assert_eq!(e.handle_key(&ctrl('j')), converted("母音"));
+    }
+
+    #[test]
+    fn digits_start_and_stay_in_the_composition() {
+        let mut e = romaji_fixture();
+        assert_eq!(typed(&mut e, "123"), update("123"));
+        assert_eq!(e.composition().raw_string(), "123");
+        typed(&mut e, "gatsu");
+        assert_eq!(e.display(), "123gatsu");
+        assert_eq!(e.views().japanese.to_string(), "123がつ");
+    }
+
+    #[test]
+    fn ctrl_j_on_digits_keeps_arabic_first() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "123");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("123"));
+        let cands = e.conversion().unwrap().candidates().to_vec();
+        assert_eq!(
+            &cands[..5],
+            ["123", "百二十三", "一二三", "１２３", "壱百弐拾参"]
+        );
+        assert_eq!(e.handle_key(&ctrl('j')), converted("百二十三"));
+        assert_eq!(enter(&mut e), "百二十三");
+    }
+
+    #[test]
+    fn ctrl_k_on_digits_keeps_arabic_first() {
+        let mut e = zh_engine();
+        typed(&mut e, "123");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("123"));
+        let cands = e.conversion().unwrap().candidates().to_vec();
+        assert_eq!(&cands[..4], ["123", "一百二十三", "一二三", "壹佰贰拾叁"]);
+        assert_eq!(e.handle_key(&ctrl('k')), converted("一百二十三"));
+    }
+
+    #[test]
+    fn digit_run_in_a_japanese_sentence_stays_digits() {
+        let mut e = romaji_fixture();
+        typed(&mut e, "3gatsu");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("3月"));
+        let segs = texts(&e);
+        assert_eq!(segs[0], ("3".to_string(), true));
+        assert_eq!(e.conversion().unwrap().segments[0].candidates[1], "三");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("三月"));
+    }
+
+    #[test]
+    fn digit_run_in_a_chinese_sentence_stays_digits() {
+        let mut e = zh_engine();
+        typed(&mut e, "3yue");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("3月"));
+        assert_eq!(e.handle_key(&ctrl('k')), converted("三月"));
+    }
+
+    #[test]
+    fn numeral_hints_show_positional_forms() {
+        let mut e = with_both_fixtures();
+        typed(&mut e, "123");
+        assert_eq!(e.display(), "123");
+        let h = e.hints(false);
+        assert_eq!(h.below.as_deref(), Some("百二十三"));
+        assert_eq!(h.above.as_deref(), Some("一百二十三"));
+        assert_eq!(enter(&mut e), "123");
+        assert!(e.hints(false).is_empty());
+    }
+
+    #[test]
+    fn chinese_keeps_a_decimal_point_as_a_dot() {
+        let mut e = zh_engine();
+        typed(&mut e, "12.3");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("12.3"));
+        assert!(!e.display().contains('。'));
     }
 }

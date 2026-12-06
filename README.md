@@ -17,6 +17,7 @@ sanmi is **x64 (64-bit) only**.
 - Space is only a space. It never converts. It keeps the letters as typed (or the conversion) and types a space after them.
 - Enter commits the letters as typed (or the conversion).
 - The word being typed (since the last space) is what a conversion key converts.
+- A run of digits stays in the composition (it can also start one). Ctrl+J / Ctrl+K offer numeral candidates, with the typed digits first: Japanese `123`, `百二十三`, `一二三`, `１２３`, `壱百弐拾参`; Chinese `123`, `一百二十三`, `一二三`, `壹佰贰拾叁`. In a sentence the digits stay as digits (`3` + `gatsu` → `3月`); the other forms are candidates of that phrase. The floating hints show the positional numeral (`百二十三` / `一百二十三`). Numbers longer than 京 (Japanese) or 兆 (Chinese), and leading zeros other than `0`, only offer digit-by-digit and (in Japanese) full-width forms. Decimals and commas are left as typed.
 - While Shift is held, the composition shows the kana reading instead (configurable: `display_default = "raw"` / `"kana"`, `shift_preview = true`).
 
 | Key (default) | While composing |

@@ -402,6 +402,7 @@ fn ja_dict() -> Arc<Dictionary> {
     b.add("へんかん", 1, 1, 1000, "変換");
     b.add("する", 3, 3, 500, "する");
     b.add("こんにちわ", 1, 1, 1000, "今日わ");
+    b.add("がつ", 1, 1, 800, "月");
     Arc::new(Dictionary::from_bytes(b.build().unwrap()).unwrap())
 }
 
@@ -417,6 +418,7 @@ fn zh_dict() -> Arc<ZhDictionary> {
         ("bei", 800, "被"),
         ("jing", 900, "经"),
         ("a", 300, "啊"),
+        ("yue", 700, "月"),
     ] {
         let syl: Vec<&str> = r.split(' ').collect();
         b.add(&syl, c, s);
@@ -1053,4 +1055,49 @@ fn ctrl_n_inside_registration() {
         "こんにちわ",
         "感じに変換する"
     ));
+}
+
+#[test]
+fn digits_are_composed_and_ctrl_j_keeps_them_first() {
+    let mut i = ime();
+    i.typ("123");
+    i.assert_doc("", Some("123"));
+    i.ctrl('j');
+    i.assert_doc("", Some("123"));
+    i.ctrl('n');
+    i.assert_doc("", Some("百二十三"));
+    i.key(Key::Enter);
+    i.assert_doc("百二十三", None);
+}
+
+#[test]
+fn ctrl_k_on_digits_keeps_arabic_first() {
+    let mut i = ime();
+    i.typ("123").ctrl('k');
+    i.assert_doc("", Some("123"));
+    i.ctrl('n');
+    i.assert_doc("", Some("一百二十三"));
+    i.key(Key::Enter);
+    i.assert_doc("一百二十三", None);
+}
+
+#[test]
+fn digit_run_with_text_stays_digits_until_cycled() {
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    i.typ("3gatsu").ctrl('j');
+    i.assert_doc("", Some("3月"));
+    i.ctrl('n');
+    i.assert_doc("", Some("三月"));
+    i.key(Key::Enter);
+    i.assert_doc("三月", None);
+}
+
+#[test]
+fn numeral_hints_stay_out_of_the_document() {
+    let mut i = ime();
+    i.typ("123");
+    i.assert_doc("", Some("123"));
+    assert!(i.app.hints_shown);
+    i.key(Key::Enter);
+    i.assert_doc("123", None);
 }

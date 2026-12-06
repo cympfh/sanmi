@@ -394,7 +394,10 @@ $cases = @(
     @{ name = 'the registered word is the first candidate'; steps = @("text:$jaWord", 'key:ja', 'key:commit'); expect = '^abc$' },
     @{ name = 'Ctrl+R then Escape keeps the composition'; steps = @('text:qwer', 'key:reg', 'text:x', 'key:cancel', 'key:commit');
        expect = '^qwer$' },
-    @{ name = 'Ctrl+N picks the next candidate'; steps = @('text:teh', 'key:en', 'key:next', 'key:commit'); expect = '^the$' }
+    @{ name = 'Ctrl+N picks the next candidate'; steps = @('text:teh', 'key:en', 'key:next', 'key:commit'); expect = '^the$' },
+    @{ name = 'digits stay as digits on Ctrl+J'; steps = @('text:123', 'key:ja', 'key:commit'); expect = '^123$' },
+    @{ name = 'Ctrl+J next candidate is positional kanji'; steps = @('text:123', 'key:ja', 'key:next', 'key:commit');
+       expect = '^' + [char]0x767E + [char]0x4E8C + [char]0x5341 + [char]0x4E09 + '$' }
 )
 
 # --- helpers per target ----------------------------------------------------------

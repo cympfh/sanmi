@@ -14,6 +14,7 @@ use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH};
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 use crate::learn::WordIndex;
+use crate::numerals;
 
 /// Longest key string in a letter run treated as one wildcard.
 const MAX_KEYS_PER_SLOT: usize = 4;
@@ -574,8 +575,8 @@ pub fn span_candidates(
         push(typed.clone(), &mut out);
         push(to_katakana(&typed), &mut out);
     }
-    push(typed, &mut out);
-    out
+    push(typed.clone(), &mut out);
+    numerals::merge_ja(&typed, out)
 }
 
 /// Candidate strings for the input: dictionary conversion (if a dictionary
@@ -628,8 +629,9 @@ pub fn candidates_full(
             push(to_katakana(&k), &mut out);
         }
     }
-    push(view.to_string(), &mut out);
-    out
+    let typed = view.to_string();
+    push(typed.clone(), &mut out);
+    numerals::merge_ja(&typed, out)
 }
 
 #[cfg(test)]
@@ -667,6 +669,7 @@ pub(crate) mod tests {
         b.add("かな", 1, 1, 1000, "仮名");
         b.add("ぼいん", 1, 1, 1000, "母音");
         b.add("びん", 1, 1, 800, "瓶");
+        b.add("がつ", 1, 1, 800, "月");
         Dictionary::from_bytes(b.build().unwrap()).unwrap()
     }
 
