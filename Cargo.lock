@@ -1681,14 +1681,14 @@ dependencies = [
 
 [[package]]
 name = "sanmi-dictgen"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "sanmi-engine",
 ]
 
 [[package]]
 name = "sanmi-engine"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "fst",
  "memmap2",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "sanmi-settings"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -1712,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "sanmi-tsf"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "embed-resource",
  "sanmi-engine",
