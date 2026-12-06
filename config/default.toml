@@ -42,6 +42,11 @@ hint = "ja+zh"
 [learning]
 enabled = true
 
+# User dictionary: words you register (Ctrl+R while typing, or the
+# settings screen) are kept in %APPDATA%\sanmi\user_dict.tsv. They always
+# come first for their reading, are never forgotten, and work even with
+# learning off. Registered English words are never spell-corrected.
+
 # ---------------------------------------------------------------------------
 # Per-language layouts
 #
@@ -97,10 +102,11 @@ convert_english  = ["Ctrl+E"]       # turn the word back into the raw letters (l
 commit_english   = ["Shift+Enter"]  # = convert_english then Enter: commit the raw keys
 backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to the keys
 cancel           = ["Escape"]       # discard the composition; while converting: back to the keys
+register         = ["Ctrl+R"]       # register the word being typed in the user dictionary (type the word, Enter)
 
 # Only while converting (otherwise these keys type / do nothing as usual):
-next_candidate   = ["Down", "Tab"]        # next candidate of the focused phrase
-prev_candidate   = ["Up", "Shift+Tab"]    # previous candidate
+next_candidate   = ["Down", "Tab", "Ctrl+N"]       # next candidate of the focused phrase
+prev_candidate   = ["Up", "Shift+Tab", "Ctrl+P"]  # previous candidate
 focus_next       = ["Right"]              # focus the next phrase
 focus_prev       = ["Left"]               # focus the previous phrase
 extend_segment   = ["Shift+Right"]        # make the focused phrase longer

@@ -18,8 +18,8 @@ use std::sync::Arc;
 use sanmi_engine::dict::{Builder, FLAG_ATTACH};
 use sanmi_engine::zh::ZhBuilder;
 use sanmi_engine::{
-    Config, Dictionary, EnDictionary, Engine, Key, KeyEvent, Learner, Modifiers, Response,
-    SegmentView, ZhDictionary,
+    Config, Dictionary, EnDictionary, Engine, Key, KeyEvent, Language, Learner, Modifiers,
+    Response, SegmentView, UserDict, ZhDictionary,
 };
 
 use crate::flow::{self, Document, Style};
@@ -178,7 +178,7 @@ impl Document for View<'_> {
     }
 
     fn final_text(&self) -> Option<String> {
-        Some(self.engine.display())
+        Some(self.engine.final_text())
     }
 
     fn learn_and_reset_engine(&mut self) {
@@ -328,6 +328,12 @@ impl Ime {
 
     /// The application ends the composition: `OnCompositionTerminated`.
     fn app_terminates(&mut self) {
+        // service.rs: a registration line is replaced by what was shown
+        // before Ctrl+R.
+        if self.engine.is_registering() {
+            let text = self.engine.final_text();
+            let _ = self.view().set_composition_text(&text, Style::Committed);
+        }
         self.app.comp = None;
         self.app.style = None;
         self.app.segments = None;
@@ -364,7 +370,10 @@ fn ctrl(c: char) -> KeyEvent {
 }
 
 fn is_conversion_chord(ev: &KeyEvent) -> bool {
-    matches!(ev.key, Key::Char('j' | 'k' | 'e' | 'i' | 'o'))
+    matches!(
+        ev.key,
+        Key::Char('j' | 'k' | 'e' | 'i' | 'o' | 'r' | 'n' | 'p')
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +442,7 @@ fn ime_with(toml: &str) -> Ime {
     e.set_dictionary(Some(ja_dict()));
     e.set_chinese_dictionary(Some(zh_dict()));
     e.set_english_dictionary(Some(en_dict()));
+    e.set_user_dict(Some(UserDict::in_memory().shared()));
     Ime::new(e)
 }
 
@@ -847,4 +857,189 @@ fn chosen_candidates_are_learned_however_the_conversion_ends() {
         i.assert_ok();
         assert_eq!(i.app.composition().as_deref(), Some("感じ"), "{name}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// User dictionary: Ctrl+R registration, and Ctrl+N / Ctrl+P
+// ---------------------------------------------------------------------------
+
+fn registered(i: &Ime, lang: Language, reading: &str, word: &str) -> bool {
+    i.engine
+        .user_dict()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .entries()
+        .contains(lang, reading, word)
+}
+
+#[test]
+fn ctrl_r_registers_and_commits_only_the_word() {
+    let mut i = ime();
+    i.app.strict_caret = true;
+    i.typ("ok ").typ(KONNICHIWA);
+    i.ctrl('r');
+    i.assert_doc("ok ", Some("[登録] こんにちわ："));
+    assert_eq!(i.app.compositions_started, 2);
+    // The word is typed with the usual keys; pieces it commits stay in
+    // the registration line.
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j');
+    i.assert_doc("ok ", Some("[登録] こんにちわ：漢字に変換する"));
+    assert_eq!(i.app.style, Some(Style::Segment));
+    // Mid-word Space types a space into the word, not the document.
+    i.key(Key::Space).typ("x");
+    i.assert_doc("ok ", Some("[登録] こんにちわ：漢字に変換する x"));
+    i.key(Key::Enter);
+    i.assert_doc("ok 漢字に変換する x", None);
+    assert!(registered(
+        &i,
+        Language::Japanese,
+        "こんにちわ",
+        "漢字に変換する x"
+    ));
+    let text: String = i.app.text.iter().collect();
+    assert!(!text.contains('['), "{text:?}");
+    // From now on it is the first candidate.
+    i.typ(" ").typ(KONNICHIWA).ctrl('j');
+    i.assert_doc("ok 漢字に変換する x ", Some("漢字に変換する x"));
+    i.key(Key::Enter);
+    assert!(i.app.shortcuts.is_empty(), "{:?}", i.app.shortcuts);
+}
+
+#[test]
+fn ctrl_r_escape_restores_the_composition() {
+    let mut i = ime();
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j').key(Key::Down);
+    i.assert_doc("", Some("感じに変換する"));
+    i.ctrl('r');
+    i.assert_doc("", Some("[登録] かんじにへんかんする："));
+    i.typ("abc");
+    i.key(Key::Escape);
+    i.assert_doc("", Some("感じに変換する"));
+    assert_eq!(i.app.style, Some(Style::Segment));
+    assert!(i.app.candidates_shown);
+    i.key(Key::Enter);
+    i.assert_doc("感じに変換する", None);
+    assert!(i.engine.user_dict().unwrap().lock().unwrap().is_empty());
+}
+
+#[test]
+fn ctrl_r_without_composition_goes_to_the_application() {
+    let mut i = ime();
+    i.ctrl('r');
+    i.assert_doc("", None);
+    assert_eq!(i.app.shortcuts, ["Char('r')"]);
+    i.typ("ab").key(Key::Enter).ctrl('r');
+    assert_eq!(i.app.shortcuts, ["Char('r')", "Char('r')"]);
+    i.assert_doc("ab", None);
+}
+
+#[test]
+fn registration_keeps_every_key_away_from_the_application() {
+    let mut i = ime();
+    i.typ("a").ctrl('r');
+    for c in ['a', 'c', 'v', 'z', 's', 'n', 'p'] {
+        i.ctrl(c);
+    }
+    i.key(Key::Home).key(Key::Delete).key(Key::LAlt);
+    i.assert_doc("", Some("[登録] あ："));
+    assert!(i.app.shortcuts.is_empty(), "{:?}", i.app.shortcuts);
+    // Backspace with nothing typed does not touch the document either.
+    i.key(Key::Backspace).key(Key::Backspace);
+    i.assert_doc("", Some("[登録] あ："));
+    i.key(Key::Escape);
+    i.assert_doc("", Some("a"));
+}
+
+#[test]
+fn focus_loss_during_registration_keeps_the_old_composition() {
+    let mut i = ime();
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j');
+    i.ctrl('r').typ("xyz");
+    i.focus_lost();
+    i.assert_doc("漢字に変換する", None);
+    assert!(!i.engine.is_registering());
+    // The application ending it: the same.
+    i.typ(" abc").ctrl('r').typ("q");
+    i.app_terminates();
+    i.assert_doc("漢字に変換する abc", None);
+    assert!(!i.engine.is_composing());
+}
+
+#[test]
+fn chinese_and_english_registration() {
+    let mut i = ime();
+    i.typ("sanmi").ctrl('k').ctrl('r');
+    i.assert_doc("", Some("[登録 中] sanmi："));
+    i.typ("nihao").ctrl('k').key(Key::Enter);
+    i.assert_doc("你好", None);
+    assert!(registered(&i, Language::Chinese, "sanmi", "你好"));
+    // English: starts from the spelling, Enter registers it as is.
+    i.typ(" teh").ctrl('e').ctrl('r');
+    i.assert_doc("你好 ", Some("[登録 英] teh：teh"));
+    i.key(Key::Enter);
+    i.assert_doc("你好 teh", None);
+    i.typ(" teh").ctrl('e').ctrl('e');
+    // Registered: no correction to "the".
+    i.assert_doc("你好 teh ", Some("teh"));
+    i.key(Key::Enter);
+    i.assert_doc("你好 teh teh", None);
+}
+
+#[test]
+fn registration_hint_when_nothing_is_found() {
+    let mut i = ime();
+    i.typ("ahao").ctrl('j');
+    // あかお (gogyo): no dictionary word, kana only.
+    assert!(i.app.hints_shown);
+    assert_eq!(
+        i.engine.hints(false).above.as_deref(),
+        Some("Ctrl+R で登録")
+    );
+    i.key(Key::Escape).key(Key::Escape);
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j');
+    assert!(!i.app.hints_shown);
+    i.key(Key::Enter);
+    i.assert_ok();
+}
+
+#[test]
+fn ctrl_n_and_ctrl_p_choose_candidates() {
+    let mut i = ime();
+    i.typ(KANJI_NI_HENKAN_SURU);
+    // Not converted: eaten, nothing happens (no new window in the app).
+    i.ctrl('n').ctrl('p');
+    i.assert_doc("", Some(KANJI_NI_HENKAN_SURU));
+    i.ctrl('j');
+    i.assert_doc("", Some("漢字に変換する"));
+    i.ctrl('n');
+    i.assert_doc("", Some("感じに変換する"));
+    i.ctrl('p');
+    i.assert_doc("", Some("漢字に変換する"));
+    // Tab / Down / Up still do the same.
+    i.key(Key::Tab);
+    i.assert_doc("", Some("感じに変換する"));
+    i.key(Key::Up).key(Key::Down);
+    i.assert_doc("", Some("感じに変換する"));
+    i.key(Key::Enter);
+    i.assert_doc("感じに変換する", None);
+    // Not composing: the application's.
+    i.ctrl('n').ctrl('p');
+    assert_eq!(i.app.shortcuts, ["Char('n')", "Char('p')"]);
+}
+
+#[test]
+fn ctrl_n_inside_registration() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('r');
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j').ctrl('n');
+    i.assert_doc("", Some("[登録] こんにちわ：感じに変換する"));
+    i.key(Key::Enter);
+    i.assert_doc("感じに変換する", None);
+    assert!(registered(
+        &i,
+        Language::Japanese,
+        "こんにちわ",
+        "感じに変換する"
+    ));
 }

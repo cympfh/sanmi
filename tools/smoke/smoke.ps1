@@ -30,9 +30,11 @@
     Key bindings and the Japanese table are read from %APPDATA%\sanmi\config.toml
     (defaults if missing); a case whose binding cannot be typed is skipped.
 
-    This process (and the test window it starts) sets SANMI_HISTORY=none so
-    sanmi neither reads nor writes %APPDATA%\sanmi\history. The user's
-    config and other processes are not touched.
+    This process (and the test window it starts) sets SANMI_HISTORY=none and
+    SANMI_USER_DICT=none so sanmi neither reads nor writes
+    %APPDATA%\sanmi\history or user_dict.tsv (words registered by the test
+    live only in the test window's memory). The user's config and other
+    processes are not touched.
 
     Exit code: 0 PASS, 1 FAIL, 2 ERROR.
 
@@ -186,8 +188,9 @@ namespace SanmiSmoke {
 # Host window (child process): a RichEdit with TSF, records leaked chords.
 # ---------------------------------------------------------------------------
 if ($HostWindow) {
-    # Do not read or write the user's learning history.
+    # Do not read or write the user's learning history or user dictionary.
     $env:SANMI_HISTORY = 'none'
+    $env:SANMI_USER_DICT = 'none'
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -TypeDefinition $native
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -269,6 +272,7 @@ $report = [ordered]@{
 # Per-process only: the test window inherits this. Other apps keep the
 # user's history file. Must be set before the IME is loaded.
 $env:SANMI_HISTORY = 'none'
+$env:SANMI_USER_DICT = 'none'
 
 # --- settings (key bindings, Japanese table) -------------------------------
 function Get-Binding([string]$text, [string]$name, [string]$default) {
@@ -290,7 +294,13 @@ $keys = @{
     raw    = Get-Binding $configText 'commit_english' 'Shift+Enter'
     bs     = Get-Binding $configText 'backspace' 'Backspace'
     cancel = Get-Binding $configText 'cancel' 'Escape'
+    reg    = Get-Binding $configText 'register' 'Ctrl+R'
+    next   = $null
 }
+# Ctrl+N (next candidate) only if it is bound: the default, or listed.
+$nextLine = [regex]::Match($configText, '(?m)^\s*next_candidate\s*=\s*\[([^\]]*)\]')
+$oldNext = $nextLine.Success -and $nextLine.Groups[1].Value -match '^\s*"Down"\s*,\s*"Tab"\s*$'
+if (-not $nextLine.Success -or $oldNext -or $nextLine.Groups[1].Value -match '"Ctrl\+N"') { $keys.next = 'Ctrl+N' }
 $tableMatch = [regex]::Match($configText, '(?m)^\s*table\s*=\s*"([^"]+)"')
 $romaji = $tableMatch.Success -and $tableMatch.Groups[1].Value -match 'romaji'
 $kanaDisplay = [regex]::IsMatch($configText, '(?m)^\s*display_default\s*=\s*"kana"')
@@ -347,6 +357,7 @@ function Send-Text([string]$s) {
 # steps: 'text:<letters>' | 'key:<name in $keys>' | 'vk:<Enter|...>' | 'check:<regex>' (mid-composition line)
 $hk = [char]0xFF7A + [char]0xFF9D + [char]0xFF86 + [char]0xFF81 + [char]0xFF9C   # half-width ko n ni chi wa
 $fk = [char]0x30B3 + [char]0x30F3 + [char]0x30CB + [char]0x30C1 + [char]0x30EF   # full-width ko n ni chi wa
+$regMark = '\[' + [char]0x767B + [char]0x9332 + '\]'   # the registration mark (toroku)
 $midRaw = if ($kanaDisplay) { '^[^\x00-\x7F(]+$' } else { '^' + [regex]::Escape($jaWord) + '$' }
 $cases = @(
     @{ name = 'raw english, spaces, Enter'; steps = @('text:hello world nihao', 'key:commit'); expect = '^hello world nihao$' },
@@ -362,7 +373,15 @@ $cases = @(
     @{ name = 'English: the correction is a candidate'; steps = @('text:teh', 'key:en', 'key:en', 'key:commit'); expect = '^the$' },
     @{ name = 'Shift+Enter commits the keys'; steps = @('text:nihao', 'key:raw'); expect = '^nihao$' },
     @{ name = 'Backspace and cancel'; steps = @('text:abcd', 'key:bs', 'key:bs', 'text:x', 'key:commit', 'vk:Enter', 'text:zzz', 'key:cancel', 'text:ok', 'key:commit');
-       expect = '^abx$'; extra = '^ok$' }
+       expect = '^abx$'; extra = '^ok$' },
+    # Registration (in memory only: SANMI_USER_DICT=none). The line shows
+    # the registration mark while typing the word; only the word is committed.
+    @{ name = 'Ctrl+R registers and commits only the word'; steps = @("text:$jaWord", 'key:reg', "check:^$regMark", 'text:abc', "check:^$regMark.*abc$", 'key:commit');
+       expect = '^abc$' },
+    @{ name = 'the registered word is the first candidate'; steps = @("text:$jaWord", 'key:ja', 'key:commit'); expect = '^abc$' },
+    @{ name = 'Ctrl+R then Escape keeps the composition'; steps = @('text:qwer', 'key:reg', 'text:x', 'key:cancel', 'key:commit');
+       expect = '^qwer$' },
+    @{ name = 'Ctrl+N picks the next candidate'; steps = @('text:teh', 'key:en', 'key:next', 'key:commit'); expect = '^the$' }
 )
 
 # --- helpers per target ----------------------------------------------------------

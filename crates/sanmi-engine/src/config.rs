@@ -237,6 +237,8 @@ pub struct KeysSection {
     pub prev_page: Vec<String>,
     #[serde(default = "d_convert_katakana")]
     pub convert_katakana: Vec<String>,
+    #[serde(default = "d_register")]
+    pub register: Vec<String>,
     #[serde(default = "d_convert_halfwidth_katakana")]
     pub convert_halfwidth_katakana: Vec<String>,
     /// Old name of `convert_katakana` (still accepted; used when
@@ -270,10 +272,10 @@ fn d_cancel() -> Vec<String> {
     v(&["Escape"])
 }
 fn d_next_candidate() -> Vec<String> {
-    v(&["Down", "Tab"])
+    v(&["Down", "Tab", "Ctrl+N"])
 }
 fn d_prev_candidate() -> Vec<String> {
-    v(&["Up", "Shift+Tab"])
+    v(&["Up", "Shift+Tab", "Ctrl+P"])
 }
 fn d_focus_next() -> Vec<String> {
     v(&["Right"])
@@ -296,6 +298,9 @@ fn d_next_page() -> Vec<String> {
 fn d_prev_page() -> Vec<String> {
     v(&["PageUp"])
 }
+fn d_register() -> Vec<String> {
+    v(&["Ctrl+R"])
+}
 fn d_convert_katakana() -> Vec<String> {
     v(&["Ctrl+I"])
 }
@@ -309,10 +314,17 @@ fn d_convert_halfwidth_katakana() -> Vec<String> {
 const STALE_DEFAULTS: &[(&str, &[&[&str]])] = &[
     ("convert_japanese", &[&["RAlt"]]),
     ("convert_chinese", &[&["LAlt"], &["LAlt", "Ctrl+Space"]]),
-    ("next_candidate", &[&["Down", "Right"], &["Down"]]),
+    (
+        "next_candidate",
+        &[&["Down", "Right"], &["Down"], &["Down", "Tab"]],
+    ),
     (
         "prev_candidate",
-        &[&["Up", "Left", "Shift+Space"], &["Up", "Shift+Space"]],
+        &[
+            &["Up", "Left", "Shift+Space"],
+            &["Up", "Shift+Space"],
+            &["Up", "Shift+Tab"],
+        ],
     ),
 ];
 
@@ -326,7 +338,7 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 
 impl KeysSection {
     /// Names of every configurable action, in the order of `default.toml`.
-    pub const ACTION_NAMES: [&'static str; 18] = [
+    pub const ACTION_NAMES: [&'static str; 19] = [
         "convert_japanese",
         "convert_chinese",
         "convert_english",
@@ -345,6 +357,7 @@ impl KeysSection {
         "select_candidate",
         "next_page",
         "prev_page",
+        "register",
     ];
 
     /// The bindings of the action `name` (one of [`Self::ACTION_NAMES`]).
@@ -368,6 +381,7 @@ impl KeysSection {
             "select_candidate" => &self.select_candidate,
             "next_page" => &self.next_page,
             "prev_page" => &self.prev_page,
+            "register" => &self.register,
             _ => return None,
         })
     }
@@ -426,6 +440,7 @@ impl Default for KeysSection {
             next_page: d_next_page(),
             prev_page: d_prev_page(),
             convert_katakana: d_convert_katakana(),
+            register: d_register(),
             convert_halfwidth_katakana: d_convert_halfwidth_katakana(),
             commit_katakana: None,
         }
@@ -473,6 +488,9 @@ pub enum Action {
     ConvertKatakana,
     /// Like [`Action::ConvertKatakana`], half-width.
     ConvertHalfwidthKatakana,
+    /// Register the composition's reading in the user dictionary: the
+    /// word is typed next (SKK style) and Enter registers and commits it.
+    Register,
 }
 
 impl Action {
@@ -505,7 +523,7 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 17] = [
+        let groups: [(&Vec<String>, Action); 18] = [
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
@@ -522,6 +540,7 @@ impl Bindings {
             (&keys.next_page, Action::NextPage),
             (&keys.prev_page, Action::PrevPage),
             (&keys.convert_katakana, Action::ConvertKatakana),
+            (&keys.register, Action::Register),
             (
                 &keys.convert_halfwidth_katakana,
                 Action::ConvertHalfwidthKatakana,

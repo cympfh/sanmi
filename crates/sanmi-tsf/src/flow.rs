@@ -50,7 +50,8 @@ pub trait Document {
     /// Ends the composition; its text stays in the document (committed).
     fn end_composition(&mut self) -> Result<(), Self::Error>;
     /// What [`Edit::Terminate`] leaves in the document (the engine's
-    /// display text), or `None` without an engine.
+    /// [`final_text`](Engine::final_text): the display text, or what was
+    /// shown before a registration), or `None` without an engine.
     fn final_text(&self) -> Option<String>;
     /// The composition was committed as shown: learn the conversion (if
     /// any), then drop the engine's composition state.
@@ -121,11 +122,13 @@ pub fn apply_edit<D: Document>(doc: &mut D, edit: Edit) -> Result<(), D::Error> 
             Ok(())
         }
         Edit::Segments(segments) => {
-            doc.hide_hints();
             ensure_composition(doc)?;
             let text: String = segments.iter().map(|s| s.text.as_str()).collect();
             doc.set_composition_text(&text, Style::Segment)?;
-            doc.mark_segments(&segments)
+            doc.mark_segments(&segments)?;
+            // Only the "Ctrl+R で登録" hint, when nothing was found.
+            doc.show_hints();
+            Ok(())
         }
         Edit::Commit(text) => {
             doc.hide_hints();

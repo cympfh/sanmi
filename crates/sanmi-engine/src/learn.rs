@@ -54,6 +54,8 @@ const LOCK_WAIT: Duration = Duration::from_millis(1500);
 const IO_RETRY: u32 = 12;
 const IO_RETRY_START: Duration = Duration::from_millis(5);
 const IO_RETRY_MAX: Duration = Duration::from_millis(80);
+/// How well used a registered (user dictionary) word counts as.
+const REGISTERED_COUNT: u32 = 8;
 /// Recency half-life of the ranking score.
 const HALF_LIFE_SECS: f64 = 14.0 * 86_400.0;
 
@@ -87,7 +89,7 @@ pub struct Stat {
 }
 
 /// Whether `s` is storable in the text format (no tabs or line breaks).
-fn clean(s: &str, max_chars: usize) -> bool {
+pub(crate) fn clean(s: &str, max_chars: usize) -> bool {
     !s.is_empty() && s.chars().count() <= max_chars && !s.chars().any(|c| c.is_control())
 }
 
@@ -314,6 +316,20 @@ impl WordIndex {
             .is_some_and(|(k, _)| k.starts_with(prefix))
     }
 
+    /// Makes `surface` the first word of `reading` (a registered word).
+    fn put_first(&mut self, reading: &str, surface: &str) {
+        let v = self.map.entry(reading.to_string()).or_default();
+        v.retain(|w| w.surface != surface);
+        v.insert(
+            0,
+            Word {
+                surface: surface.to_string(),
+                count: REGISTERED_COUNT,
+                score: f64::MAX,
+            },
+        );
+    }
+
     /// Puts the learned surfaces of `reading` first in `candidates`, best
     /// first (adding the ones that are missing).
     pub fn promote(&self, reading: &str, candidates: &mut Vec<String>) {
@@ -322,18 +338,26 @@ impl WordIndex {
             return;
         }
         let mut front: Vec<String> = words.iter().map(|w| w.surface.clone()).collect();
-        front.truncate(5);
+        // Every registered word stays; at most five learned ones.
+        let registered = words.iter().filter(|w| w.score == f64::MAX).count();
+        front.truncate(5.max(registered));
         candidates.retain(|c| !front.contains(c));
         front.append(candidates);
         *candidates = front;
     }
 }
 
-/// Both languages' snapshots.
+/// Both languages' snapshots (plus the English words of the user
+/// dictionary, which only affect Ctrl+E).
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub japanese: WordIndex,
     pub chinese: WordIndex,
+    /// English user-dictionary words by lowercase reading.
+    pub english: WordIndex,
+    /// Lowercase spellings that are registered English words (never
+    /// offered a spelling correction).
+    pub english_words: std::collections::BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -344,9 +368,28 @@ impl Snapshot {
             Language::English => None,
         }
     }
+
+    /// This snapshot with the user dictionary's words on top: each is
+    /// the first surface of its reading (newest registration first) and
+    /// counts as well used, so the lattices also prefer it inside longer
+    /// input.
+    pub fn with_registered(&self, entries: &crate::userdict::Entries) -> Snapshot {
+        let mut s = self.clone();
+        for e in entries.iter() {
+            match e.lang {
+                Language::Japanese => s.japanese.put_first(&e.reading, &e.word),
+                Language::Chinese => s.chinese.put_first(&e.reading, &e.word),
+                Language::English => {
+                    s.english.put_first(&e.reading.to_lowercase(), &e.word);
+                    s.english_words.insert(e.word.to_lowercase());
+                }
+            }
+        }
+        s
+    }
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -354,9 +397,9 @@ fn now_secs() -> u64 {
 }
 
 /// `(modified, length)` of the history file.
-type FileStamp = Option<(Option<SystemTime>, u64)>;
+pub(crate) type FileStamp = Option<(Option<SystemTime>, u64)>;
 
-fn file_stamp(path: &Path) -> FileStamp {
+pub(crate) fn file_stamp(path: &Path) -> FileStamp {
     fs::metadata(path)
         .ok()
         .filter(|m| m.is_file())
@@ -413,7 +456,7 @@ fn is_transient_io(err: &std::io::Error) -> bool {
 
 /// Runs `f` again after a short backoff when the error looks like a
 /// sharing violation or a similar brief lock (Windows especially).
-fn retry_io<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub(crate) fn retry_io<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut delay = IO_RETRY_START;
     let mut last = None;
     for _ in 0..IO_RETRY {
@@ -431,12 +474,12 @@ fn retry_io<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> 
 }
 
 /// A lock file next to the history file, removed on drop.
-struct FileLock {
+pub(crate) struct FileLock {
     path: PathBuf,
 }
 
 impl FileLock {
-    fn acquire(path: &Path) -> Option<FileLock> {
+    pub(crate) fn acquire(path: &Path) -> Option<FileLock> {
         let start = Instant::now();
         loop {
             match fs::OpenOptions::new()
@@ -463,6 +506,12 @@ impl FileLock {
                         return None;
                     }
                     std::thread::sleep(Duration::from_millis(15));
+                }
+                // Windows: creating a lock file that another holder is just
+                // deleting fails with ACCESS_DENIED (delete pending).
+                // Retry those like a held lock.
+                Err(e) if is_transient_io(&e) && start.elapsed() <= LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(_) => return None,
             }
@@ -498,7 +547,7 @@ fn read_file(path: &Path) -> Read {
 }
 
 /// Keeps a corrupt file as `history.bad-<time>` (the newest three).
-fn backup_corrupt(path: &Path) {
+pub(crate) fn backup_corrupt(path: &Path) {
     let Some(dir) = path.parent() else { return };
     let name = path
         .file_name()
@@ -684,6 +733,7 @@ impl Learner {
         let s = Arc::new(Snapshot {
             japanese: WordIndex::build(&self.merged, Language::Japanese, now),
             chinese: WordIndex::build(&self.merged, Language::Chinese, now),
+            ..Snapshot::default()
         });
         self.snapshot = Some(s.clone());
         s

@@ -16,6 +16,7 @@ use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
 use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
 use crate::learn::{SharedLearner, Snapshot, WordIndex};
+use crate::userdict::SharedUserDict;
 use crate::zh::{ZhDictionary, ZhLattice};
 
 /// The raw keystrokes of the current composition.
@@ -93,6 +94,8 @@ impl Hints {
 #[derive(Debug, Clone)]
 struct HintCache {
     raw: Vec<char>,
+    /// The user dictionary generation it was computed with.
+    dict_gen: u64,
     ja: Option<String>,
     zh: Option<String>,
     kana: Option<String>,
@@ -140,6 +143,45 @@ pub struct Engine {
     learner: Option<SharedLearner>,
     learning: bool,
     private: bool,
+    user_dict: Option<SharedUserDict>,
+    /// The learned words with the user dictionary on top, rebuilt when
+    /// either changes.
+    snap_cache: RefCell<Option<SnapCache>>,
+    /// The language of the last conversion of this composition (Ctrl+R
+    /// registers into it).
+    last_lang: Option<Language>,
+    /// Registrations in progress, innermost last (Ctrl+R; see
+    /// [`Registration`]).
+    reg: Vec<Registration>,
+}
+
+#[derive(Debug, Clone)]
+struct SnapCache {
+    learned: Option<Arc<Snapshot>>,
+    dict: usize,
+    generation: u64,
+    snap: Arc<Snapshot>,
+}
+
+/// A registration in progress (SKK style): the composition shows
+/// `[登録] reading：word`, the user types `word` with all the usual keys,
+/// Enter registers it and commits it, Escape goes back to the composition
+/// that was there before Ctrl+R.
+#[derive(Debug, Clone)]
+struct Registration {
+    lang: Language,
+    /// The reading as stored.
+    reading: String,
+    /// The reading as shown.
+    shown: String,
+    /// The word typed so far (what inner compositions committed).
+    word: String,
+    saved_comp: Composition,
+    saved_conv: Option<Conversion>,
+    saved_last_lang: Option<Language>,
+    /// What stays in the document if the composition is ended from
+    /// outside (focus loss): the text shown before the outermost Ctrl+R.
+    fallback: String,
 }
 
 /// One phrase (文節) of an active conversion: input units `start..end`.
@@ -285,7 +327,29 @@ impl Engine {
             learner: None,
             learning: config.learning,
             private: false,
+            user_dict: None,
+            snap_cache: RefCell::new(None),
+            last_lang: None,
+            reg: Vec::new(),
         }
+    }
+
+    /// Shares the user dictionary with this engine. Without one, Ctrl+R
+    /// still lets the user type and commit the word, but nothing is kept.
+    pub fn set_user_dict(&mut self, dict: Option<SharedUserDict>) {
+        self.user_dict = dict;
+        self.snap_cache.borrow_mut().take();
+        self.hint_cache.borrow_mut().take();
+    }
+
+    pub fn user_dict(&self) -> Option<&SharedUserDict> {
+        self.user_dict.as_ref()
+    }
+
+    fn user_dict_generation(&self) -> u64 {
+        self.user_dict.as_ref().map_or(0, |d| {
+            d.lock().unwrap_or_else(|e| e.into_inner()).generation()
+        })
     }
 
     /// Shares a learning history with this engine. Without one nothing is
@@ -306,19 +370,63 @@ impl Engine {
     }
 
     /// The learned words to convert with (none if learning is off).
+    /// The learned words (if learning is on) with the user dictionary's
+    /// words on top (always).
     fn user_snapshot(&self) -> Option<Arc<Snapshot>> {
-        if !self.learning {
-            return None;
+        let learned = if self.learning {
+            self.learner
+                .as_ref()
+                .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()).snapshot())
+        } else {
+            None
+        };
+        let Some(ud) = self.user_dict.as_ref() else {
+            return learned;
+        };
+        let d = ud.lock().unwrap_or_else(|e| e.into_inner());
+        if d.is_empty() {
+            return learned;
         }
-        let l = self.learner.as_ref()?;
-        let mut l = l.lock().unwrap_or_else(|e| e.into_inner());
-        Some(l.snapshot())
+        let dict = Arc::as_ptr(ud) as usize;
+        if let Some(c) = self.snap_cache.borrow().as_ref() {
+            let same_learned = match (&c.learned, &learned) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same_learned && c.dict == dict && c.generation == d.generation() {
+                return Some(c.snap.clone());
+            }
+        }
+        let empty = Snapshot::default();
+        let snap = Arc::new(
+            learned
+                .as_deref()
+                .unwrap_or(&empty)
+                .with_registered(d.entries()),
+        );
+        *self.snap_cache.borrow_mut() = Some(SnapCache {
+            learned,
+            dict,
+            generation: d.generation(),
+            snap: snap.clone(),
+        });
+        Some(snap)
     }
 
     /// Remembers the choices of the active conversion (reading -> chosen
     /// surface, per phrase) as the user commits it. Call just before the
     /// conversion is committed; the key handlers do this themselves.
+    /// Does nothing during a registration (the conversion shown there is
+    /// not what ends up in the document).
     pub fn learn_conversion(&mut self) {
+        if !self.reg.is_empty() {
+            return;
+        }
+        self.learn_now();
+    }
+
+    fn learn_now(&mut self) {
         if !self.learning || self.private {
             return;
         }
@@ -412,13 +520,57 @@ impl Engine {
     }
 
     pub fn is_composing(&self) -> bool {
-        !self.comp.is_empty()
+        !self.comp.is_empty() || !self.reg.is_empty()
     }
 
-    /// Drops the composition (e.g. when the application ended it).
+    /// Whether a registration (Ctrl+R) is in progress.
+    pub fn is_registering(&self) -> bool {
+        !self.reg.is_empty()
+    }
+
+    /// Drops the composition (e.g. when the application ended it),
+    /// including any registration in progress.
     pub fn reset(&mut self) {
+        self.clear_input();
+        self.reg.clear();
+    }
+
+    /// Drops the keys and conversion being typed (inside a registration:
+    /// only the word's current piece).
+    fn clear_input(&mut self) {
         self.comp.clear();
         self.conv = None;
+        self.last_lang = None;
+    }
+
+    /// The text to leave in the document when the composition is ended
+    /// from outside (focus loss, the application): what is shown, or
+    /// during a registration what was shown before Ctrl+R (the
+    /// registration line itself never reaches the document).
+    pub fn final_text(&self) -> String {
+        match self.reg.first() {
+            Some(r) => r.fallback.clone(),
+            None => self.display(),
+        }
+    }
+
+    /// `[登録] reading：word` for the innermost registration (more brackets
+    /// when nested, like SKK).
+    fn registration_prefix(&self) -> Option<String> {
+        let r = self.reg.last()?;
+        let depth = self.reg.len();
+        let tag = match r.lang {
+            Language::Japanese => "",
+            Language::Chinese => " 中",
+            Language::English => " 英",
+        };
+        Some(format!(
+            "{}登録{tag}{} {}：{}",
+            "[".repeat(depth),
+            "]".repeat(depth),
+            r.shown,
+            r.word
+        ))
     }
 
     /// Every language's view of the current raw keys.
@@ -472,14 +624,17 @@ impl Engine {
     /// The phrases of the active conversion, for display.
     pub fn segment_view(&self) -> Option<Vec<SegmentView>> {
         let c = self.conv.as_ref()?;
+        let prefix = self.registration_prefix().map(|text| SegmentView {
+            text,
+            focused: false,
+        });
         Some(
-            c.segments
-                .iter()
-                .enumerate()
-                .map(|(i, s)| SegmentView {
+            prefix
+                .into_iter()
+                .chain(c.segments.iter().enumerate().map(|(i, s)| SegmentView {
                     text: s.current().to_string(),
                     focused: i == c.focus,
-                })
+                }))
                 .collect(),
         )
     }
@@ -535,9 +690,13 @@ impl Engine {
     /// default. A conversion is always shown as converted. Does not change
     /// engine state.
     pub fn preview_text(&self, shift_held: bool) -> String {
-        match &self.conv {
+        let inner = match &self.conv {
             Some(c) => c.text(),
             None => self.view_text(self.mode(shift_held)),
+        };
+        match self.registration_prefix() {
+            Some(p) => p + &inner,
+            None => inner,
         }
     }
 
@@ -545,8 +704,11 @@ impl Engine {
     /// converting, when nothing is composed, or with `hint = "off"`. A side
     /// equal to the typed keys (or to what is already shown) is omitted.
     pub fn hints(&self, shift_held: bool) -> Hints {
-        if self.conv.is_some() || self.comp.is_empty() || self.hint == HintMode::Off {
+        if self.hint == HintMode::Off || self.comp.is_empty() {
             return Hints::default();
+        }
+        if self.conv.is_some() {
+            return self.registration_hint();
         }
         let shown = self.preview_text(shift_held);
         let parts = self.hint_parts();
@@ -564,17 +726,57 @@ impl Engine {
         }
     }
 
+    /// While converting: "Ctrl+R で登録" above the composition when the
+    /// dictionaries have nothing for it (Japanese: only kana; Chinese: only
+    /// the letters).
+    fn registration_hint(&self) -> Hints {
+        let Some(c) = self.conv.as_ref() else {
+            return Hints::default();
+        };
+        let Some(key) = self
+            .bindings
+            .entries()
+            .iter()
+            .find(|(_, a)| *a == Action::Register)
+            .map(|(k, _)| k.to_string())
+        else {
+            return Hints::default();
+        };
+        let plain = |s: &str| match c.language {
+            Language::Japanese => s.chars().all(|ch| {
+                ch.is_ascii()
+                    || ('\u{3040}'..='\u{30ff}').contains(&ch)
+                    || ('\u{ff61}'..='\u{ff9f}').contains(&ch)
+            }),
+            Language::Chinese => s.is_ascii(),
+            Language::English => false,
+        };
+        let nothing = c
+            .segments
+            .iter()
+            .all(|seg| seg.candidates.iter().all(|x| plain(x)));
+        if !nothing {
+            return Hints::default();
+        }
+        Hints {
+            above: Some(format!("{key} で登録")),
+            below: None,
+        }
+    }
+
     fn hint_parts(&self) -> HintCache {
+        let dict_gen = self.user_dict_generation();
         if self.comp.raw().len() > HINT_MAX_KEYS {
             return HintCache {
                 raw: self.comp.raw().to_vec(),
+                dict_gen,
                 ja: None,
                 zh: None,
                 kana: None,
             };
         }
         if let Some(c) = self.hint_cache.borrow().as_ref() {
-            if c.raw == self.comp.raw() {
+            if c.raw == self.comp.raw() && c.dict_gen == dict_gen {
                 return c.clone();
             }
         }
@@ -602,6 +804,7 @@ impl Engine {
         };
         let c = HintCache {
             raw: self.comp.raw().to_vec(),
+            dict_gen,
             ja,
             zh,
             kana,
@@ -678,18 +881,26 @@ impl Engine {
     /// Classifies a key without changing state. Must agree with
     /// [`handle_key`](Self::handle_key) on whether the key is consumed.
     pub fn test_key(&self, ev: &KeyEvent) -> bool {
-        self.classify(ev).is_some()
+        // A registration eats every key: nothing may edit the document
+        // around it.
+        !self.reg.is_empty() || self.classify(ev).is_some()
     }
 
     fn classify(&self, ev: &KeyEvent) -> Option<Step> {
         if self.is_composing() {
             let converting = self.conv.is_some();
-            if let Some(a) = self
-                .bindings
-                .lookup_all(ev)
-                .find(|a| converting || !a.needs_conversion())
-            {
-                return Some(Step::Action(a));
+            let mut bound = false;
+            for a in self.bindings.lookup_all(ev) {
+                if converting || !a.needs_conversion() {
+                    return Some(Step::Action(a));
+                }
+                bound = true;
+            }
+            // A chord bound to a conversion-only action (Ctrl+N/P) does
+            // nothing before converting, and must not reach the
+            // application while composing either.
+            if bound && ev.mods.has_command() {
+                return Some(Step::Ignore);
             }
         }
         if ev.mods.has_command() {
@@ -711,18 +922,35 @@ impl Engine {
 
     /// Feeds a key press.
     pub fn handle_key(&mut self, ev: &KeyEvent) -> Response {
+        if !self.reg.is_empty() {
+            return self.registration_key(ev);
+        }
         let Some(step) = self.classify(ev) else {
             return Response::NotHandled;
         };
+        self.run_step(step)
+    }
+
+    fn run_step(&mut self, step: Step) -> Response {
+        let r = self.run_step_inner(step);
+        if self.comp.is_empty() {
+            self.last_lang = None;
+        } else if let Some(c) = &self.conv {
+            self.last_lang = Some(c.language);
+        }
+        r
+    }
+
+    fn run_step_inner(&mut self, step: Step) -> Response {
         match step {
             Step::Insert(c) => {
                 if let Some(conv) = self.conv.take() {
                     // Typing while a candidate is selected commits it.
                     self.conv = Some(conv);
-                    self.learn_conversion();
+                    self.learn_now();
                     let conv = self.conv.take().expect("conversion was just put back");
                     let text = conv.text();
-                    self.comp.clear();
+                    self.clear_input();
                     self.comp.push(c);
                     return Response::CommitAndUpdate {
                         text,
@@ -733,9 +961,9 @@ impl Engine {
                 self.update()
             }
             Step::Space(shift) => {
-                self.learn_conversion();
+                self.learn_now();
                 let text = self.finish_text(shift) + " ";
-                self.reset();
+                self.clear_input();
                 Response::Commit { text }
             }
             Step::Ignore => self.update(),
@@ -830,13 +1058,40 @@ impl Engine {
             segments: vec![Segment {
                 start: 0,
                 end: 0,
-                candidates: crate::en::candidates(self.en_dict.as_deref(), &raw, CANDIDATE_LIMIT),
+                candidates: self.english_candidates(&raw),
                 index: 0,
             }],
             focus: 0,
             user: None,
             finished: Vec::new(),
         });
+    }
+
+    /// Ctrl+E candidates: the typed spelling, then its registered words,
+    /// then spelling corrections, unless the spelling is itself a
+    /// registered word (then it is never corrected).
+    fn english_candidates(&self, raw: &str) -> Vec<String> {
+        let mut out = crate::en::candidates(self.en_dict.as_deref(), raw, CANDIDATE_LIMIT);
+        let Some(snap) = self.user_snapshot() else {
+            return out;
+        };
+        let lower = raw.to_lowercase();
+        let core = lower.trim_matches(|c: char| !c.is_alphanumeric());
+        if snap.english_words.contains(&lower) || snap.english_words.contains(core) {
+            out.truncate(1);
+        }
+        let registered: Vec<String> = snap
+            .english
+            .get(&lower)
+            .iter()
+            .map(|w| w.surface.clone())
+            .filter(|w| w != raw)
+            .collect();
+        out.retain(|c| !registered.contains(c));
+        let rest = out.split_off(1.min(out.len()));
+        out.extend(registered);
+        out.extend(rest);
+        out
     }
 
     /// Katakana conversion: while converting Japanese, the focused phrase
@@ -1069,16 +1324,17 @@ impl Engine {
                 self.update()
             }
             Action::Commit => {
-                self.learn_conversion();
+                self.learn_now();
                 let text = self.finish_text(false);
-                self.reset();
+                self.clear_input();
                 Response::Commit { text }
             }
             Action::CommitEnglish => {
                 let text = self.views().english;
-                self.reset();
+                self.clear_input();
                 Response::Commit { text }
             }
+            Action::Register => self.start_registration(),
             Action::Backspace | Action::Cancel if converting => {
                 self.conv = None;
                 self.update()
@@ -1092,10 +1348,143 @@ impl Engine {
                 }
             }
             Action::Cancel => {
-                self.comp.clear();
+                self.clear_input();
                 Response::Cancel
             }
         }
+    }
+
+    /// Ctrl+R: starts registering the composition's reading in the language
+    /// of its last conversion (Japanese if none). The composition is kept
+    /// and comes back on Escape.
+    fn start_registration(&mut self) -> Response {
+        if self.comp.is_empty() {
+            return self.update();
+        }
+        let lang = self
+            .conv
+            .as_ref()
+            .map(|c| c.language)
+            .or(self.last_lang)
+            .unwrap_or(Language::Japanese);
+        let views = self.views();
+        let sep = self.syllable_separator;
+        let (reading, shown) = match lang {
+            Language::Japanese => {
+                let k: String = self
+                    .kana_text()
+                    .chars()
+                    .filter(|c| Some(*c) != sep)
+                    .collect();
+                (k.clone(), k)
+            }
+            Language::Chinese => (
+                crate::userdict::normalize_reading(lang, &views.chinese),
+                views.chinese.clone(),
+            ),
+            Language::English => (views.english.clone(), views.english.clone()),
+        };
+        if reading.is_empty() {
+            return self.update();
+        }
+        let fallback = match self.reg.first() {
+            Some(r) => r.fallback.clone(),
+            None => self.display(),
+        };
+        // English: start from the spelling itself (Enter right away
+        // registers it as a word that is never corrected).
+        let word = if lang == Language::English {
+            reading.clone()
+        } else {
+            String::new()
+        };
+        self.reg.push(Registration {
+            lang,
+            reading,
+            shown,
+            word,
+            saved_comp: std::mem::take(&mut self.comp),
+            saved_conv: self.conv.take(),
+            saved_last_lang: self.last_lang.take(),
+            fallback,
+        });
+        self.update()
+    }
+
+    fn current_registration(&mut self) -> &mut Registration {
+        self.reg.last_mut().expect("registering")
+    }
+
+    /// A key during a registration. Every key is eaten; what the word's
+    /// pieces commit is added to the word instead of the document.
+    fn registration_key(&mut self, ev: &KeyEvent) -> Response {
+        let step = self.classify(ev).unwrap_or(Step::Ignore);
+        let typing = !self.comp.is_empty();
+        match step {
+            Step::Action(Action::Commit) => {
+                if typing {
+                    self.learn_now();
+                    let text = self.finish_text(false);
+                    self.current_registration().word.push_str(&text);
+                    self.clear_input();
+                }
+                return self.finish_registration();
+            }
+            Step::Action(Action::CommitEnglish) => {
+                if typing {
+                    let text = self.views().english;
+                    self.current_registration().word.push_str(&text);
+                    self.clear_input();
+                }
+                return self.finish_registration();
+            }
+            Step::Action(Action::Cancel) => return self.cancel_registration(),
+            Step::Action(Action::Backspace) if !typing => {
+                self.current_registration().word.pop();
+                return self.update();
+            }
+            _ => {}
+        }
+        match self.run_step(step) {
+            Response::Commit { text } | Response::CommitAndUpdate { text, .. } => {
+                self.current_registration().word.push_str(&text);
+            }
+            _ => {}
+        }
+        self.update()
+    }
+
+    /// Enter: registers the word and commits it (into the outer
+    /// registration's word when nested). An empty word cancels.
+    fn finish_registration(&mut self) -> Response {
+        let word = self.current_registration().word.clone();
+        if word.trim().is_empty() {
+            return self.cancel_registration();
+        }
+        let r = self.reg.pop().expect("registering");
+        if let Some(d) = self.user_dict.as_ref() {
+            d.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .register(r.lang, &r.reading, &word);
+        }
+        self.hint_cache.borrow_mut().take();
+        self.clear_input();
+        match self.reg.last_mut() {
+            Some(outer) => {
+                outer.word.push_str(&word);
+                self.update()
+            }
+            None => Response::Commit { text: word },
+        }
+    }
+
+    /// Escape: back to the composition as it was before Ctrl+R.
+    fn cancel_registration(&mut self) -> Response {
+        let r = self.reg.pop().expect("registering");
+        self.comp = r.saved_comp;
+        self.conv = r.saved_conv;
+        self.last_lang = r.saved_last_lang;
+        self.update()
     }
 }
 
