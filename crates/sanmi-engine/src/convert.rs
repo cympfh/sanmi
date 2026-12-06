@@ -10,7 +10,8 @@
 
 use std::collections::HashMap;
 
-use crate::dict::{Dictionary, FLAG_ATTACH};
+use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH};
+use crate::jaextra::ExtraDictionary;
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 use crate::learn::WordIndex;
 
@@ -138,8 +139,13 @@ pub struct Candidate {
 
 /// Collects dictionary words starting at `start`, following every reading
 /// alternative of the input graph through the fst.
-fn lookup_from(dict: &Dictionary, g: &InputGraph, start: usize, out: &mut Vec<Node>) {
-    let fst = dict.fst();
+fn lookup_from(
+    fst: &fst::raw::Fst<Slice>,
+    entries_at: &dyn Fn(u64) -> Vec<Entry>,
+    g: &InputGraph,
+    start: usize,
+    out: &mut Vec<Node>,
+) {
     let mut found: HashMap<(usize, u64), ()> = HashMap::new();
     let mut groups: Vec<(usize, u64)> = Vec::new();
     // Stack: (unit position, fst node address, accumulated output, depth)
@@ -181,9 +187,11 @@ fn lookup_from(dict: &Dictionary, g: &InputGraph, start: usize, out: &mut Vec<No
             }
         }
     }
-    let mut by_end: HashMap<usize, Vec<Node>> = HashMap::new();
+    // Ordered by end, so ties between equal-cost paths always break the
+    // same way (reproducible conversions and dictionary builds).
+    let mut by_end: std::collections::BTreeMap<usize, Vec<Node>> = Default::default();
     for (end, value) in groups {
-        for e in dict.entries_at(value) {
+        for e in entries_at(value) {
             by_end.entry(end).or_default().push(Node {
                 start,
                 end,
@@ -222,6 +230,7 @@ const LEARNED_PER_SPAN: usize = 3;
 /// their reading are only a candidate preference, not a lattice entry.
 fn learned_from(
     dict: &Dictionary,
+    extra: Option<&ExtraDictionary>,
     g: &InputGraph,
     start: usize,
     user: &WordIndex,
@@ -241,7 +250,10 @@ fn learned_from(
                 }
                 if !seen.contains(&(slot.to, reading.clone())) {
                     seen.push((slot.to, reading.clone()));
-                    let known = dict.lookup(&reading);
+                    let mut known = dict.lookup(&reading);
+                    if let Some(x) = extra {
+                        known.extend(x.lookup(&reading));
+                    }
                     for (rank, w) in user
                         .get(&reading)
                         .iter()
@@ -308,12 +320,30 @@ impl Lattice {
     /// Like [`new`](Self::new), with the user's learned words as extra
     /// dictionary entries.
     pub fn new_with(dict: &Dictionary, g: &InputGraph, user: Option<&WordIndex>) -> Self {
+        Self::new_full(dict, g, user, None)
+    }
+
+    /// Like [`new_with`](Self::new_with), plus the supplementary dictionary
+    /// (SudachiDict words Mozc lacks; ignored if its POS ids do not fit
+    /// `dict`). Its words cost more than Mozc's, so they fill gaps rather
+    /// than replace existing conversions.
+    pub fn new_full(
+        dict: &Dictionary,
+        g: &InputGraph,
+        user: Option<&WordIndex>,
+        extra: Option<&ExtraDictionary>,
+    ) -> Self {
+        let extra = extra.filter(|x| x.fits(dict));
         let n = g.len();
         let mut nodes: Vec<Node> = Vec::new();
+        let main_entries = |off: u64| dict.entries_at(off);
         for start in 0..n {
-            lookup_from(dict, g, start, &mut nodes);
+            lookup_from(dict.fst(), &main_entries, g, start, &mut nodes);
+            if let Some(x) = extra {
+                lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
+            }
             if let Some(u) = user.filter(|u| !u.is_empty()) {
-                learned_from(dict, g, start, u, &mut nodes);
+                learned_from(dict, extra, g, start, u, &mut nodes);
             }
             let u = &g.units[start];
             nodes.push(Node {
@@ -501,6 +531,17 @@ pub fn convert_with(
     Lattice::new_with(dict, g, user).candidates(dict, 0, g.len(), limit)
 }
 
+/// [`convert_with`] plus the supplementary dictionary.
+pub fn convert_full(
+    dict: &Dictionary,
+    g: &InputGraph,
+    limit: usize,
+    user: Option<&WordIndex>,
+    extra: Option<&ExtraDictionary>,
+) -> Vec<Candidate> {
+    Lattice::new_full(dict, g, user, extra).candidates(dict, 0, g.len(), limit)
+}
+
 /// Candidates for units `start..end` of a phrase: dictionary conversions
 /// (`first` leads if given), then hiragana and katakana when the span is
 /// plain kana, then the span as typed.
@@ -557,6 +598,18 @@ pub fn candidates_with(
     limit: usize,
     user: Option<&WordIndex>,
 ) -> Vec<String> {
+    candidates_full(dict, view, table, limit, user, None)
+}
+
+/// [`candidates_with`] plus the supplementary dictionary.
+pub fn candidates_full(
+    dict: Option<&Dictionary>,
+    view: &KanaView,
+    table: Option<&KanaTable>,
+    limit: usize,
+    user: Option<&WordIndex>,
+    extra: Option<&ExtraDictionary>,
+) -> Vec<String> {
     let g = InputGraph::new(view, table);
     let mut out: Vec<String> = Vec::new();
     let push = |s: String, out: &mut Vec<String>| {
@@ -565,7 +618,7 @@ pub fn candidates_with(
         }
     };
     if let Some(d) = dict {
-        for c in convert_with(d, &g, limit, user) {
+        for c in convert_full(d, &g, limit, user, extra) {
             push(c.text, &mut out);
         }
     }
@@ -621,6 +674,48 @@ pub(crate) mod tests {
         KanaView {
             pieces: vec![KanaPiece::Kana(s.into())],
         }
+    }
+
+    fn extra(ids: usize) -> ExtraDictionary {
+        let mut b = crate::jaextra::ExtraBuilder::new(ids, crate::jaextra::Meta::new());
+        b.add("ちいかわ", 1, 1, 2000, "ちいかわ");
+        b.add("きめつ", 1, 1, 2000, "鬼滅");
+        // Dearer than the main dictionary's 漢字: never first.
+        b.add("かんじ", 1, 1, 2500, "幹児");
+        ExtraDictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn extra_dictionary_fills_gaps_only() {
+        let d = fixture();
+        let x = extra(d.ids());
+        let g = InputGraph::new(&kana_view("きめつにへんかんする"), None);
+        assert_eq!(convert(&d, &g, 1)[0].text, "きめつに変換する");
+        assert_eq!(
+            convert_full(&d, &g, 1, None, Some(&x))[0].text,
+            "鬼滅に変換する"
+        );
+        let g = InputGraph::new(&kana_view("かんじ"), None);
+        let c: Vec<String> = convert_full(&d, &g, 10, None, Some(&x))
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(c[0], "漢字");
+        assert!(c.contains(&"幹児".to_string()));
+        let view = kana_view("ちいかわにへんかんする");
+        let c = candidates_full(Some(&d), &view, None, 3, None, Some(&x));
+        assert_eq!(c[0], "ちいかわに変換する");
+    }
+
+    #[test]
+    fn extra_dictionary_for_other_ids_is_ignored() {
+        let d = fixture();
+        let x = extra(d.ids() + 1);
+        assert!(!x.fits(&d));
+        let g = InputGraph::new(&kana_view("きめつ"), None);
+        assert!(convert_full(&d, &g, 5, None, Some(&x))
+            .iter()
+            .all(|c| c.text != "鬼滅"));
     }
 
     #[test]

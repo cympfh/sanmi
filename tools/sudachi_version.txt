@@ -1,0 +1,6 @@
+# SudachiDict release behind sanmi-ja-extra.dict, and the SHA-256 of its V1
+# lexicon sources. Updated by .github/workflows/ja-extra-dict.yml (monthly).
+version=20261015
+small_lex.zip=981b78cdc532ce058b34c76cd9acd3c9a6c771cc0ce528d7de92424b21172125
+core_lex.zip=e9ac06222f0ce401a0fef9b129e61e93d59e3ff395a1b037f498962ee5b8ad8b
+notcore_lex.zip=16072d75abe6a048947aacbcecfe1ab65a200965a9f1ddb7ceab366348fa21f2

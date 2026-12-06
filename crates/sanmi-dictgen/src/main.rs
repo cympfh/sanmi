@@ -13,6 +13,14 @@
 //! directory holding `frequency_dictionary_en_82_765.txt` ("word count" per
 //! line). See `en.rs`.
 //!
+//! With `--ja-extra`, builds `sanmi-ja-extra.dict` (SudachiDict words the
+//! Mozc dictionary lacks) from a directory holding the SudachiDict V1
+//! lexicon sources (`*_lex.csv`); `--mozc <dir>` is the Mozc
+//! `dictionary_oss` directory (POS ids and words to skip), `--main
+//! sanmi.dict` also skips words it already converts to, and each
+//! `--meta key=value` is recorded in the file header (`version`, `mozc`).
+//! See `ja_extra.rs`.
+//!
 //! With `--zh-count`, writes those bigram counts from plain-text corpora
 //! (`corpus/*.txt` beside `dict.txt` and OpenCC `TSCharacters.txt`). See
 //! `zh_count.rs`.
@@ -24,11 +32,13 @@ use std::process::ExitCode;
 use sanmi_engine::dict::Builder;
 
 mod en;
+mod ja_extra;
 mod zh;
 mod zh_count;
 
 fn usage() -> ExitCode {
     eprintln!("usage: sanmi-dictgen [--zh | --en | --zh-count] -i <source dir> -o <output dict>");
+    eprintln!("       sanmi-dictgen --ja-extra -i <sudachi dir> --mozc <mozc dir> [--main sanmi.dict] [--meta k=v]... -o <output dict>");
     ExitCode::from(2)
 }
 
@@ -38,6 +48,10 @@ fn main() -> ExitCode {
     let mut zh = false;
     let mut zh_count = false;
     let mut en = false;
+    let mut ja_extra = false;
+    let mut mozc: Option<PathBuf> = None;
+    let mut main_dict: Option<PathBuf> = None;
+    let mut meta: Vec<(String, String)> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -46,6 +60,13 @@ fn main() -> ExitCode {
             "--zh" => zh = true,
             "--zh-count" => zh_count = true,
             "--en" => en = true,
+            "--ja-extra" => ja_extra = true,
+            "--mozc" => mozc = args.next().map(PathBuf::from),
+            "--main" => main_dict = args.next().map(PathBuf::from),
+            "--meta" => match args.next().as_deref().and_then(|kv| kv.split_once('=')) {
+                Some((k, v)) => meta.push((k.to_string(), v.to_string())),
+                None => return usage(),
+            },
             "-h" | "--help" => return usage(),
             _ => return usage(),
         }
@@ -53,7 +74,12 @@ fn main() -> ExitCode {
     let (Some(input), Some(output)) = (input, output) else {
         return usage();
     };
-    let result = if zh_count {
+    let result = if ja_extra {
+        match mozc {
+            Some(m) => ja_extra::run(&input, &m, main_dict.as_deref(), &output, &meta),
+            None => return usage(),
+        }
+    } else if zh_count {
         zh_count::run(&input, &output)
     } else if en {
         en::run(&input, &output)

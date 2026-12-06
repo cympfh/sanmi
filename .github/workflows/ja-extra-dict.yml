@@ -1,0 +1,146 @@
+name: SudachiDict extra dictionary
+
+# Keeps sanmi-ja-extra.dict (SudachiDict words Mozc lacks) up to date:
+# - monthly (and by hand): if SudachiDict has a newer release than
+#   tools/sudachi_version.txt, rebuild, compare with the published file and
+#   open a pull request that moves the pin (with entry counts and the eval).
+# - on main (and by hand): build the pinned release and publish it as the
+#   assets of the `ja-extra-dict` release, where 辞書を更新 in the settings
+#   screen downloads it. Unchanged files are not uploaded again.
+
+on:
+  schedule:
+    - cron: "17 3 2 * *" # 03:17 UTC on the 2nd of every month
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the pinned dictionary now (instead of checking for a new release)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - tools/sudachi_version.txt
+      - tools/build_ja_extra_dict.sh
+      - tools/ja_extra_licenses.txt
+      - crates/sanmi-dictgen/src/ja_extra.rs
+      - crates/sanmi-engine/src/jaextra.rs
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: ja-extra-dict
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ja-extra-dict
+
+jobs:
+  check:
+    name: Check for a new SudachiDict release
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Move the pin to the newest release
+        id: pin
+        run: |
+          set +e
+          version=$(tools/update_sudachi_pin.sh)
+          rc=$?
+          set -e
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ $rc -eq 3 ]; then
+            echo "SudachiDict $version is already pinned"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          elif [ $rc -eq 0 ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          else
+            exit $rc
+          fi
+      - name: Build
+        if: steps.pin.outputs.new == 'true'
+        run: tools/build_ja_extra_dict.sh | tee build.log
+      - name: Compare and evaluate
+        if: steps.pin.outputs.new == 'true'
+        id: cmp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          new=$(cut -d' ' -f1 target/dict/sanmi-ja-extra.dict.sha256)
+          old=$(gh release download "$TAG" -p sanmi-ja-extra.dict.sha256 -O - 2>/dev/null | cut -d' ' -f1 || true)
+          echo "changed=$([ "$new" != "$old" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          {
+            echo "eval<<EOF"
+            cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+            cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_extra_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Open a pull request
+        if: steps.pin.outputs.new == 'true' && steps.cmp.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pin.outputs.version }}
+          EVAL: ${{ steps.cmp.outputs.eval }}
+        run: |
+          branch="auto/sudachidict-$VERSION"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "branch $branch exists already"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add tools/sudachi_version.txt
+          git commit -m "追加辞書: SudachiDict を $VERSION に更新"
+          git push origin "$branch"
+          size=$(stat -c %s target/dict/sanmi-ja-extra.dict)
+          body=$(printf '%s\n\n%s\n\n```\n%s\n%s\n```\n\n%s\n' \
+            "SudachiDict の新しい版 $VERSION が出たので, \`sanmi-ja-extra.dict\` の元を更新します (月に一度の自動確認)." \
+            "辞書の大きさ: $size バイト. マージすると, 辞書がリリース \`$TAG\` に置かれ, 設定画面の「辞書を更新」で入るようになります." \
+            "$(tail -1 build.log)" "$EVAL" \
+            "この PR は GITHUB_TOKEN で作ったので, CI はこのワークフローから workflow_dispatch で起動しています.")
+          gh pr create --base main --head "$branch" --title "追加辞書: SudachiDict $VERSION" --body "$body"
+          # Pull requests opened with GITHUB_TOKEN do not trigger workflows;
+          # workflow_dispatch does, and its checks show on the PR's commit.
+          gh workflow run ci.yml --ref "$branch"
+
+  publish:
+    name: Publish the pinned dictionary
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache SudachiDict sources
+        uses: actions/cache@v6
+        with:
+          path: target/sudachi-*/*.zip
+          key: sudachi-${{ hashFiles('tools/sudachi_version.txt') }}
+      - name: Build
+        run: tools/build_ja_extra_dict.sh
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          new=$(cut -d' ' -f1 target/dict/sanmi-ja-extra.dict.sha256)
+          old=$(gh release download "$TAG" -p sanmi-ja-extra.dict.sha256 -O - 2>/dev/null | cut -d' ' -f1 || true)
+          if [ "$new" = "$old" ]; then
+            echo "the published dictionary is the same ($new)"; exit 0
+          fi
+          version=$(sed -n 's/^version=//p' tools/sudachi_version.txt)
+          notes=$(printf '%s\n\n%s\n' \
+            "sanmi の追加辞書 (\`sanmi-ja-extra.dict\`): SudachiDict $version から, Mozc の辞書にない語を集めたもの. 設定画面の「辞書を更新」はここから取ります." \
+            "SudachiDict (c) Works Applications Co., Ltd., Apache License 2.0. 詳しくは JA_EXTRA_DICT_LICENSES.txt.")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "追加辞書 (SudachiDict)" --notes "$notes" --latest=false --target "$GITHUB_SHA"
+          else
+            gh release edit "$TAG" --notes "$notes"
+          fi
+          # The checksum last: a client never sees a new .sha256 with the old dictionary.
+          gh release upload "$TAG" --clobber target/dict/sanmi-ja-extra.dict target/dict/JA_EXTRA_DICT_LICENSES.txt
+          gh release upload "$TAG" --clobber target/dict/sanmi-ja-extra.dict.sha256

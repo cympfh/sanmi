@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sanmi_engine::{Engine, SegmentView};
@@ -90,6 +91,7 @@ impl TextService_Impl {
             engine.set_learner(settings::learner());
             engine.set_user_dict(settings::user_dict());
             engine.set_english_dictionary(settings::english_dictionary());
+            engine.set_japanese_extra_dictionary(settings::ja_extra_dictionary());
             st.engine = Some(engine);
             st.eaten.clear();
         }
@@ -141,6 +143,18 @@ impl TextService_Impl {
         let stamp = settings::stamp();
         let mut st = self.state.borrow_mut();
         st.config_checked = Some(now);
+        // The supplementary dictionary: a newer copy from 辞書を更新.
+        let extra = settings::ja_extra_dictionary();
+        if let Some(e) = st.engine.as_mut() {
+            let same = match (e.japanese_extra_dictionary(), extra.as_ref()) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                e.set_japanese_extra_dictionary(extra);
+            }
+        }
         if st.config_stamp.as_ref() == Some(&stamp) {
             return;
         }

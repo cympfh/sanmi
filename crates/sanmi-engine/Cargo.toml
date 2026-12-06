@@ -11,3 +11,4 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 fst = "0.4"
 memmap2 = "0.9"
+sha2 = "0.10"

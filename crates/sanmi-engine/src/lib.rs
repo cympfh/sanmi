@@ -8,6 +8,7 @@ pub mod convert;
 pub mod dict;
 pub mod en;
 pub mod engine;
+pub mod jaextra;
 pub mod kana;
 pub mod keys;
 pub mod layout;
@@ -27,6 +28,7 @@ pub use en::EnDictionary;
 pub use engine::{
     CandidatePage, Composition, Conversion, Engine, Hints, Response, Segment, SegmentView, Views,
 };
+pub use jaextra::ExtraDictionary;
 pub use kana::{KanaPiece, KanaTable, KanaView};
 pub use keys::{Key, KeyEvent, KeySpec, Modifiers};
 pub use layout::{KeyMap, Language, LanguageLayout, Layouts};
