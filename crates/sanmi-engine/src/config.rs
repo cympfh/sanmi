@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::kana::KanaTable;
 use crate::keys::KeySpec;
 use crate::layout::{KeyMap, Language, LanguageLayout, Layouts};
+use crate::punct::{JaPreset, PunctMap, PunctSettings, ZhPreset};
 
 /// The bundled default settings.
 pub const DEFAULT_TOML: &str = include_str!("../../../config/default.toml");
@@ -69,6 +70,9 @@ pub struct ConfigFile {
     pub layout: LayoutSection,
     #[serde(default)]
     pub keys: KeysSection,
+    /// Per-language punctuation. See [`PunctuationSection`].
+    #[serde(default)]
+    pub punctuation: PunctuationSection,
 }
 
 /// What the composition shows while typing (not converting).
@@ -164,6 +168,7 @@ impl Default for ConfigFile {
             learning: LearningSection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
+            punctuation: PunctuationSection::default(),
         }
     }
 }
@@ -193,6 +198,32 @@ pub struct LanguageSection {
     /// e.g. `q = "'"`.
     #[serde(default)]
     pub remap: BTreeMap<String, String>,
+}
+
+/// `[punctuation]`: how typed punctuation is written, per language.
+/// English is always ASCII and has no section.
+///
+/// Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`,
+/// Ctrl+E stays ASCII. The Japanese map also applies to the kana
+/// reading. Custom keys override the chosen preset.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PunctuationSection {
+    #[serde(default)]
+    pub ja: LangPunctSection,
+    #[serde(default)]
+    pub zh: LangPunctSection,
+}
+
+/// `[punctuation.ja]` or `[punctuation.zh]`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LangPunctSection {
+    /// Preset name. Defaults: Japanese `"ten-maru"`, Chinese `"fullwidth"`.
+    pub preset: Option<String>,
+    /// Per-key overrides on top of the preset (`"," = "，"`).
+    #[serde(default)]
+    pub custom: BTreeMap<String, String>,
 }
 
 /// `[keys]`: action name -> list of key specs.
@@ -609,6 +640,8 @@ pub struct Config {
     pub syllable_separator: Option<char>,
     /// Learn from conversions and use what was learned.
     pub learning: bool,
+    /// Japanese and Chinese punctuation maps.
+    pub punct: PunctSettings,
 }
 
 impl Default for Config {
@@ -703,6 +736,25 @@ pub fn load_table(spec: &str, base_dir: &Path) -> Result<KanaTable, ConfigError>
     KanaTable::parse(&text).map_err(|e| ConfigError::Table(path, e.to_string()))
 }
 
+fn build_punct(sec: &PunctuationSection) -> Result<PunctSettings, crate::punct::PunctError> {
+    let ja_preset = match sec.ja.preset.as_deref() {
+        None => JaPreset::DEFAULT,
+        Some(s) => JaPreset::parse(s)?,
+    };
+    let zh_preset = match sec.zh.preset.as_deref() {
+        None => ZhPreset::DEFAULT,
+        Some(s) => ZhPreset::parse(s)?,
+    };
+    Ok(PunctSettings {
+        ja: PunctMap::build("ja", ja_preset.pairs(), &sec.ja.custom)?,
+        ja_preset,
+        ja_custom: sec.ja.custom.clone(),
+        zh: PunctMap::build("zh", zh_preset.pairs(), &sec.zh.custom)?,
+        zh_preset,
+        zh_custom: sec.zh.custom.clone(),
+    })
+}
+
 impl Config {
     /// Parses settings; relative table paths are resolved against `base_dir`.
     pub fn from_toml_str(s: &str, base_dir: &Path) -> Result<Self, ConfigError> {
@@ -717,6 +769,11 @@ impl Config {
             english: build_layout(Language::English, &file.layout.english, base_dir)?,
         };
         let bindings = Bindings::from_section(&file.keys.migrated())?;
+        let punct = build_punct(&file.punctuation).map_err(|e| ConfigError::Toml(e.to_string()))?;
+        let mut layouts = layouts;
+        if let Some(table) = layouts.japanese.table.as_mut() {
+            punct.ja.overlay_table(table);
+        }
         Ok(Config {
             layouts,
             bindings,
@@ -728,6 +785,7 @@ impl Config {
             hint: file.display.hint,
             syllable_separator: parse_syllable_separator(&file.syllable_separator)?,
             learning: file.learning.enabled,
+            punct,
         })
     }
 
@@ -965,5 +1023,54 @@ mod tests {
         }
         assert!(Config::from_toml_str("[display]\nhint = \"raw\"\n", Path::new(".")).is_err());
         assert!(Config::from_toml_str("[display]\nunknown = true\n", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn punctuation_defaults_and_overrides() {
+        let c = Config::from_toml_str("", Path::new(".")).unwrap();
+        assert_eq!(c.punct.ja_preset, JaPreset::TenMaru);
+        assert_eq!(c.punct.zh_preset, ZhPreset::Fullwidth);
+        assert!(c.punct.is_default());
+        let table = c.layouts.japanese.table.unwrap();
+        assert_eq!(table.convert("ha,.").to_string(), "か、。");
+        assert_eq!(table.convert("[ha]").to_string(), "「か」");
+
+        let c = Config::from_toml_str(
+            "[punctuation.ja]\npreset = \"halfwidth\"\n[punctuation.zh]\npreset = \"quotes\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.punct.ja_preset, JaPreset::Halfwidth);
+        assert_eq!(c.punct.zh_preset, ZhPreset::Quotes);
+        let table = c.layouts.japanese.table.unwrap();
+        assert_eq!(table.convert("ha,.").to_string(), "か,.");
+        assert_eq!(c.punct.zh.map_char('['), "“");
+
+        let c = Config::from_toml_str(
+            "[punctuation.ja]\npreset = \"ten-maru\"\n[punctuation.ja.custom]\n\",\" = \"，\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.punct.ja.map_char(','), "，");
+        assert_eq!(c.punct.ja.map_char('.'), "。");
+        assert_eq!(
+            c.layouts
+                .japanese
+                .table
+                .unwrap()
+                .convert("ha,.")
+                .to_string(),
+            "か，。"
+        );
+
+        assert!(
+            Config::from_toml_str("[punctuation.ja]\npreset = \"nope\"\n", Path::new(".")).is_err()
+        );
+        assert!(Config::from_toml_str(
+            "[punctuation.ja.custom]\n\"ab\" = \"、\"\n",
+            Path::new(".")
+        )
+        .is_err());
+        assert!(Config::from_toml_str("[punctuation.foo]\n", Path::new(".")).is_err());
     }
 }

@@ -484,6 +484,8 @@ impl Lattice {
     /// Splits the best path over `start..end` into phrases: a word starts a
     /// new phrase unless its POS attaches to the previous one (particles,
     /// auxiliaries, suffixes) or it continues a run of unknown units.
+    /// Punctuation is always its own phrase and does not glue onto
+    /// neighbouring unknown units.
     pub fn phrases(&self, dict: &Dictionary, start: usize, end: usize) -> Vec<Phrase> {
         let Some((_, path)) = self.paths(dict, start, end, 1).into_iter().next() else {
             return Vec::new();
@@ -492,8 +494,10 @@ impl Lattice {
         let mut prev: Option<&Node> = None;
         for &k in &path {
             let node = &self.nodes[k];
+            let punct = crate::punct::is_punct_surface(&node.surface);
             let attach = match prev {
                 None => false,
+                Some(p) if punct || crate::punct::is_punct_surface(&p.surface) => false,
                 Some(p) => {
                     (p.unknown && node.unknown)
                         || (!node.unknown && dict.flags(node.lid) & FLAG_ATTACH != 0)
@@ -770,6 +774,27 @@ pub(crate) mod tests {
         assert_eq!(p.len(), 2, "{p:?}");
         assert_eq!(p[0].text, "ぬぬ");
         assert_eq!(p[1].text, "仮名");
+    }
+
+    #[test]
+    fn punctuation_splits_unknown_runs() {
+        let d = fixture();
+        let g = InputGraph::new(&kana_view("ぬぬ、ぬぬかな"), None);
+        let l = Lattice::new(&d, &g);
+        let p = l.phrases(&d, 0, g.len());
+        assert_eq!(
+            p.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
+            ["ぬぬ", "、", "ぬぬ", "仮名"],
+            "{p:?}"
+        );
+        let g = InputGraph::new(&kana_view("かんじ、へんかん"), None);
+        let l = Lattice::new(&d, &g);
+        let p = l.phrases(&d, 0, g.len());
+        assert_eq!(
+            p.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
+            ["漢字", "、", "変換"],
+            "{p:?}"
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::keys::{Key, KeyEvent};
 use crate::layout::{Language, Layouts};
 use crate::learn::{SharedLearner, Snapshot, WordIndex};
 use crate::numerals;
+use crate::punct::PunctSettings;
 use crate::userdict::SharedUserDict;
 use crate::zh::{ZhDictionary, ZhLattice};
 
@@ -136,6 +137,7 @@ pub struct Engine {
     shift_preview: bool,
     hint: HintMode,
     syllable_separator: Option<char>,
+    punct: PunctSettings,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
@@ -321,6 +323,7 @@ impl Engine {
             shift_preview: config.shift_preview,
             hint: config.hint,
             syllable_separator: config.syllable_separator,
+            punct: config.punct,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
@@ -523,6 +526,7 @@ impl Engine {
         self.hint = config.hint;
         self.syllable_separator = config.syllable_separator;
         self.learning = config.learning;
+        self.punct = config.punct;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -882,12 +886,13 @@ impl Engine {
         // for a digit run) so the hint can show a numeral or a dictionary
         // word. `useful` also drops a result that equals the raw keys.
         let user = self.user_snapshot();
-        crate::zh::convert_user(
+        crate::zh::convert_user_punct(
             self.zh_dict.as_deref(),
             &pinyin,
             8,
             self.syllable_separator,
             user.as_deref().map(|u| &u.chinese),
+            Some(&self.punct.zh),
         )
         .into_iter()
         .find(|s| s != &pinyin)
@@ -1061,11 +1066,12 @@ impl Engine {
     fn start_chinese_conversion(&mut self) {
         let pinyin = self.views().chinese;
         let user = self.user_snapshot();
-        let Some(zh) = ZhLattice::with_user(
+        let Some(zh) = ZhLattice::with_user_punct(
             self.zh_dict.as_deref(),
             &pinyin,
             self.syllable_separator,
             user.as_deref().map(|u| &u.chinese),
+            Some(&self.punct.zh),
         ) else {
             return;
         };
@@ -2790,5 +2796,138 @@ mod tests {
         typed(&mut e, "12.3");
         assert_eq!(e.handle_key(&ctrl('k')), converted("12.3"));
         assert!(!e.display().contains('。'));
+    }
+
+    fn punct_engine(toml: &str) -> Engine {
+        let cfg = Config::from_toml_str(toml, Path::new(".")).unwrap();
+        let mut e = Engine::new(cfg);
+        e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
+        e.set_chinese_dictionary(Some(Arc::new(crate::zh::tests::fixture())));
+        e
+    }
+
+    #[test]
+    fn default_punctuation_matches_historical_behaviour() {
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        typed(&mut e, "ka,.");
+        assert_eq!(e.display(), "ka,.");
+        assert_eq!(e.views().japanese.to_string(), "か、。");
+        assert_eq!(e.preview_text(true), "か、。");
+        e.reset();
+        typed(&mut e, "nihao,");
+        assert_eq!(e.display(), "nihao,");
+        assert_eq!(e.hints(false).above.as_deref(), Some("你好，"));
+        assert_eq!(e.handle_key(&ctrl('k')), converted("你好，"));
+        let texts: Vec<_> = e
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|s| s.current().to_string())
+            .collect();
+        assert_eq!(texts, ["你好", "，"], "{texts:?}");
+        e.reset();
+        typed(&mut e, "hello,");
+        assert_eq!(e.handle_key(&ctrl('e')), converted("hello,"));
+    }
+
+    #[test]
+    fn ja_preset_and_custom_change_kana_and_conversion() {
+        let mut e = punct_engine(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\n\
+             table = \"builtin:romaji\"\n\
+             [punctuation.ja]\n\
+             preset = \"comma-maru\"\n",
+        );
+        typed(&mut e, "ka,");
+        assert_eq!(e.display(), "か，");
+        e.reset();
+        typed(&mut e, "kanji,henkan");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("漢字，変換"));
+        let texts: Vec<_> = e
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|s| s.current().to_string())
+            .collect();
+        assert_eq!(texts, ["漢字", "，", "変換"], "{texts:?}");
+
+        let mut h = punct_engine(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\n\
+             table = \"builtin:romaji\"\n\
+             [punctuation.ja]\n\
+             preset = \"halfwidth\"\n",
+        );
+        typed(&mut h, "ka,[yo]");
+        assert_eq!(h.display(), "か,[よ]");
+
+        let mut c = punct_engine(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\n\
+             table = \"builtin:romaji\"\n\
+             [punctuation.ja]\n\
+             preset = \"ten-maru\"\n\
+             [punctuation.ja.custom]\n\
+             \",\" = \"，\"\n",
+        );
+        typed(&mut c, "ka,.");
+        assert_eq!(c.display(), "か，。");
+    }
+
+    #[test]
+    fn zh_preset_and_custom_and_english_stay_ascii() {
+        let mut e = punct_engine("[punctuation.zh]\npreset = \"halfwidth\"\n");
+        typed(&mut e, "nihao,");
+        assert_eq!(e.hints(false).above.as_deref(), Some("你好,"));
+        assert_eq!(e.handle_key(&ctrl('k')), converted("你好,"));
+
+        let mut q = punct_engine("[punctuation.zh]\npreset = \"quotes\"\n");
+        typed(&mut q, "[nihao]");
+        assert_eq!(q.handle_key(&ctrl('k')), converted("“你好”"));
+
+        let mut c = punct_engine(
+            "[punctuation.zh]\n\
+             preset = \"fullwidth\"\n\
+             [punctuation.zh.custom]\n\
+             \",\" = \",\"\n",
+        );
+        typed(&mut c, "nihao,");
+        assert_eq!(c.handle_key(&ctrl('k')), converted("你好,"));
+    }
+
+    #[test]
+    fn punctuation_settings_hot_reload() {
+        let mut e = punct_engine(
+            "display_default = \"kana\"\n[layout.japanese]\ntable = \"builtin:romaji\"\n",
+        );
+        typed(&mut e, "ka,");
+        assert_eq!(e.display(), "か、");
+        let cfg = Config::from_toml_str(
+            "display_default = \"kana\"\n\
+             [layout.japanese]\ntable = \"builtin:romaji\"\n\
+             [punctuation.ja]\npreset = \"halfwidth\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        e.set_config(cfg);
+        assert_eq!(e.display(), "か,");
+    }
+
+    #[test]
+    fn ja_conversion_splits_on_punctuation() {
+        let mut e = romaji_engine();
+        typed(&mut e, "kanji,henkan");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("漢字、変換"));
+        let texts: Vec<_> = e
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|s| s.current().to_string())
+            .collect();
+        assert_eq!(texts, ["漢字", "、", "変換"], "{texts:?}");
     }
 }

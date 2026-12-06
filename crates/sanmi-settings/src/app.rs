@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, RichText};
-use sanmi_engine::{DisplayMode, HintMode};
+use sanmi_engine::{DisplayMode, HintMode, JaPreset, ZhPreset};
 use sanmi_settings::{
     action_label, default_bindings, spec_from_capture, table_kind, Model, Mods, TableKind, ACTIONS,
     LANGS, TABLE_GOGYO, TABLE_ROMAJI,
@@ -22,6 +22,7 @@ enum Section {
     Keys,
     Layout,
     Display,
+    Punctuation,
     Dictionary,
     Extra,
     About,
@@ -63,6 +64,10 @@ struct App {
     recording: Option<Recording>,
     remap_input: [RemapInput; 3],
     swap_input: [RemapInput; 3],
+    /// 0 = Japanese, 1 = Chinese (the punctuation page).
+    punct_lang: usize,
+    punct_key: String,
+    punct_value: String,
     status: Option<(String, bool)>,
     confirm_close: bool,
     allow_close: bool,
@@ -173,6 +178,58 @@ fn setup(ctx: &egui::Context) {
     });
 }
 
+fn ja_preset_label(id: &str) -> String {
+    match id {
+        "ten-maru" => "、。（初期値）".into(),
+        "comma-maru" => "，。".into(),
+        "comma-dot" => "，．".into(),
+        "halfwidth" => "半角 , .".into(),
+        other => other.to_string(),
+    }
+}
+
+fn ja_preset_help(id: &str) -> &'static str {
+    match id {
+        "ten-maru" => "かなテーブルと同じ対応です. 「」と 〜 も含みます. ！？などは半角のままです.",
+        "comma-maru" => "論文・公用文で使う ，。 です. ！？・：；（）も全角になります.",
+        "comma-dot" => "，． です. 括弧や ！？ などは「，。」と同じ全角です.",
+        "halfwidth" => ", . [ ] など、定番の記号を半角のままにします.",
+        _ => "",
+    }
+}
+
+fn zh_preset_label(id: &str) -> String {
+    match id {
+        "fullwidth" => "，。（初期値）".into(),
+        "halfwidth" => "半角".into(),
+        "quotes" => "，。 と “”《》".into(),
+        other => other.to_string(),
+    }
+}
+
+fn zh_preset_help(id: &str) -> &'static str {
+    match id {
+        "fullwidth" => "これまでの変換と同じです. ，。？！：；（）と、\\ は 、 になります.",
+        "halfwidth" => "定番の記号を半角のままにします.",
+        "quotes" => "全角に加え、[ ] を “” に、< > を 《》 にします.",
+        _ => "",
+    }
+}
+
+fn show_preset_pairs(ui: &mut egui::Ui, pairs: &[(&str, &str)]) {
+    let shown: Vec<String> = pairs
+        .iter()
+        .map(|(k, v)| {
+            if *k == *v {
+                k.to_string()
+            } else {
+                format!("{k}→{v}")
+            }
+        })
+        .collect();
+    ui.label(RichText::new(shown.join("  ")).small());
+}
+
 impl App {
     fn new(path: PathBuf) -> Self {
         let (model, load_error) = match sanmi_settings::read(&path) {
@@ -189,6 +246,9 @@ impl App {
             recording: None,
             remap_input: Default::default(),
             swap_input: Default::default(),
+            punct_lang: 0,
+            punct_key: String::new(),
+            punct_value: String::new(),
             status: None,
             confirm_close: false,
             allow_close: false,
@@ -687,6 +747,172 @@ impl App {
         self.learning_ui(ui);
     }
 
+    fn punctuation_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("句読点");
+        ui.add_space(4.0);
+        ui.label(
+            "打った句読点は、変換キーの言語の設定で書き換わります. Ctrl+J は日本語、Ctrl+K は中国語、Ctrl+E は半角のままです. かな表示と浮き候補も、同じ対応を使います. 英語用の設定はありません.",
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.punct_lang, 0, "日本語");
+            ui.selectable_value(&mut self.punct_lang, 1, "中国語");
+        });
+        ui.add_space(8.0);
+        if self.punct_lang == 0 {
+            self.ja_punct_ui(ui);
+        } else {
+            self.zh_punct_ui(ui);
+        }
+    }
+
+    fn ja_punct_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("定番").strong());
+        let mut preset = self.model.ja_punct_preset.clone();
+        egui::ComboBox::from_id_salt("ja-punct-preset")
+            .selected_text(ja_preset_label(&preset))
+            .show_ui(ui, |ui| {
+                for p in [
+                    JaPreset::TenMaru,
+                    JaPreset::CommaMaru,
+                    JaPreset::CommaDot,
+                    JaPreset::Halfwidth,
+                ] {
+                    ui.selectable_value(
+                        &mut preset,
+                        p.as_toml().to_string(),
+                        ja_preset_label(p.as_toml()),
+                    );
+                }
+            });
+        if preset != self.model.ja_punct_preset {
+            self.model.ja_punct_preset = preset;
+        }
+        ui.label(ja_preset_help(&self.model.ja_punct_preset));
+        let pairs = JaPreset::parse(&self.model.ja_punct_preset)
+            .map(|p| p.pairs())
+            .unwrap_or(JaPreset::DEFAULT.pairs());
+        show_preset_pairs(ui, pairs);
+        ui.add_space(8.0);
+        ui.label(RichText::new("カスタム（定番の上に上書き）").strong());
+        self.custom_punct_table(ui, true);
+    }
+
+    fn zh_punct_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("定番").strong());
+        let mut preset = self.model.zh_punct_preset.clone();
+        egui::ComboBox::from_id_salt("zh-punct-preset")
+            .selected_text(zh_preset_label(&preset))
+            .show_ui(ui, |ui| {
+                for p in [ZhPreset::Fullwidth, ZhPreset::Halfwidth, ZhPreset::Quotes] {
+                    ui.selectable_value(
+                        &mut preset,
+                        p.as_toml().to_string(),
+                        zh_preset_label(p.as_toml()),
+                    );
+                }
+            });
+        if preset != self.model.zh_punct_preset {
+            self.model.zh_punct_preset = preset;
+        }
+        ui.label(zh_preset_help(&self.model.zh_punct_preset));
+        let pairs = ZhPreset::parse(&self.model.zh_punct_preset)
+            .map(|p| p.pairs())
+            .unwrap_or(ZhPreset::DEFAULT.pairs());
+        show_preset_pairs(ui, pairs);
+        ui.add_space(8.0);
+        ui.label(RichText::new("カスタム（定番の上に上書き）").strong());
+        self.custom_punct_table(ui, false);
+    }
+
+    fn custom_punct_table(&mut self, ui: &mut egui::Ui, japanese: bool) {
+        let rows: Vec<(String, String)> = if japanese {
+            self.model
+                .ja_punct_custom
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            self.model
+                .zh_punct_custom
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        let mut drop: Option<String> = None;
+        let mut edits: Vec<(String, String)> = Vec::new();
+        egui::Grid::new(if japanese {
+            "ja-punct-custom"
+        } else {
+            "zh-punct-custom"
+        })
+        .num_columns(3)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("キー");
+            ui.label("出力");
+            ui.label("");
+            ui.end_row();
+            for (k, v) in &rows {
+                ui.label(k);
+                let mut buf = v.clone();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut buf).desired_width(80.0))
+                    .changed()
+                    && !buf.is_empty()
+                    && buf != *v
+                {
+                    edits.push((k.clone(), buf));
+                }
+                if ui.button("削除").clicked() {
+                    drop = Some(k.clone());
+                }
+                ui.end_row();
+            }
+        });
+        let custom = if japanese {
+            &mut self.model.ja_punct_custom
+        } else {
+            &mut self.model.zh_punct_custom
+        };
+        for (k, v) in edits {
+            custom.insert(k, v);
+        }
+        if let Some(k) = drop {
+            custom.remove(&k);
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.punct_key)
+                    .desired_width(36.0)
+                    .hint_text(","),
+            );
+            ui.label("→");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.punct_value)
+                    .desired_width(48.0)
+                    .hint_text("，"),
+            );
+        });
+        let key_ok = self.punct_key.chars().count() == 1;
+        let val_ok = !self.punct_value.is_empty();
+        if ui
+            .add_enabled(key_ok && val_ok, egui::Button::new("追加"))
+            .clicked()
+        {
+            let custom = if japanese {
+                &mut self.model.ja_punct_custom
+            } else {
+                &mut self.model.zh_punct_custom
+            };
+            custom.insert(self.punct_key.clone(), self.punct_value.clone());
+            self.punct_key.clear();
+            self.punct_value.clear();
+        }
+        ui.label("キーは1文字です. 空の出力は使えません.");
+    }
+
     /// The history file next to the settings file.
     fn history_path(&self) -> PathBuf {
         sanmi_engine::learn::history_path(self.path.parent().unwrap_or(std::path::Path::new(".")))
@@ -1181,6 +1407,7 @@ impl eframe::App for App {
                 (Section::Keys, "キー割り当て"),
                 (Section::Layout, "キー配列"),
                 (Section::Display, "表示"),
+                (Section::Punctuation, "句読点"),
                 (Section::Dictionary, "ユーザー辞書"),
                 (Section::Extra, "追加辞書"),
                 (Section::About, "このアプリについて"),
@@ -1200,6 +1427,7 @@ impl eframe::App for App {
                 Section::Keys => self.keys_ui(ui),
                 Section::Layout => self.layout_ui(ui),
                 Section::Display => self.display_ui(ui),
+                Section::Punctuation => self.punctuation_ui(ui),
                 Section::Dictionary => self.dictionary_ui(ui),
                 Section::Extra => self.extra_ui(ui),
                 Section::About => self.about_ui(ui),
