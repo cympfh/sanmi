@@ -33,7 +33,9 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy -p sanmi-tsf -p sanmi-settings --release -- -D warnings
-      - run: cargo test -p sanmi-engine -p sanmi-tsf -p sanmi-settings
+      - run: cargo test -p sanmi-engine -p sanmi-tsf
+      - name: Settings screen UI tests (drag and drop on the keyboard)
+        run: cargo test -p sanmi-settings --bin sanmi-settings
       - run: cargo build -p sanmi-tsf -p sanmi-settings --release
       - name: Build dictionary (Mozc OSS)
         shell: bash
