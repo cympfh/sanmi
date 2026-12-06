@@ -221,7 +221,7 @@ fn show_preset_pairs(ui: &mut egui::Ui, pairs: &[(&str, &str)]) {
         .iter()
         .map(|(k, v)| {
             if *k == *v {
-                format!("{k}")
+                k.to_string()
             } else {
                 format!("{k}→{v}")
             }
