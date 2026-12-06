@@ -6,6 +6,8 @@
 
 ## [未リリース]
 
+## [0.3.0] - 2026-12-06
+
 ### 追加
 
 - Ctrl+U で、いま打っている合成をかなの読みとしてすぐ確定する。ローマ字はかなテーブルと日本語の句読点・キーの置き換えを通す。末尾の途中の `n` は「ん」になり、ほかに残った英字はそのまま残る。Ctrl+J / Ctrl+K / Ctrl+I / Ctrl+O のあとでも、変換結果ではなく合成全体のかな読みを確定する。漢字の候補は覚えない。Ctrl+J / Ctrl+K / Ctrl+E や Ctrl+I / Ctrl+O と違い、Enter を押さなくても確定する。割り当ては `commit_hiragana`（初期値は Ctrl+U）で変えられる。
@@ -52,6 +54,7 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.2.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/cympfh/sanmi/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cympfh/sanmi/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cympfh/sanmi/releases/tag/v0.1.0
