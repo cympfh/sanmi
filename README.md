@@ -14,7 +14,7 @@ sanmi is **x64 (64-bit) only**.
 
 - Letters show as typed, so English looks normal: `hello world foo` types exactly that. While uncommitted, small floating windows show the first candidates: Chinese (Ctrl+K) above the text, Japanese (Ctrl+J) below, like vim's k/j. They are display only and never committed. `[display] hint` = `"ja+zh"` / `"ja"` / `"zh"` / `"kana"` / `"off"`.
 - `'` is an explicit syllable boundary (configurable as `syllable_separator`). Japanese `b'in` is ぼ + いん, not びん; Chinese `xi'an` is 西安, not 先. The apostrophe itself never appears in kana or in a conversion result.
-- Space is smart conversion. It judges whether the keys read as Japanese, Chinese or English: Japanese and Chinese convert as if Ctrl+J / Ctrl+K were pressed; English commits the keys as typed followed by a space. While converting, Space is the next candidate. With nothing typed it is just a space (the application types it).
+- Space is smart conversion. It judges whether the keys read as Japanese, Chinese or English: Japanese and Chinese convert as if Ctrl+J / Ctrl+K were pressed; English commits the keys as typed followed by a space. While converting, Space commits the conversion and types a space (Down / Tab / Ctrl+J or Ctrl+K still go to the next candidate). With nothing typed it is just a space (the application types it).
   - Japanese needs the keys to become kana with nothing left over under the kana table (a final `n` is ん) and is scored by how natural the best conversion is (cost per kana). Chinese needs full toneless pinyin syllables (简拼 is much weaker evidence) and is scored the same way. English is scored by the word's frequency in the English word list; a capital letter means English (`Rust`, `GitHub`). Keys that read as neither (`github`) and keys without letters are English.
   - The language used last (the taskbar mode あ / 中 / A) gets `[smart_convert] mode_bias` (default 2.0) on top, so sanmi stays in it unless the keys clearly read as another language: `nihao` is 你好 after Chinese and にはお after Japanese; `zhongguo` is 中国 even after Japanese, `konnichiha` Japanese even after Chinese, `hello` always English.
   - Shift+Space is always a space (it finishes what is shown; while Shift is held that is the kana reading).
@@ -32,7 +32,7 @@ sanmi is **x64 (64-bit) only**.
 | Ctrl+I | convert to full-width katakana (while converting: the focused phrase only) |
 | Ctrl+O | convert to half-width katakana (likewise) |
 | Ctrl+U | convert to hiragana (the whole composition, also after a conversion). Enter commits |
-| Space | smart conversion: Japanese / Chinese convert (like Ctrl+J / Ctrl+K), English commits as typed plus a space. While converting: next candidate |
+| Space | smart conversion: Japanese / Chinese convert (like Ctrl+J / Ctrl+K), English commits as typed plus a space. While converting: commit and type a space |
 | Shift+Space | commit what is shown and type a space |
 | Enter | commit what is shown |
 | Shift+Enter | commit the raw keys (Ctrl+E, then Enter) |
@@ -157,7 +157,7 @@ shift_preview_raw = false
 
 Kana tables use the Google IME romaji table format (`input<TAB>output[<TAB>next]`).
 
-Punctuation is configured per language. Typed punctuation is rewritten according to the conversion chord: Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings, the previous defaults stay in effect (Japanese `、。`「」〜, Chinese `，。？！：；（）` and `\` → `、`).
+Punctuation is configured per language. Typed punctuation is rewritten according to the conversion chord: Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings, the previous defaults stay in effect (Japanese `、。`「」〜, Chinese `，。？！：；（）` and `\` → `、`). On conversion, punctuation keeps the preset (or custom) surface first and also offers other forms: `(` `)` and `!` `?` `:` `;` prefer full-width then half-width; `[` `]` keep the preset first (Japanese `「」`, raw `[]` under `halfwidth` or the Chinese default, `“”` under Chinese `quotes`) and then Japanese `『』` `【】` and raw `[]`, or Chinese `《》` `〈〉` `【】` and raw `[]`. A closer follows the kind chosen for its opener when possible.
 
 ```toml
 [punctuation.ja]

@@ -381,6 +381,7 @@ $cases = @(
     @{ name = 'Japanese: a word from the supplementary dictionary'; steps = @("text:$extraWord", 'key:ja', 'key:commit');
        expect = '^' + $kimetsu + '$'; skip = $noExtra },
     @{ name = 'Chinese: convert + Enter'; steps = @('text:nihao', 'key:zh', 'key:commit'); expect = '^\p{IsCJKUnifiedIdeographs}{2}$' },
+    @{ name = 'Space after convert commits with a space'; steps = @('text:nihao', 'key:zh', 'key:smart'); expect = '^\p{IsCJKUnifiedIdeographs}{2} $' },
     @{ name = 'Space: zhongguo converts as Chinese'; steps = @('text:zhongguo', 'key:smart', 'key:commit'); expect = '^\p{IsCJKUnifiedIdeographs}{2}$' },
     @{ name = 'Space: a Japanese word converts as Japanese'; steps = @("text:$jaWord", 'key:smart', 'key:commit');
        expect = '^[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}\u30FC\u3005]+$' },

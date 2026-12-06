@@ -644,7 +644,15 @@ impl Lattice {
         for &k in &path {
             let node = &self.nodes[k];
             if node.unknown {
-                s.unknown_units += node.end - node.start;
+                // Punctuation is not evidence against Japanese: Space still
+                // converts `(kanji)` as Japanese, and the marks have their
+                // own typographic candidates.
+                if crate::punct::is_punct_surface(&node.surface) {
+                    s.cost -= node.cost;
+                    s.units = s.units.saturating_sub(node.end - node.start);
+                } else {
+                    s.unknown_units += node.end - node.start;
+                }
             } else {
                 s.words += 1;
             }

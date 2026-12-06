@@ -865,12 +865,11 @@ fn shift_preview_is_display_only() {
 fn a_whole_line_in_a_strict_application() {
     let mut i = ime();
     i.app.strict_caret = true;
-    // Space after `hello` commits it as English; while converting, Space
-    // is the next candidate, so Enter keeps 今日わ first.
+    // Space after `hello` commits it as English; after converting, Space
+    // commits the conversion and types a space.
     i.typ("hello ")
         .typ(KONNICHIWA)
         .ctrl('j')
-        .key(Key::Enter)
         .typ(" ")
         .typ("nihao")
         .ctrl('k');
