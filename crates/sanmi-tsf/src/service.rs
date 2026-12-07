@@ -57,6 +57,13 @@ struct State {
     eaten: HashSet<usize>,
     /// The taskbar mode icon (click: settings).
     langbar: Option<ComObject<LangBarButton>>,
+    /// The keyboard is closed (the IME is off: every key goes to the
+    /// application). Mirrors `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`; the
+    /// default (false) is open.
+    closed: bool,
+    /// The open/close compartment and our change notification on it.
+    openclose: Option<ITfCompartment>,
+    openclose_sink: Option<(ITfSource, u32)>,
     /// The settings file the engine was built from, and when it was last
     /// checked for changes.
     config_stamp: Option<settings::Stamp>,
@@ -72,6 +79,7 @@ const CONFIG_CHECK_INTERVAL: Duration = Duration::from_millis(500);
     ITfKeyEventSink,
     ITfCompositionSink,
     ITfTextLayoutSink,
+    ITfCompartmentEventSink,
     ITfDisplayAttributeProvider
 )]
 pub struct TextService {
@@ -124,6 +132,9 @@ impl TextService_Impl {
             st.converted_atom = Some(converted);
             st.segment_atom = Some(segment);
         }
+        // Start open, and follow the keyboard open/close compartment (the
+        // standard IME on/off) so other programs' toggles are honoured.
+        self.watch_openclose(&thread_mgr, tid);
         // The taskbar icon is optional; failing to add it is not fatal.
         // Only once per text service (TSF could activate it again without a
         // deactivation in between), so the indicator never shows it twice.
@@ -136,6 +147,7 @@ impl TextService_Impl {
         if self.state.borrow().langbar.is_none() {
             if let Ok(items) = thread_mgr.cast::<ITfLangBarItemMgr>() {
                 let button = LangBarButton::create(follow);
+                button.set_open(!self.state.borrow().closed);
                 let item: ITfLangBarItemButton = button.to_interface();
                 if unsafe { items.AddItem(&item) }.is_ok() {
                     self.state.borrow_mut().langbar = Some(button);
@@ -233,6 +245,7 @@ impl TextService_Impl {
 
     fn deactivate(&self) -> Result<()> {
         self.finish_composition();
+        self.forget_openclose();
         self.forget_layout();
         settings::learner_flush();
         let (thread_mgr, tid, window) = {
@@ -241,6 +254,7 @@ impl TextService_Impl {
             st.composition = None;
             st.composition_ctx = None;
             st.engine = None;
+            st.closed = false;
             let hints = (st.hint_above.take(), st.hint_below.take());
             (
                 st.thread_mgr.take(),
@@ -277,7 +291,14 @@ impl TextService_Impl {
             return false;
         };
         let st = self.state.borrow();
-        st.engine.as_ref().is_some_and(|e| e.test_key(&ev))
+        let Some(engine) = st.engine.as_ref() else {
+            return false;
+        };
+        match flow::route_key(engine, !st.closed, &ev) {
+            flow::KeyRoute::Toggle => true,
+            flow::KeyRoute::Application => false,
+            flow::KeyRoute::Engine => engine.test_key(&ev),
+        }
     }
 
     fn key_down(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
@@ -288,6 +309,27 @@ impl TextService_Impl {
         let Some(ev) = keyconv::translate(wparam, lparam) else {
             return Ok(false);
         };
+        let route = {
+            let st = self.state.borrow();
+            let Some(engine) = st.engine.as_ref() else {
+                return Ok(false);
+            };
+            flow::route_key(engine, !st.closed, &ev)
+        };
+        match route {
+            flow::KeyRoute::Toggle => {
+                // Eaten, with its key-up, so the application never sees
+                // the Space of Ctrl+Space.
+                self.state
+                    .borrow_mut()
+                    .eaten
+                    .insert(keyconv::eaten_key(wparam));
+                self.toggle_ime();
+                return Ok(true);
+            }
+            flow::KeyRoute::Application => return Ok(false),
+            flow::KeyRoute::Engine => {}
+        }
         let mode;
         let edit = {
             let mut st = self.state.borrow_mut();
@@ -342,6 +384,102 @@ impl TextService_Impl {
         }
     }
 
+    /// Starts listening to `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and opens
+    /// the keyboard (a new text service always starts on). Failing to
+    /// listen is not fatal: the toggle key still works, only external
+    /// toggles are missed.
+    fn watch_openclose(&self, thread_mgr: &ITfThreadMgr, tid: u32) {
+        self.forget_openclose();
+        self.state.borrow_mut().closed = false;
+        let result = (|| -> Result<(ITfCompartment, ITfSource, u32)> {
+            unsafe {
+                let mgr: ITfCompartmentMgr = thread_mgr.cast()?;
+                let compartment = mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
+                compartment.SetValue(tid, &openclose_variant(true))?;
+                let source: ITfSource = compartment.cast()?;
+                let sink: ITfCompartmentEventSink = self.to_interface();
+                let cookie = source.AdviseSink(&ITfCompartmentEventSink::IID, &sink)?;
+                Ok((compartment, source, cookie))
+            }
+        })();
+        match result {
+            Ok((compartment, source, cookie)) => {
+                let mut st = self.state.borrow_mut();
+                st.openclose = Some(compartment);
+                st.openclose_sink = Some((source, cookie));
+            }
+            Err(e) => settings::trace(&format!("openclose: advise failed {:#x}", e.code().0)),
+        }
+    }
+
+    fn forget_openclose(&self) {
+        let sink = {
+            let mut st = self.state.borrow_mut();
+            st.openclose = None;
+            st.openclose_sink.take()
+        };
+        if let Some((source, cookie)) = sink {
+            unsafe {
+                let _ = source.UnadviseSink(cookie);
+            }
+        }
+    }
+
+    /// The compartment's value: on unless it says 0 (or is not a number).
+    fn read_openclose(&self) -> Option<bool> {
+        let compartment = self.state.borrow().openclose.clone()?;
+        let value = unsafe { compartment.GetValue() }.ok()?;
+        unsafe {
+            let v = &value.Anonymous.Anonymous;
+            Some(v.vt == VT_I4 && v.Anonymous.lVal != 0)
+        }
+    }
+
+    /// The toggle key: turns the IME off (committing what is shown) or on.
+    /// Goes through the compartment, so the language bar and other
+    /// programs see the same state.
+    fn toggle_ime(&self) {
+        let open = self.state.borrow().closed;
+        if !open {
+            // Closing: commit the composition first, in a synchronous
+            // session, so nothing is left half-typed.
+            self.finish_composition();
+        }
+        let (compartment, tid) = {
+            let st = self.state.borrow();
+            (st.openclose.clone(), st.client_id)
+        };
+        if let Some(c) = compartment {
+            let _ = unsafe { c.SetValue(tid, &openclose_variant(open)) };
+        }
+        // OnChange has normally applied it already (idempotent); this also
+        // covers a compartment that could not be set.
+        self.apply_open_state(open);
+    }
+
+    /// The keyboard is now open or closed. Closing commits the composition
+    /// and hides the windows; the taskbar icon follows.
+    fn apply_open_state(&self, open: bool) {
+        let was_open = !self.state.borrow().closed;
+        let change = flow::open_close_change(was_open, open);
+        if change == flow::OpenClose::Unchanged {
+            return;
+        }
+        self.state.borrow_mut().closed = !open;
+        if change == flow::OpenClose::Closed {
+            // Also for a toggle by another program: whatever is shown stays.
+            self.finish_composition();
+        }
+        let langbar = self.state.borrow().langbar.clone();
+        if let Some(button) = langbar {
+            button.set_open(open);
+        }
+        settings::trace(&format!(
+            "keyboard {}",
+            if open { "open" } else { "closed" }
+        ));
+    }
+
     fn is_composing(&self) -> bool {
         let st = self.state.borrow();
         st.composition.is_some() || st.engine.as_ref().is_some_and(|e| e.is_composing())
@@ -349,6 +487,7 @@ impl TextService_Impl {
 
     fn should_preview_shift(&self, wparam: WPARAM) -> bool {
         keyconv::is_shift_key(wparam)
+            && !self.state.borrow().closed
             && self.is_composing()
             && self
                 .state
@@ -953,6 +1092,28 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         }
         Ok(())
     }
+}
+
+impl ITfCompartmentEventSink_Impl for TextService_Impl {
+    fn OnChange(&self, rguid: *const GUID) -> Result<()> {
+        if rguid.is_null() || unsafe { *rguid } != GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+            return Ok(());
+        }
+        if let Some(open) = self.read_openclose() {
+            self.apply_open_state(open);
+        }
+        Ok(())
+    }
+}
+
+/// `VT_I4` 1 / 0, the value of the open/close compartment.
+fn openclose_variant(open: bool) -> VARIANT {
+    let mut var = VARIANT::default();
+    unsafe {
+        (*var.Anonymous.Anonymous).vt = VT_I4;
+        (*var.Anonymous.Anonymous).Anonymous.lVal = open as i32;
+    }
+    var
 }
 
 impl ITfDisplayAttributeProvider_Impl for TextService_Impl {

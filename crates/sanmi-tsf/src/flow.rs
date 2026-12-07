@@ -62,6 +62,51 @@ pub trait Document {
     fn hide_candidates(&mut self);
 }
 
+/// Where a key press goes, given the keyboard open/close state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRoute {
+    /// A `[keys] toggle_ime` key: flip the open/close state. The key is
+    /// eaten (the application never sees it), in either state.
+    Toggle,
+    /// The IME is off: the application gets the key untouched.
+    Application,
+    /// The IME is on: the engine decides.
+    Engine,
+}
+
+/// Routes `ev`. The toggle key wins in both states; while closed nothing
+/// else is looked at (no composition, hints, Space smart conversion or
+/// Ctrl+J/K), so the application gets every other key.
+pub fn route_key(engine: &Engine, open: bool, ev: &KeyEvent) -> KeyRoute {
+    if engine.is_toggle_ime(ev) {
+        KeyRoute::Toggle
+    } else if open {
+        KeyRoute::Engine
+    } else {
+        KeyRoute::Application
+    }
+}
+
+/// What a change of the keyboard open/close state asks of the text service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenClose {
+    /// The state did not change (our own write coming back, say).
+    Unchanged,
+    /// Turned off: commit what is shown and let keys through.
+    Closed,
+    /// Turned on again.
+    Opened,
+}
+
+/// The state change from `was_open` to `now_open`.
+pub fn open_close_change(was_open: bool, now_open: bool) -> OpenClose {
+    match (was_open, now_open) {
+        (true, false) => OpenClose::Closed,
+        (false, true) => OpenClose::Opened,
+        _ => OpenClose::Unchanged,
+    }
+}
+
 /// The edit for a key press, or `None` if the key is not for the IME (the
 /// application gets it). `shift` is whether Shift is held now (the Shift
 /// preview). Updates the engine.

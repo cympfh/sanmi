@@ -14,7 +14,7 @@ use crate::dict::Dictionary;
 use crate::en::EnDictionary;
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
-use crate::keys::{Key, KeyEvent};
+use crate::keys::{Key, KeyEvent, KeySpec};
 use crate::layout::{Language, Layouts};
 use crate::learn::{SharedLearner, Snapshot, WordIndex};
 use crate::numerals;
@@ -136,6 +136,7 @@ pub enum Response {
 pub struct Engine {
     layouts: Layouts,
     bindings: Bindings,
+    toggle_ime: Vec<KeySpec>,
     display_default: DisplayMode,
     shift_preview: bool,
     hint: HintMode,
@@ -399,6 +400,7 @@ impl Engine {
         Engine {
             layouts: config.layouts,
             bindings: config.bindings,
+            toggle_ime: config.toggle_ime,
             display_default: config.display_default,
             shift_preview: config.shift_preview,
             hint: config.hint,
@@ -689,6 +691,7 @@ impl Engine {
     pub fn set_config(&mut self, config: Config) {
         self.layouts = config.layouts;
         self.bindings = config.bindings;
+        self.toggle_ime = config.toggle_ime;
         self.display_default = config.display_default;
         self.shift_preview = config.shift_preview;
         self.hint = config.hint;
@@ -699,6 +702,13 @@ impl Engine {
         self.use_sanmi_dict = config.sanmi_dict;
         self.smart_mode_bias = config.smart_mode_bias;
         self.hint_cache.borrow_mut().take();
+    }
+
+    /// Whether `ev` is a `[keys] toggle_ime` key (turns the IME on or off).
+    /// The text service checks this before anything else, and while the
+    /// IME is off it is the only key it looks at.
+    pub fn is_toggle_ime(&self, ev: &KeyEvent) -> bool {
+        self.toggle_ime.iter().any(|spec| spec.matches(ev))
     }
 
     pub fn layouts(&self) -> &Layouts {

@@ -28,13 +28,14 @@ python3 assets/icon/render.py
 
 ## Mode icons
 
-`mode-ja.ico` (あ), `mode-zh.ico` (中) and `mode-en.ico` (A) are the
+`mode-ja.ico` (あ), `mode-zh.ico` (中), `mode-en.ico` (A) and `mode-off.ico`
+(a grey A: the IME is off, `[keys] toggle_ime`) are the
 taskbar indicator's mode icon (`GUID_LBI_INPUTMODE`, shown to the left of
 the sanmi mark; see `docs/design.md`). Same teal rounded square as the
 mark, one white glyph in Noto Sans CJK Bold (SIL OFL 1.1; only the rendered
 pixels are shipped). The solid chip keeps them legible on both light and
 dark taskbars. Sizes 16, 20, 24, 32, 40, 48 (what the tray asks for).
-They are embedded in `sanmi.dll` as resources 102-104.
+They are embedded in `sanmi.dll` as resources 102-105.
 
 ```
 python3 assets/icon/render_modes.py [preview.png]

@@ -165,6 +165,12 @@ preset = "fullwidth"
 # typed it is a space. Shift+Space is always a space (finishing what
 # is shown). smart_convert = [] makes Space a plain space again.
 smart_convert    = ["Space"]
+# Turn the IME on and off (the keyboard open/close state, like the 半角/全角
+# key). Off: the composition is committed as shown, then every key goes to
+# the application untouched (Space, Ctrl+J/K and the rest) except this key.
+# The taskbar icon turns into a grey "A". Windows-side toggles (the language
+# bar, other programs) are followed too. [] = no key.
+toggle_ime       = ["Ctrl+Space"]
 convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Again: next candidate
 convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
 convert_katakana = ["Ctrl+I"]       # convert to full-width katakana (the focused phrase while converting). Enter commits

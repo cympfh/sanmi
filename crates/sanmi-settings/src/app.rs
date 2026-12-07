@@ -424,7 +424,7 @@ impl App {
 
     fn keys_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("キー割り当て");
-        ui.label("入力中 (下線が出ているとき) だけ効きます. Shift+Space はいつもただの空白です.");
+        ui.label("入力中 (下線が出ているとき) だけ効きます. Shift+Space はいつもただの空白です. 「IME のオン・オフ」だけは, いつでも効きます.");
         ui.label("キーを押すとそのキーに置き換え, ＋ で追加, × で外します.");
         let conflicts = self.model.conflicts();
         if !conflicts.is_empty() {
