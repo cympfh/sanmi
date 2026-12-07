@@ -349,6 +349,10 @@ pub struct KeysSection {
     /// Does not commit.
     #[serde(default = "d_convert_hiragana")]
     pub convert_hiragana: Vec<String>,
+    /// Turn the IME on or off (the keyboard open/close state). While it is
+    /// off every key goes to the application. `[]` means no key.
+    #[serde(default = "d_toggle_ime")]
+    pub toggle_ime: Vec<String>,
     /// Old name of `convert_katakana` (still accepted; used when
     /// `convert_katakana` is not set).
     #[serde(default)]
@@ -370,6 +374,9 @@ fn d_convert_chinese() -> Vec<String> {
 }
 fn d_smart_convert() -> Vec<String> {
     v(&["Space"])
+}
+fn d_toggle_ime() -> Vec<String> {
+    v(&["Ctrl+Space"])
 }
 fn d_commit() -> Vec<String> {
     v(&["Enter"])
@@ -456,7 +463,8 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 
 impl KeysSection {
     /// Names of every configurable action, in the order of `default.toml`.
-    pub const ACTION_NAMES: [&'static str; 21] = [
+    pub const ACTION_NAMES: [&'static str; 22] = [
+        "toggle_ime",
         "smart_convert",
         "convert_japanese",
         "convert_chinese",
@@ -483,6 +491,7 @@ impl KeysSection {
     /// The bindings of the action `name` (one of [`Self::ACTION_NAMES`]).
     pub fn get(&self, name: &str) -> Option<&Vec<String>> {
         Some(match name {
+            "toggle_ime" => &self.toggle_ime,
             "smart_convert" => &self.smart_convert,
             "convert_japanese" => &self.convert_japanese,
             "convert_chinese" => &self.convert_chinese,
@@ -553,6 +562,7 @@ impl Default for KeysSection {
             convert_japanese: d_convert_japanese(),
             convert_chinese: d_convert_chinese(),
             smart_convert: d_smart_convert(),
+            toggle_ime: d_toggle_ime(),
             commit: d_commit(),
             commit_english: d_commit_english(),
             convert_english: d_convert_english(),
@@ -756,6 +766,9 @@ pub struct Config {
     pub sanmi_dict: bool,
     /// `[smart_convert] mode_bias`.
     pub smart_mode_bias: f32,
+    /// `[keys] toggle_ime`: the keys that turn the IME on and off. Not part
+    /// of [`Bindings`]: the text service handles them before the engine.
+    pub toggle_ime: Vec<KeySpec>,
 }
 
 impl Default for Config {
@@ -929,6 +942,15 @@ impl Config {
             english: build_layout(Language::English, &file.layout.english, base_dir)?,
         };
         let bindings = Bindings::from_section(&file.keys.migrated())?;
+        let toggle_ime = file
+            .keys
+            .toggle_ime
+            .iter()
+            .map(|s| {
+                s.parse::<KeySpec>()
+                    .map_err(|e| ConfigError::Key(format!("{e}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let punct = build_punct(&file.punctuation).map_err(|e| ConfigError::Toml(e.to_string()))?;
         let mut layouts = layouts;
         if let Some(table) = layouts.japanese.table.as_mut() {
@@ -953,6 +975,7 @@ impl Config {
             } else {
                 crate::smart::DEFAULT_MODE_BIAS
             },
+            toggle_ime,
         })
     }
 
@@ -969,6 +992,46 @@ impl Config {
 mod tests {
     use super::*;
     use crate::keys::{Key, KeyEvent, Modifiers};
+
+    #[test]
+    fn toggle_ime_defaults_to_ctrl_space_and_is_configurable() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        let c = Config::default();
+        assert!(c
+            .toggle_ime
+            .iter()
+            .any(|k| k.matches(&KeyEvent::new(Key::Space, ctrl))));
+        // Plain Space and Shift+Space are not the toggle.
+        assert!(!c
+            .toggle_ime
+            .iter()
+            .any(|k| k.matches(&KeyEvent::plain(Key::Space))));
+        assert!(!c
+            .toggle_ime
+            .iter()
+            .any(|k| k.matches(&KeyEvent::new(Key::Space, Modifiers::shift()))));
+        // It is not a conversion binding: the engine never sees it as one.
+        assert_eq!(c.bindings.lookup(&KeyEvent::new(Key::Space, ctrl)), None);
+
+        let c = Config::from_toml_str(
+            "[keys]\ntoggle_ime = [\"F13\", \"Ctrl+`\"]\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.toggle_ime.len(), 2);
+        assert!(c.toggle_ime[0].matches(&KeyEvent::plain(Key::F(13))));
+        // Empty list: no toggle key at all.
+        let c = Config::from_toml_str("[keys]\ntoggle_ime = []\n", Path::new(".")).unwrap();
+        assert!(c.toggle_ime.is_empty());
+        // A bad spec is an error.
+        assert!(
+            Config::from_toml_str("[keys]\ntoggle_ime = [\"Ctrl+Nope\"]\n", Path::new("."))
+                .is_err()
+        );
+    }
 
     #[test]
     fn default_config_loads() {

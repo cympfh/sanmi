@@ -26,6 +26,11 @@ pub struct ActionInfo {
 /// Every action in `[keys]`, in screen order.
 pub const ACTIONS: &[ActionInfo] = &[
     ActionInfo {
+        name: "toggle_ime",
+        label: "IME のオン・オフ",
+        help: "オフにすると, 入力中の文字を確定して, 以降のキーは全部そのままアプリへ. もう一度押すとオン. 半角/全角キーなど Windows 側の切り替えにも従う",
+    },
+    ActionInfo {
         name: "smart_convert",
         label: "スマート変換",
         help: "打ったキーを日本語 / 中国語 / 英語のどれかに. 英語なら空白を入れる. 変換中は確定して空白を入れる",
@@ -900,6 +905,48 @@ mod tests {
         for name in KeysSection::ACTION_NAMES {
             assert!(ACTIONS.iter().any(|a| a.name == name), "{name}");
         }
+    }
+
+    #[test]
+    fn toggle_ime_is_editable_and_saved() {
+        let old = Model::defaults();
+        assert_eq!(old.bindings("toggle_ime"), ["Ctrl+Space"]);
+        // Capturing Ctrl+Space in the key recorder.
+        let ctrl = Mods {
+            ctrl: true,
+            alt: false,
+            shift: false,
+        };
+        assert_eq!(
+            spec_from_capture("Space", ctrl).as_deref(),
+            Some("Ctrl+Space")
+        );
+        // Change it, save it, read it back.
+        let mut new = old.clone();
+        new.keys
+            .insert("toggle_ime".into(), vec!["Ctrl+Space".into(), "F13".into()]);
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(
+            out.contains("toggle_ime       = [\"Ctrl+Space\", \"F13\"]")
+                || out.contains("toggle_ime = [\"Ctrl+Space\", \"F13\"]"),
+            "{out}"
+        );
+        let back = Model::from_toml(&out).unwrap();
+        assert_eq!(back.bindings("toggle_ime"), ["Ctrl+Space", "F13"]);
+        // The engine accepts what the screen wrote.
+        let c = Config::from_toml_str(&out, std::path::Path::new(".")).unwrap();
+        assert_eq!(c.toggle_ime.len(), 2);
+        // No key at all is allowed ("使わない").
+        new.keys.insert("toggle_ime".into(), vec![]);
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(Model::from_toml(&out)
+            .unwrap()
+            .bindings("toggle_ime")
+            .is_empty());
+        assert!(Config::from_toml_str(&out, std::path::Path::new("."))
+            .unwrap()
+            .toggle_ime
+            .is_empty());
     }
 
     #[test]

@@ -111,6 +111,8 @@ struct Ime {
     problems: Vec<String>,
     /// Shift held for the next key (the Shift preview).
     shift: bool,
+    /// The keyboard open/close state (sanmi starts open).
+    open: bool,
 }
 
 /// [`Document`] over the mock application, as `TsfDocument` is over TSF.
@@ -207,6 +209,7 @@ impl Ime {
             app: App::default(),
             problems: Vec::new(),
             shift: false,
+            open: true,
         }
     }
 
@@ -219,6 +222,25 @@ impl Ime {
 
     /// One key press, as TSF delivers it.
     fn press(&mut self, ev: KeyEvent) -> &mut Self {
+        // OnTestKeyDown / OnKeyDown: the toggle key and the closed state
+        // come before the engine.
+        match flow::route_key(&self.engine, self.open, &ev) {
+            flow::KeyRoute::Toggle => {
+                let open = !self.open;
+                self.set_open(open);
+                self.check(ev);
+                return self;
+            }
+            flow::KeyRoute::Application => {
+                if self.engine.is_composing() || self.app.comp.is_some() {
+                    self.problems
+                        .push(format!("{ev:?}: composing while the IME is off"));
+                }
+                self.app.receive(&ev);
+                return self;
+            }
+            flow::KeyRoute::Engine => {}
+        }
         let composing = self.engine.is_composing();
         // OnTestKeyDown must agree with OnKeyDown, or a key is eaten without
         // effect (or leaks to the application).
@@ -308,6 +330,17 @@ impl Ime {
 
     fn shift_key(&mut self, key: Key) -> &mut Self {
         self.press(KeyEvent::new(key, Modifiers::shift()))
+    }
+
+    /// The open/close compartment changed (the toggle key, or another
+    /// program). Closing commits what is shown, like focus loss.
+    fn set_open(&mut self, open: bool) -> &mut Self {
+        let change = flow::open_close_change(self.open, open);
+        self.open = open;
+        if change == flow::OpenClose::Closed {
+            self.focus_lost();
+        }
+        self
     }
 
     /// Focus moves away: `OnSetFocus` -> `finish_composition`.
@@ -1255,4 +1288,128 @@ fn symbols_convert_to_fullwidth_first() {
     i.assert_doc("", Some("（漢字）！"));
     i.key(Key::Enter);
     i.assert_doc("（漢字）！", None);
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard open/close (Ctrl+Space)
+// ---------------------------------------------------------------------------
+
+fn ctrl_space() -> KeyEvent {
+    let mods = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+    KeyEvent::new(Key::Space, mods)
+}
+
+#[test]
+fn ctrl_space_turns_the_ime_off_and_keys_pass_through() {
+    let mut i = ime();
+    i.press(ctrl_space());
+    assert!(!i.open);
+    // Nothing is composed, the Ctrl+Space itself is not typed or passed on.
+    i.typ("hello world");
+    i.press(ctrl('j'));
+    i.key(Key::Enter);
+    i.key(Key::Backspace);
+    i.assert_doc("hello world", None);
+    // Even Ctrl+J / Ctrl+K reach the application as shortcuts.
+    assert_eq!(i.app.shortcuts, ["Char('j')"]);
+    assert_eq!(i.app.compositions_started, 0);
+    assert!(!i.app.hints_shown);
+}
+
+#[test]
+fn ctrl_space_again_turns_it_back_on() {
+    let mut i = ime();
+    i.press(ctrl_space()).typ("ab").press(ctrl_space());
+    assert!(i.open);
+    i.typ("ab");
+    // Back to composing: the keys form a composition again.
+    assert!(i.app.composition().is_some());
+    assert!(i.app.shortcuts.is_empty());
+    i.assert_ok();
+}
+
+#[test]
+fn closing_commits_what_is_shown() {
+    // Raw keys, as typed.
+    let mut i = ime();
+    i.typ(KONNICHIWA);
+    let shown = i.app.composition().unwrap();
+    i.press(ctrl_space());
+    i.assert_doc(&shown, None);
+    assert!(!i.engine.is_composing());
+    // A conversion in progress: the converted text stays.
+    let mut i = ime();
+    i.typ(KANJI_NI_HENKAN_SURU).ctrl('j');
+    let shown = i.app.composition().unwrap();
+    assert!(shown.contains('漢') || shown.contains('変'), "{shown}");
+    i.press(ctrl_space());
+    i.assert_doc(&shown, None);
+    // Space is a plain space now, with nothing converted.
+    i.key(Key::Space);
+    i.assert_doc(&format!("{shown} "), None);
+}
+
+#[test]
+fn external_toggles_are_honoured() {
+    let mut i = ime();
+    i.typ(KONNICHIWA);
+    let shown = i.app.composition().unwrap();
+    // Another program (半角/全角, the language bar) closes the keyboard.
+    i.set_open(false);
+    i.assert_doc(&shown, None);
+    i.typ("abc");
+    i.assert_doc(&format!("{shown}abc"), None);
+    i.set_open(true);
+    i.typ("x");
+    assert!(i.app.composition().is_some());
+    i.assert_ok();
+    // The state coming back unchanged does nothing.
+    assert_eq!(
+        flow::open_close_change(true, true),
+        flow::OpenClose::Unchanged
+    );
+    assert_eq!(
+        flow::open_close_change(false, false),
+        flow::OpenClose::Unchanged
+    );
+    assert_eq!(
+        flow::open_close_change(true, false),
+        flow::OpenClose::Closed
+    );
+    assert_eq!(
+        flow::open_close_change(false, true),
+        flow::OpenClose::Opened
+    );
+}
+
+#[test]
+fn the_toggle_key_is_configurable_and_empty_disables_it() {
+    let mut i = ime_with("[keys]\ntoggle_ime = [\"F13\"]\n");
+    // The default no longer toggles: it goes to the application.
+    i.press(ctrl_space());
+    assert!(i.open);
+    assert_eq!(i.app.shortcuts, ["Space"]);
+    i.key(Key::F(13));
+    assert!(!i.open);
+    i.key(Key::F(13));
+    assert!(i.open);
+    let mut i = ime_with("[keys]\ntoggle_ime = []\n");
+    i.press(ctrl_space());
+    assert!(i.open);
+}
+
+#[test]
+fn route_prefers_the_toggle_in_both_states() {
+    let i = ime();
+    use flow::KeyRoute::*;
+    assert_eq!(flow::route_key(&i.engine, true, &ctrl_space()), Toggle);
+    assert_eq!(flow::route_key(&i.engine, false, &ctrl_space()), Toggle);
+    assert_eq!(flow::route_key(&i.engine, true, &KeyEvent::ch('a')), Engine);
+    assert_eq!(
+        flow::route_key(&i.engine, false, &KeyEvent::ch('a')),
+        Application
+    );
 }

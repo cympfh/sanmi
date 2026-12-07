@@ -14,6 +14,49 @@ use sanmi_engine::{Engine, Language};
 pub const IDI_MODE_JA: u16 = 102;
 pub const IDI_MODE_ZH: u16 = 103;
 pub const IDI_MODE_EN: u16 = 104;
+/// The icon of the keyboard being closed (the IME is off).
+pub const IDI_MODE_OFF: u16 = 105;
+
+/// What the taskbar mode icon shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indicator {
+    /// The plain sanmi mark (`[taskbar] mode_indicator = false`).
+    Mark,
+    /// The language of the last conversion.
+    Mode(Mode),
+    /// The IME is off (keyboard closed): a grey "A". Shown whatever
+    /// `mode_indicator` says, because keys do something else now.
+    Off,
+}
+
+impl Indicator {
+    pub fn of(open: bool, follow_mode: bool, mode: Mode) -> Indicator {
+        if !open {
+            Indicator::Off
+        } else if follow_mode {
+            Indicator::Mode(mode)
+        } else {
+            Indicator::Mark
+        }
+    }
+
+    pub fn icon_id(self) -> Option<u16> {
+        match self {
+            Indicator::Mark => None,
+            Indicator::Mode(m) => Some(m.icon_id()),
+            Indicator::Off => Some(IDI_MODE_OFF),
+        }
+    }
+
+    /// Tooltip and button text.
+    pub fn label(self) -> String {
+        match self {
+            Indicator::Mark => "sanmi (クリックで設定)".to_string(),
+            Indicator::Mode(m) => format!("{} (クリックで設定)", m.label()),
+            Indicator::Off => "sanmi: オフ (クリックで設定)".to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -118,6 +161,26 @@ mod tests {
             assert!(a.icon_id() > 101);
             assert_eq!(Mode::from_u8(a.to_u8()), *a);
         }
+    }
+
+    #[test]
+    fn indicator_shows_off_whenever_the_keyboard_is_closed() {
+        for follow in [true, false] {
+            assert_eq!(Indicator::of(false, follow, Mode::Chinese), Indicator::Off);
+        }
+        assert_eq!(
+            Indicator::of(true, true, Mode::Chinese),
+            Indicator::Mode(Mode::Chinese)
+        );
+        assert_eq!(Indicator::of(true, false, Mode::Chinese), Indicator::Mark);
+        // The off icon is its own resource, distinct from every mode.
+        let off = Indicator::Off.icon_id().unwrap();
+        for m in [Mode::Japanese, Mode::Chinese, Mode::English] {
+            assert_ne!(Indicator::Mode(m).icon_id(), Some(off));
+            assert_ne!(Indicator::Mode(m).label(), Indicator::Off.label());
+        }
+        assert_eq!(off, IDI_MODE_OFF);
+        assert_eq!(Indicator::Mark.icon_id(), None);
     }
 
     #[test]

@@ -37,7 +37,7 @@ use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::globals::{module, module_path, wide_z, CLSID_SANMI, IDI_SANMI, SERVICE_NAME};
-use crate::mode::Mode;
+use crate::mode::{Indicator, Mode};
 use crate::settings;
 use crate::sta::StaCell;
 
@@ -55,9 +55,10 @@ pub struct LangBarButton {
     sink: StaCell<Option<ITfLangBarItemSink>>,
     /// Show the conversion language (`[taskbar] mode_indicator`).
     follow_mode: StaCell<bool>,
-    /// The mode icon this button last told the shell about (`None`: the
-    /// plain sanmi mark).
-    shown: StaCell<Option<Mode>>,
+    /// The keyboard is open (the IME is on). False: the "off" icon.
+    open: StaCell<bool>,
+    /// The mode icon this button last told the shell about.
+    shown: StaCell<Indicator>,
 }
 
 impl LangBarButton {
@@ -65,7 +66,8 @@ impl LangBarButton {
         let button = LangBarButton {
             sink: StaCell::new(None),
             follow_mode: StaCell::new(follow_mode),
-            shown: StaCell::new(None),
+            open: StaCell::new(true),
+            shown: StaCell::new(Indicator::Mark),
         };
         *button.shown.borrow_mut() = button.current();
         ComObject::new(button)
@@ -87,15 +89,25 @@ impl LangBarButton {
         self.notify();
     }
 
-    fn current(&self) -> Option<Mode> {
-        self.follow_mode.borrow().then(shared_mode)
+    /// The keyboard was opened or closed (the IME turned on or off):
+    /// shows or hides the "off" icon.
+    pub fn set_open(&self, open: bool) {
+        if *self.open.borrow() != open {
+            *self.open.borrow_mut() = open;
+            self.notify();
+        }
+    }
+
+    fn current(&self) -> Indicator {
+        Indicator::of(
+            *self.open.borrow(),
+            *self.follow_mode.borrow(),
+            shared_mode(),
+        )
     }
 
     fn tooltip(&self) -> String {
-        match self.current() {
-            Some(mode) => format!("{} (クリックで設定)", mode.label()),
-            None => "sanmi (クリックで設定)".to_string(),
-        }
+        self.current().label()
     }
 
     fn notify(&self) {
@@ -259,8 +271,8 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
     }
 
     fn GetIcon(&self) -> Result<HICON> {
-        match self.current() {
-            Some(mode) => mode_icon(mode).or_else(|_| icon()),
+        match self.current().icon_id() {
+            Some(id) => mode_icon(id).or_else(|_| icon()),
             None => icon(),
         }
     }
@@ -436,12 +448,12 @@ fn icon() -> Result<HICON> {
 }
 
 /// The mode icon (あ / 中 / A) from the DLL's resources. The caller frees it.
-fn mode_icon(mode: Mode) -> Result<HICON> {
+fn mode_icon(id: u16) -> Result<HICON> {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
     let h = unsafe {
         LoadImageW(
             Some(module().into()),
-            PCWSTR(mode.icon_id() as usize as *const u16),
+            PCWSTR(id as usize as *const u16),
             IMAGE_ICON,
             size,
             size,
