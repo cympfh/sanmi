@@ -189,6 +189,13 @@ impl History {
         Some(after.saturating_sub(before).max(1))
     }
 
+    /// Removes one entry. Returns whether it was there.
+    pub fn remove(&mut self, lang: Language, reading: &str, surface: &str) -> bool {
+        self.map
+            .remove(&(lang, reading.to_string(), surface.to_string()))
+            .is_some()
+    }
+
     /// Adds every entry of `other` (counts add up, the later time wins).
     pub fn merge(&mut self, other: &History) {
         for ((l, r, s), st) in &other.map {
@@ -712,6 +719,9 @@ pub struct Learner {
     merged: History,
     /// Events not saved yet (counts are the new uses only).
     pending: History,
+    /// Entries forgotten here that the file may still hold: removed from it
+    /// on every save until one succeeds.
+    forgotten: Vec<Key>,
     stamp: FileStamp,
     snapshot: Option<Arc<Snapshot>>,
     dirty_since: Option<Instant>,
@@ -730,6 +740,7 @@ impl Learner {
             path: None,
             merged: History::default(),
             pending: History::default(),
+            forgotten: Vec::new(),
             stamp: None,
             snapshot: None,
             dirty_since: None,
@@ -772,7 +783,7 @@ impl Learner {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || !self.forgotten.is_empty()
     }
 
     /// Records one use of `surface` for `reading`.
@@ -798,6 +809,26 @@ impl Learner {
         };
         self.recorded(lang, reading, surface, added, now);
         true
+    }
+
+    /// Forgets what was learned for `surface` as the conversion of `reading`
+    /// (the entry only: dictionary words are never touched), in memory and,
+    /// right away, in the history file. Returns whether there was such an
+    /// entry here.
+    pub fn forget(&mut self, lang: Language, reading: &str, surface: &str) -> bool {
+        if surface == SEG_MARK {
+            return false;
+        }
+        let was = self.merged.remove(lang, reading, surface);
+        let was = self.pending.remove(lang, reading, surface) || was;
+        if self.path.is_some() {
+            self.forgotten
+                .push((lang, reading.to_string(), surface.to_string()));
+        }
+        self.snapshot = None;
+        self.dirty_since.get_or_insert_with(Instant::now);
+        self.save();
+        was
     }
 
     /// Records a segmentation pattern (phrase readings joined by `|`, see
@@ -841,6 +872,9 @@ impl Learner {
             Read::Ok(h) => h,
             Read::Missing | Read::Corrupt => History::default(),
         };
+        for (l, r, s) in &self.forgotten {
+            h.remove(*l, r, s);
+        }
         h.merge(&self.pending);
         h.trim(MAX_ENTRIES);
         self.merged = h;
@@ -851,17 +885,25 @@ impl Learner {
     /// processes saved. Returns whether everything is saved.
     pub fn save(&mut self) -> bool {
         let Some(path) = self.path.clone() else {
-            return self.pending.is_empty();
+            return !self.has_unsaved();
         };
-        if self.pending.is_empty() {
+        if !self.has_unsaved() {
             return true;
         }
         let pending = self.pending.clone();
-        match update_file(&path, |h| h.merge(&pending)) {
+        let forgotten = self.forgotten.clone();
+        let saved = update_file(&path, |h| {
+            for (l, r, s) in &forgotten {
+                h.remove(*l, r, s);
+            }
+            h.merge(&pending)
+        });
+        match saved {
             Ok(h) => {
                 self.stamp = file_stamp(&path);
                 self.merged = h;
                 self.pending = History::default();
+                self.forgotten.clear();
                 self.snapshot = None;
                 self.dirty_since = None;
                 self.retry_after = None;
@@ -913,6 +955,7 @@ impl Learner {
     /// Forgets everything, in memory and in the file.
     pub fn clear(&mut self) -> bool {
         self.pending = History::default();
+        self.forgotten.clear();
         self.merged = History::default();
         self.snapshot = None;
         self.dirty_since = None;

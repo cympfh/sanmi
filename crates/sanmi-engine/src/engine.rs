@@ -1580,6 +1580,93 @@ impl Engine {
         self.conv.as_ref().is_some_and(|c| c.language == lang)
     }
 
+    /// Forgets what was learned for the selected candidate of the focused
+    /// phrase (its reading and surface) and, when the conversion has several
+    /// phrases, for the whole conversion (a phrase learned as one). Only
+    /// learned entries go: dictionary words, the user dictionary and learned
+    /// phrase boundaries stay. The file is updated right away. The
+    /// conversion is then rebuilt without them (the phrases the user sized
+    /// are kept while the split stays the same). Returns whether anything
+    /// was forgotten.
+    pub fn forget_candidate(&mut self) -> bool {
+        let (Some(learner), Some(c)) = (self.learner.clone(), self.conv.as_ref()) else {
+            return false;
+        };
+        let lang = c.language;
+        if !crate::learn::learns(lang) {
+            return false;
+        }
+        let seg = c.focused();
+        let mut targets: Vec<(String, String)> = Vec::new();
+        if let Some(r) = c.learn_reading(seg.start, seg.end) {
+            targets.push((r, seg.current().to_string()));
+        }
+        if c.segments.len() > 1 {
+            let end = c.segments.last().map_or(0, |s| s.end);
+            if let Some(r) = c.learn_reading(0, end) {
+                targets.push((r, c.text()));
+            }
+        }
+        let mut forgot = false;
+        {
+            let mut l = learner.lock().unwrap_or_else(|e| e.into_inner());
+            for (reading, surface) in &targets {
+                forgot |= l.forget(lang, reading, surface);
+            }
+        }
+        if !forgot {
+            return false;
+        }
+        self.hint_cache.borrow_mut().take();
+        self.rebuild_conversion();
+        true
+    }
+
+    /// Rebuilds the conversion from the current learned words, keeping the
+    /// focus, the phrase sizes and the selected candidates where the new
+    /// conversion splits the input the same way.
+    fn rebuild_conversion(&mut self) {
+        let Some(old) = self.conv.take() else { return };
+        let fresh = match old.language {
+            Language::Japanese => self.japanese_conversion(),
+            Language::Chinese => self.chinese_conversion(),
+            Language::English => None,
+        };
+        let Some(mut fresh) = fresh else {
+            self.conv = Some(old);
+            return;
+        };
+        let same_split = old.segments.len() == fresh.segments.len()
+            && old
+                .segments
+                .iter()
+                .zip(&fresh.segments)
+                .all(|(a, b)| a.start == b.start && a.end == b.end);
+        let focus_start = old.focused().start;
+        if same_split {
+            fresh.focus = old.focus;
+            for (f, o) in fresh.segments.iter_mut().zip(&old.segments) {
+                f.resized = o.resized;
+                // Keep the selection of the phrases that were not touched.
+                if o.index != 0 && f.candidates.get(o.index) == o.candidates.get(o.index) {
+                    f.index = o.index;
+                }
+            }
+        } else {
+            fresh.focus = fresh
+                .segments
+                .iter()
+                .rposition(|s| s.start <= focus_start)
+                .unwrap_or(0);
+        }
+        // The focused phrase starts again from its best candidate.
+        if let Some(s) = fresh.segments.get_mut(fresh.focus) {
+            s.index = 0;
+        }
+        refresh_punct_closers(&mut fresh);
+        self.conv = Some(fresh);
+    }
+
     fn cycle(&mut self, forward: bool) {
         if let Some(c) = self.conv.as_mut() {
             let seg = &mut c.segments[c.focus];
@@ -1782,6 +1869,10 @@ impl Engine {
                 self.update()
             }
             Action::SelectCandidate(pos) => self.select(pos as usize),
+            Action::ForgetCandidate => {
+                self.forget_candidate();
+                self.update()
+            }
             Action::NextPage | Action::PrevPage => {
                 self.turn_page(action == Action::NextPage);
                 self.update()

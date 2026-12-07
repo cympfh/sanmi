@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH};
+use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH, FLAG_DEPENDENT};
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 use crate::learn::WordIndex;
@@ -25,6 +25,11 @@ const MAX_WORD_UNITS: usize = 16;
 const MAX_ENTRIES_PER_SPAN: usize = 40;
 /// Cost of a unit with no dictionary word (passed through as is).
 const UNKNOWN_KANA_COST: i32 = 9_000;
+/// Extra cost of a dependent word (a verb or noun that only follows another,
+/// an auxiliary) as the first word of the input. See [`Lattice::head_penalty`].
+const HEAD_DEPENDENT_PENALTY: i32 = 3_000;
+/// Paths kept per first word of a conversion (see [`Lattice::paths`]).
+const FIRST_WORD_VARIANTS: usize = 2;
 const UNKNOWN_LETTER_COST: i32 = 20_000;
 
 /// One input unit: a kana character or a key that is not kana yet.
@@ -239,6 +244,7 @@ fn ordinary_cost(
     nodes: &[Node],
     start: usize,
     end: usize,
+    keep: &dyn Fn(&Node) -> bool,
 ) -> Option<(i32, u16, u16)> {
     let kana_self = |n: &Node| {
         let typed: String = g.units[n.start..n.end]
@@ -250,7 +256,7 @@ fn ordinary_cost(
     };
     let mut by_start: Vec<Vec<&Node>> = vec![Vec::new(); end - start];
     for n in nodes {
-        if !(n.unknown || n.start < start || n.end > end || kana_self(n)) {
+        if !(n.unknown || n.start < start || n.end > end || kana_self(n) || !keep(n)) {
             by_start[n.start - start].push(n);
         }
     }
@@ -274,6 +280,14 @@ fn ordinary_cost(
         }
     }
     best[end - start]
+}
+
+/// The kind of word a left/right id is: independent words, words that attach
+/// to the previous one (particles, suffixes), and words that only follow
+/// another (auxiliaries, dependent verbs and nouns). Words of different kinds
+/// are not rivals: which one fits depends on the words around it.
+fn word_kind(dict: &Dictionary, id: u16) -> u8 {
+    dict.flags(id) & (FLAG_ATTACH | FLAG_DEPENDENT)
 }
 
 /// Adds the user's learned words starting at `start` as lattice nodes. A
@@ -315,11 +329,6 @@ fn learned_from(
                         .filter(|w| w.surface != reading)
                         .take(LEARNED_PER_SPAN)
                         .collect::<Vec<_>>();
-                    let ordinary = if learned.is_empty() {
-                        None
-                    } else {
-                        ordinary_cost(dict, g, ordinary_nodes, start, slot.to)
-                    };
                     for (rank, w) in learned.into_iter().enumerate() {
                         let units = (slot.to - start) as i32;
                         let bonus = LEARNED_BONUS_PER_UNIT * units.min(8)
@@ -331,29 +340,67 @@ fn learned_from(
                                 end: slot.to,
                                 lid,
                                 rid,
-                                cost: cost - bonus + tie,
+                                cost,
                                 surface: w.surface.clone(),
                                 unknown: false,
                             });
                         };
                         // The dictionary's own entries of this surface keep
                         // their word classes and their costs relative to each
-                        // other (a word often has several), the cheapest one
-                        // priced like the best ordinary conversion.
+                        // other (a word often has several).
                         let own: Vec<&Entry> =
                             known.iter().filter(|e| e.surface == w.surface).collect();
                         let cheapest_own = own.iter().map(|e| e.cost as i32).min();
-                        match (cheapest_own, ordinary) {
-                            (Some(low), ord) => {
-                                let base = ord.map_or(low, |(c, _, _)| c);
+                        match cheapest_own {
+                            Some(low) => {
+                                // The cheapest entry is priced `bonus` below
+                                // the best other conversion *of the same kind
+                                // of word* (see [`word_kind`]): a learned
+                                // choice among homophones (感じ over 漢字)
+                                // must win, but it says nothing about words of
+                                // another kind, which the grammar picks by
+                                // context (体 as a suffix, learned from 文学少女
+                                // |体, must not beat the auxiliary たい in 見たい).
+                                // It never costs more than the dictionary says,
+                                // and with no rival of its kind it is not
+                                // boosted at all.
+                                let kind = own
+                                    .iter()
+                                    .find(|e| e.cost as i32 == low)
+                                    .map_or(0, |e| word_kind(dict, e.lid));
+                                let surface = w.surface.as_str();
+                                let rival =
+                                    ordinary_cost(dict, g, ordinary_nodes, start, slot.to, &|n| {
+                                        n.surface != surface && word_kind(dict, n.lid) == kind
+                                    });
+                                let Some((c, _, _)) = rival else { continue };
+                                let new_low = (c - bonus + tie).min(low);
                                 for e in own {
-                                    push(e.lid, e.rid, base + e.cost as i32 - low);
+                                    push(e.lid, e.rid, new_low + e.cost as i32 - low);
                                 }
                             }
-                            (None, Some((c, first, last))) => push(first, last, c),
-                            (None, None) => {
-                                let new_cost = LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
-                                push(dict.unknown_id(), dict.unknown_id(), new_cost);
+                            None => {
+                                // A phrase the dictionary does not have: priced
+                                // like the best ordinary conversion.
+                                match ordinary_cost(
+                                    dict,
+                                    g,
+                                    ordinary_nodes,
+                                    start,
+                                    slot.to,
+                                    &|_| true,
+                                ) {
+                                    Some((c, first, last)) => push(first, last, c - bonus + tie),
+                                    None => {
+                                        let new_cost =
+                                            LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
+                                        push(
+                                            dict.unknown_id(),
+                                            dict.unknown_id(),
+                                            new_cost - bonus + tie,
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -562,6 +609,20 @@ impl Lattice {
         (best, next)
     }
 
+    /// Extra cost of beginning the whole input with a word that only
+    /// follows another (a dependent verb such as み of みる, 〜みたい,
+    /// auxiliaries, suffixes). The connection matrix lets a few of them
+    /// start a sentence cheaply and their own cost is 0, so they undercut the
+    /// real word plus its ending (み+たい beat 見+たい). Only the start of the
+    /// input counts: a phrase the user cut off later may well begin with one.
+    fn head_penalty(&self, dict: &Dictionary, start: usize, node: &Node) -> i32 {
+        if start == 0 && !node.unknown && dict.flags(node.lid) & FLAG_DEPENDENT != 0 {
+            HEAD_DEPENDENT_PENALTY
+        } else {
+            0
+        }
+    }
+
     /// Paths over `start..end`, best first: the best path, then the best
     /// path for every other first word. Each path is a list of node ids.
     fn paths(
@@ -575,22 +636,45 @@ impl Lattice {
             return Vec::new();
         }
         let (best, next) = self.backward(dict, start, end);
-        let mut scored: Vec<(i32, usize)> = self.by_start[start]
-            .iter()
-            .filter(|&&i| best[i] < INF && self.nodes[i].end <= end)
-            .map(|&i| {
-                (
-                    dict.conn(0, self.nodes[i].lid) + self.nodes[i].cost + best[i],
-                    i,
-                )
-            })
-            .collect();
+        // For every first word: its best path, and the best path through each
+        // of the next-best second words (FIRST_WORD_VARIANTS in all). The
+        // second word's alternatives are different segmentations of the same
+        // reading (見+たい next to 見+体), which the first word alone hides.
+        let mut scored: Vec<(i32, usize, Option<usize>)> = Vec::new();
+        for &i in &self.by_start[start] {
+            let node = &self.nodes[i];
+            if best[i] >= INF || node.end > end {
+                continue;
+            }
+            let head = dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost;
+            if node.end == end {
+                scored.push((head + best[i], i, None));
+                continue;
+            }
+            let mut seconds: Vec<(i32, usize)> = self.by_start[node.end]
+                .iter()
+                .filter(|&&j| best[j] < INF)
+                .map(|&j| {
+                    (
+                        dict.conn(node.rid, self.nodes[j].lid)
+                            + self.nodes[j].cost
+                            + best[j]
+                            + self.glue[node.end],
+                        j,
+                    )
+                })
+                .collect();
+            seconds.sort();
+            for (c, j) in seconds.into_iter().take(FIRST_WORD_VARIANTS) {
+                scored.push((head + c, i, Some(j)));
+            }
+        }
         scored.sort();
         let mut out: Vec<(i32, Vec<usize>)> = Vec::new();
         let mut texts: Vec<String> = Vec::new();
-        for (cost, i) in scored {
-            let mut path = Vec::new();
-            let mut cur = Some(i);
+        for (cost, i, second) in scored {
+            let mut path = vec![i];
+            let mut cur = second;
             while let Some(k) = cur {
                 path.push(k);
                 cur = next[k];
@@ -822,7 +906,7 @@ pub fn candidates_full(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::dict::Builder;
+    use crate::dict::{Builder, FLAG_ATTACH, FLAG_DEPENDENT};
 
     /// A tiny dictionary. POS ids: 0 BOS/EOS, 1 noun, 2 particle, 3 verb,
     /// 4 unknown.
@@ -1237,5 +1321,166 @@ pub(crate) mod tests {
         let b = boundaries(&[("こうほ", 1)], "こうほ");
         let l = Lattice::new_full(&d, &g, None, None).with_boundaries(b);
         assert_eq!(phrase_texts(&l, &d), ["候補"]);
+    }
+
+    /// POS ids: 0 BOS/EOS, 1 verb (renyoukei), 2 auxiliary (たい), 3 noun
+    /// that only follows another word (みたい), 4 unknown. Costs follow the
+    /// real matrix: a dependent noun may begin the input for less than a verb
+    /// plus its auxiliary.
+    fn dependent_fixture(flagged: bool) -> Dictionary {
+        let n = 5;
+        let mut m = vec![9000i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 2234); // BOS -> verb
+        set(1, 2, 2095); // verb -> たい
+        set(2, 0, 0); // たい -> EOS
+        set(0, 3, 4107); // BOS -> みたい
+        set(3, 0, 0); // みたい -> EOS
+        set(1, 0, 3000); // verb -> EOS
+        let mut b = Builder::new(n, m, 4);
+        b.set_flags(2, FLAG_ATTACH | if flagged { FLAG_DEPENDENT } else { 0 });
+        b.set_flags(3, FLAG_ATTACH | if flagged { FLAG_DEPENDENT } else { 0 });
+        b.add("み", 1, 1, 1519, "見");
+        b.add("たい", 2, 2, 0, "たい");
+        b.add("みたい", 3, 3, 0, "みたい");
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn dep_texts(d: &Dictionary, reading: &str) -> Vec<String> {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert(d, &g, 10).into_iter().map(|c| c.text).collect()
+    }
+
+    #[test]
+    fn a_dependent_word_does_not_beat_the_real_word_at_the_start() {
+        let d = dependent_fixture(true);
+        let c = dep_texts(&d, "みたい");
+        // 見+たい first; みたい is still offered.
+        assert_eq!(c[0], "見たい");
+        assert!(c.contains(&"みたい".to_string()));
+    }
+
+    #[test]
+    fn dictionaries_without_the_flag_keep_their_order() {
+        let d = dependent_fixture(false);
+        assert_eq!(dep_texts(&d, "みたい")[0], "みたい");
+    }
+
+    #[test]
+    fn a_dependent_word_may_still_lead_a_phrase_after_the_start() {
+        // みたい after another phrase (or as a phrase the user cut off) is
+        // the ordinary word: only the start of the input is penalised.
+        let d = dependent_fixture(true);
+        let g = InputGraph::new(&kana_view("みみたい"), None);
+        let l = Lattice::new(&d, &g);
+        let first: Vec<String> = l
+            .candidates(&d, 1, 4, 5)
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(first[0], "みたい");
+    }
+
+    /// POS ids: 0 BOS/EOS, 1 verb (renyoukei), 2 auxiliary たい (attaches,
+    /// dependent), 3 suffix (attaches), 4 noun, 5 unknown. Costs follow the
+    /// real matrix: 見(連用形)→たい 2095, →suffix 2290.
+    fn aux_fixture() -> Dictionary {
+        let n = 6;
+        let mut m = vec![9000i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 2234);
+        set(1, 2, 2095);
+        set(1, 3, 2290);
+        set(1, 4, 2042);
+        set(0, 4, 2000);
+        set(2, 0, 0);
+        set(3, 0, 0);
+        set(4, 0, 0);
+        let mut b = Builder::new(n, m, 5);
+        b.set_flags(2, FLAG_ATTACH | FLAG_DEPENDENT);
+        b.set_flags(3, FLAG_ATTACH);
+        b.add("み", 1, 1, 1519, "見");
+        b.add("しり", 1, 1, 2000, "知り");
+        b.add("たい", 2, 2, 0, "たい");
+        b.add("たい", 3, 3, 2828, "体");
+        b.add("たい", 3, 3, 2773, "帯");
+        b.add("たい", 3, 3, 3056, "隊");
+        b.add("たい", 4, 4, 341, "対");
+        b.add("たい", 4, 4, 2986, "台");
+        b.add("かんじ", 4, 4, 1000, "漢字");
+        b.add("かんじ", 4, 4, 1500, "感じ");
+        b.add("かんじ", 4, 4, 3000, "幹事");
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    /// The relevant lines of a real history file in which たい was learned
+    /// as 体 (a suffix, after a noun) and 対, and こうして みたい / しりたい were
+    /// committed as 見体 / 知り体 are left out (they are plain phrase choices).
+    const HISTORY_WITH_TAI: &str = "sanmi-history\t1\n\
+        j\tたい\t体\t1\t1796552329\n\
+        j\tたい\t対\t2\t1796552336\n\
+        j\tたい\tたい\t3\t1796641460\n\
+        j\tみたい\tみたい\t2\t1796641441\n";
+
+    fn learned_snapshot(text: &str) -> std::sync::Arc<crate::learn::Snapshot> {
+        let path = std::env::temp_dir().join(format!(
+            "sanmi-history-test-{}-{}",
+            std::process::id(),
+            text.len()
+        ));
+        std::fs::write(&path, text).unwrap();
+        let mut l = crate::learn::Learner::open(&path);
+        let s = l.snapshot();
+        let _ = std::fs::remove_file(&path);
+        s
+    }
+
+    fn learned_texts(d: &Dictionary, snap: &crate::learn::Snapshot, reading: &str) -> Vec<String> {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert_with(d, &g, 30, Some(&snap.japanese))
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    }
+
+    #[test]
+    fn a_learned_suffix_does_not_replace_the_auxiliary_after_a_verb() {
+        let d = aux_fixture();
+        let snap = learned_snapshot(HISTORY_WITH_TAI);
+        // Without history and with it, 見+たい stays the conversion.
+        for reading in ["みたい", "しりたい"] {
+            let plain = texts_of(&d, reading);
+            let learned = learned_texts(&d, &snap, reading);
+            let want = if reading == "みたい" {
+                "見たい"
+            } else {
+                "知りたい"
+            };
+            assert_eq!(plain[0], want);
+            assert_eq!(learned[0], want, "learned: {learned:?}");
+        }
+    }
+
+    #[test]
+    fn a_learned_choice_among_words_of_one_kind_still_wins() {
+        let d = aux_fixture();
+        let snap = learned_snapshot("sanmi-history\t1\nj\tかんじ\t幹事\t1\t1796552329\n");
+        assert_eq!(texts_of(&d, "かんじ")[0], "漢字");
+        assert_eq!(learned_texts(&d, &snap, "かんじ")[0], "幹事");
+    }
+
+    fn texts_of(d: &Dictionary, reading: &str) -> Vec<String> {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert(d, &g, 30).into_iter().map(|c| c.text).collect()
+    }
+
+    #[test]
+    fn the_list_has_other_continuations_of_the_first_word() {
+        // 見+たい and 見+対 share the first word; the list offers both (the
+        // first word alone used to hide the second segmentation).
+        let d = aux_fixture();
+        let c = texts_of(&d, "みたい");
+        assert!(c.contains(&"見たい".to_string()), "{c:?}");
+        assert!(c.contains(&"見対".to_string()), "{c:?}");
     }
 }

@@ -126,6 +126,11 @@ pub const ACTIONS: &[ActionInfo] = &[
         help: "打っている読みを辞書に登録 (単語を打って Enter で単語に入れ、もう一度 Enter で登録). 何も打っていなければアプリへ",
     },
     ActionInfo {
+        name: "forget_candidate",
+        label: "候補を学習から忘れる",
+        help: "変換中だけ",
+    },
+    ActionInfo {
         name: "next_page",
         label: "次のページ",
         help: "変換中だけ",
