@@ -29,7 +29,7 @@ python3 assets/icon/render.py
 ## Mode icons
 
 `mode-ja.ico` (あ), `mode-zh.ico` (中), `mode-en.ico` (A) and `mode-off.ico`
-(a grey A: the IME is off, `[keys] toggle_ime`) are the
+(a dimmed grey A struck through by a red diagonal, with a light halo so it reads on light and dark taskbars: the IME is off, `[keys] toggle_ime`) are the
 taskbar indicator's mode icon (`GUID_LBI_INPUTMODE`, shown to the left of
 the sanmi mark; see `docs/design.md`). Same teal rounded square as the
 mark, one white glyph in Noto Sans CJK Bold (SIL OFL 1.1; only the rendered

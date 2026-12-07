@@ -48,12 +48,16 @@ impl Indicator {
         }
     }
 
-    /// Tooltip and button text.
-    pub fn label(self) -> String {
+    /// Tooltip and button text. `toggle_key` is the first `toggle_ime` key
+    /// (the Off tooltip names it, to say how to turn the IME back on).
+    pub fn label(self, toggle_key: Option<&str>) -> String {
         match self {
             Indicator::Mark => "sanmi (クリックで設定)".to_string(),
             Indicator::Mode(m) => format!("{} (クリックで設定)", m.label()),
-            Indicator::Off => "sanmi: オフ (クリックで設定)".to_string(),
+            Indicator::Off => match toggle_key {
+                Some(key) => format!("sanmi: オフ ({key})"),
+                None => "sanmi: オフ".to_string(),
+            },
         }
     }
 }
@@ -177,9 +181,14 @@ mod tests {
         let off = Indicator::Off.icon_id().unwrap();
         for m in [Mode::Japanese, Mode::Chinese, Mode::English] {
             assert_ne!(Indicator::Mode(m).icon_id(), Some(off));
-            assert_ne!(Indicator::Mode(m).label(), Indicator::Off.label());
+            assert_ne!(Indicator::Mode(m).label(None), Indicator::Off.label(None));
         }
         assert_eq!(off, IDI_MODE_OFF);
+        assert_eq!(
+            Indicator::Off.label(Some("Ctrl+Space")),
+            "sanmi: オフ (Ctrl+Space)"
+        );
+        assert_eq!(Indicator::Off.label(None), "sanmi: オフ");
         assert_eq!(Indicator::Mark.icon_id(), None);
     }
 

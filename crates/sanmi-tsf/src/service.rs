@@ -148,6 +148,13 @@ impl TextService_Impl {
             if let Ok(items) = thread_mgr.cast::<ITfLangBarItemMgr>() {
                 let button = LangBarButton::create(follow);
                 button.set_open(!self.state.borrow().closed);
+                button.set_toggle_key(
+                    self.state
+                        .borrow()
+                        .engine
+                        .as_ref()
+                        .and_then(|e| e.toggle_ime_label().map(str::to_string)),
+                );
                 let item: ITfLangBarItemButton = button.to_interface();
                 if unsafe { items.AddItem(&item) }.is_ok() {
                     self.state.borrow_mut().langbar = Some(button);
@@ -232,6 +239,7 @@ impl TextService_Impl {
         st.config_stamp = Some(stamp);
         let config = settings::load();
         let follow = config.mode_indicator;
+        let toggle_key = config.toggle_ime_label.clone();
         if let Some(e) = st.engine.as_mut() {
             e.set_config(config);
         }
@@ -239,6 +247,7 @@ impl TextService_Impl {
         drop(st);
         if let Some(button) = langbar {
             button.set_follow_mode(follow);
+            button.set_toggle_key(toggle_key);
         }
         settings::debug_log("sanmi: settings reloaded");
     }
