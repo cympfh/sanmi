@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH};
+use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH, FLAG_DEPENDENT};
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 use crate::learn::WordIndex;
@@ -25,6 +25,9 @@ const MAX_WORD_UNITS: usize = 16;
 const MAX_ENTRIES_PER_SPAN: usize = 40;
 /// Cost of a unit with no dictionary word (passed through as is).
 const UNKNOWN_KANA_COST: i32 = 9_000;
+/// Extra cost of a dependent word (a verb or noun that only follows another,
+/// an auxiliary) as the first word of the input. See [`Lattice::head_penalty`].
+const HEAD_DEPENDENT_PENALTY: i32 = 3_000;
 const UNKNOWN_LETTER_COST: i32 = 20_000;
 
 /// One input unit: a kana character or a key that is not kana yet.
@@ -562,6 +565,20 @@ impl Lattice {
         (best, next)
     }
 
+    /// Extra cost of beginning the whole input with a word that only
+    /// follows another (a dependent verb such as み of みる, 〜みたい,
+    /// auxiliaries, suffixes). The connection matrix lets a few of them
+    /// start a sentence cheaply and their own cost is 0, so they undercut the
+    /// real word plus its ending (み+たい beat 見+たい). Only the start of the
+    /// input counts: a phrase the user cut off later may well begin with one.
+    fn head_penalty(&self, dict: &Dictionary, start: usize, node: &Node) -> i32 {
+        if start == 0 && !node.unknown && dict.flags(node.lid) & FLAG_DEPENDENT != 0 {
+            HEAD_DEPENDENT_PENALTY
+        } else {
+            0
+        }
+    }
+
     /// Paths over `start..end`, best first: the best path, then the best
     /// path for every other first word. Each path is a list of node ids.
     fn paths(
@@ -580,7 +597,10 @@ impl Lattice {
             .filter(|&&i| best[i] < INF && self.nodes[i].end <= end)
             .map(|&i| {
                 (
-                    dict.conn(0, self.nodes[i].lid) + self.nodes[i].cost + best[i],
+                    dict.conn(0, self.nodes[i].lid)
+                        + self.head_penalty(dict, start, &self.nodes[i])
+                        + self.nodes[i].cost
+                        + best[i],
                     i,
                 )
             })
@@ -822,7 +842,7 @@ pub fn candidates_full(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::dict::Builder;
+    use crate::dict::{Builder, FLAG_ATTACH, FLAG_DEPENDENT};
 
     /// A tiny dictionary. POS ids: 0 BOS/EOS, 1 noun, 2 particle, 3 verb,
     /// 4 unknown.
@@ -1237,5 +1257,63 @@ pub(crate) mod tests {
         let b = boundaries(&[("こうほ", 1)], "こうほ");
         let l = Lattice::new_full(&d, &g, None, None).with_boundaries(b);
         assert_eq!(phrase_texts(&l, &d), ["候補"]);
+    }
+
+    /// POS ids: 0 BOS/EOS, 1 verb (renyoukei), 2 auxiliary (たい), 3 noun
+    /// that only follows another word (みたい), 4 unknown. Costs follow the
+    /// real matrix: a dependent noun may begin the input for less than a verb
+    /// plus its auxiliary.
+    fn dependent_fixture(flagged: bool) -> Dictionary {
+        let n = 5;
+        let mut m = vec![9000i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 2234); // BOS -> verb
+        set(1, 2, 2095); // verb -> たい
+        set(2, 0, 0); // たい -> EOS
+        set(0, 3, 4107); // BOS -> みたい
+        set(3, 0, 0); // みたい -> EOS
+        set(1, 0, 3000); // verb -> EOS
+        let mut b = Builder::new(n, m, 4);
+        b.set_flags(2, FLAG_ATTACH | if flagged { FLAG_DEPENDENT } else { 0 });
+        b.set_flags(3, FLAG_ATTACH | if flagged { FLAG_DEPENDENT } else { 0 });
+        b.add("み", 1, 1, 1519, "見");
+        b.add("たい", 2, 2, 0, "たい");
+        b.add("みたい", 3, 3, 0, "みたい");
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn dep_texts(d: &Dictionary, reading: &str) -> Vec<String> {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert(d, &g, 10).into_iter().map(|c| c.text).collect()
+    }
+
+    #[test]
+    fn a_dependent_word_does_not_beat_the_real_word_at_the_start() {
+        let d = dependent_fixture(true);
+        let c = dep_texts(&d, "みたい");
+        // 見+たい first; みたい is still offered.
+        assert_eq!(c[0], "見たい");
+        assert!(c.contains(&"みたい".to_string()));
+    }
+
+    #[test]
+    fn dictionaries_without_the_flag_keep_their_order() {
+        let d = dependent_fixture(false);
+        assert_eq!(dep_texts(&d, "みたい")[0], "みたい");
+    }
+
+    #[test]
+    fn a_dependent_word_may_still_lead_a_phrase_after_the_start() {
+        // みたい after another phrase (or as a phrase the user cut off) is
+        // the ordinary word: only the start of the input is penalised.
+        let d = dependent_fixture(true);
+        let g = InputGraph::new(&kana_view("みみたい"), None);
+        let l = Lattice::new(&d, &g);
+        let first: Vec<String> = l
+            .candidates(&d, 1, 4, 5)
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(first[0], "みたい");
     }
 }

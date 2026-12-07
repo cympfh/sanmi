@@ -147,6 +147,7 @@ fn run(dir: &std::path::Path, output: &std::path::Path) -> Result<(), Box<dyn st
     // dependent nouns) get FLAG_ATTACH.
     let mut unknown_id = None;
     let mut attach: Vec<u16> = Vec::new();
+    let mut dependent: Vec<u16> = Vec::new();
     for line in std::fs::read_to_string(dir.join("id.def"))?.lines() {
         let Some((id, pos)) = line.split_once(' ') else {
             continue;
@@ -166,11 +167,29 @@ fn run(dir: &std::path::Path, output: &std::path::Path) -> Result<(), Box<dyn st
         {
             attach.push(id);
         }
+        // Words that only follow another: auxiliaries and the dependent
+        // verbs, nouns and adjectives (not する, which can begin a phrase).
+        if major == "助動詞"
+            || (minor == "非自立"
+                && matches!(major, "動詞" | "名詞" | "形容詞")
+                && !pos.contains("サ変・スル"))
+        {
+            dependent.push(id);
+        }
     }
 
     let mut b = Builder::new(n, matrix, unknown_id.unwrap_or(0));
+    let mut flags = vec![0u8; n];
     for id in &attach {
-        b.set_flags(*id, sanmi_engine::dict::FLAG_ATTACH);
+        flags[*id as usize] |= sanmi_engine::dict::FLAG_ATTACH;
+    }
+    for id in &dependent {
+        flags[*id as usize] |= sanmi_engine::dict::FLAG_DEPENDENT;
+    }
+    for (id, f) in flags.iter().enumerate() {
+        if *f != 0 {
+            b.set_flags(id as u16, *f);
+        }
     }
     for k in 0..10 {
         let path = dir.join(format!("dictionary{k:02}.txt"));

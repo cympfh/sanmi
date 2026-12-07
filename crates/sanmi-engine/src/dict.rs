@@ -27,6 +27,10 @@ const HEADER_LEN: usize = HEADER_LEN_V1 + 8 * 2;
 /// POS flag: words with this id (particles, auxiliaries, suffixes) attach to
 /// the previous phrase (文節) instead of starting a new one.
 pub const FLAG_ATTACH: u8 = 1;
+/// POS flag: words with this id only make sense after another word
+/// (auxiliaries, dependent verbs and nouns such as み of みる or みたい), so
+/// they are not a good way to begin the input.
+pub const FLAG_DEPENDENT: u8 = 2;
 
 /// One dictionary entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
