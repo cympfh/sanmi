@@ -1,3 +1,4 @@
 /target
 *.dll
 *.pdb
+__pycache__/

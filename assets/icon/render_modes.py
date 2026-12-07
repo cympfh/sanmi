@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent
 FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
@@ -29,12 +29,14 @@ SS = 16  # supersampling
 
 # name, glyph, font index in the TTC (JP = 0, SC = 2), glyph height / icon,
 # chip color, glyph color, strike. "off" is the keyboard closed (the IME is
-# off): a dimmed grey "A" struck through by a red diagonal.
+# off): the current mode letter in dimmed grey with a red x badge (one per mode).
 MODES = [
     ("ja", "あ", 0, 0.70, TEAL, WHITE, False),
     ("zh", "中", 2, 0.70, TEAL, WHITE, False),
     ("en", "A", 0, 0.64, TEAL, WHITE, False),
-    ("off", "A", 0, 0.60, GREY, DIM, True),
+    ("off-ja", "あ", 0, 0.56, GREY, DIM, True),
+    ("off-zh", "中", 2, 0.56, GREY, DIM, True),
+    ("off-en", "A", 0, 0.54, GREY, DIM, True),
 ]
 
 
@@ -65,24 +67,27 @@ def glyph_layer(n: int, ch: str, index: int, height: float) -> Image.Image:
     return layer.resize((n, n), Image.LANCZOS)
 
 
-def strike_layer(n: int) -> Image.Image:
-    """A red diagonal (top-left to bottom-right) with a light halo, so it
-    reads on the dark grey chip at 16 px, on light and dark taskbars."""
+def badge_layer(n: int) -> Image.Image:
+    """A small red x badge in the bottom right corner (the IME is off),
+    with a light ring so it reads on the dark grey chip, on light and dark
+    taskbars."""
     big = n * SS
-    halo = Image.new("L", (big, big), 0)
-    core = Image.new("L", (big, big), 0)
-    a, b = (0.2 * big, 0.2 * big), (0.8 * big, 0.8 * big)
-    # widths in 1/16 units: core 1.6, halo 3.2
-    for layer, w in ((halo, 3.2 / 16 * big), (core, 1.6 / 16 * big)):
-        d = ImageDraw.Draw(layer)
-        d.line((a, b), fill=255, width=int(w))
-        for x, y in (a, b):
-            d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=255)
-    halo = halo.resize((n, n), Image.LANCZOS)
-    core = core.resize((n, n), Image.LANCZOS)
+    cx = cy = 0.73 * big
+    r = 0.26 * big
+    ring = Image.new("L", (big, big), 0)
+    disc = Image.new("L", (big, big), 0)
+    cross = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(ring).ellipse((cx - r - 0.05 * big, cy - r - 0.05 * big, cx + r + 0.05 * big, cy + r + 0.05 * big), fill=255)
+    ImageDraw.Draw(disc).ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
+    k = 0.095 * big
+    d = ImageDraw.Draw(cross)
+    w = max(int(0.075 * big), 1)
+    d.line((cx - k, cy - k, cx + k, cy + k), fill=255, width=w)
+    d.line((cx - k, cy + k, cx + k, cy - k), fill=255, width=w)
     out = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    out.paste(Image.new("RGBA", (n, n), WHITE), (0, 0), halo)
-    out.paste(Image.new("RGBA", (n, n), RED), (0, 0), core)
+    for layer, color in ((ring, WHITE), (disc, RED), (cross, WHITE)):
+        layer = layer.resize((n, n), Image.LANCZOS)
+        out.paste(Image.new("RGBA", (n, n), color), (0, 0), layer)
     return out
 
 
@@ -90,15 +95,18 @@ def render(ch: str, index: int, height: float, n: int, color=TEAL,
            glyph_color=WHITE, strike=False) -> Image.Image:
     im = chip(n, color)
     glyph = glyph_layer(n, ch, index, height)
+    if strike:
+        # Make room for the badge: the glyph moves up and left.
+        d = -round(0.09 * n)
+        glyph = ImageChops.offset(glyph, d, d)
     im.paste(Image.new("RGBA", (n, n), glyph_color), (0, 0), glyph)
     if strike:
-        sl = strike_layer(n)
-        im.alpha_composite(sl)
+        im.alpha_composite(badge_layer(n))
     return im
 
 
 def main() -> None:
-    """Writes mode-{ja,zh,en,off}.ico; with an argument, also a preview PNG."""
+    """Writes mode-{ja,zh,en,off-ja,off-zh,off-en}.ico; with an argument, also a preview PNG."""
     preview = Image.new("RGBA", (len(MODES) * 300, 360), (255, 255, 255, 255))
     dark = Image.new("RGBA", (len(MODES) * 300, 60), (32, 32, 32, 255))
     preview.paste(dark, (0, 300))

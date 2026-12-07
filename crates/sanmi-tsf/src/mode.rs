@@ -14,8 +14,11 @@ use sanmi_engine::{Engine, Language};
 pub const IDI_MODE_JA: u16 = 102;
 pub const IDI_MODE_ZH: u16 = 103;
 pub const IDI_MODE_EN: u16 = 104;
-/// The icon of the keyboard being closed (the IME is off).
-pub const IDI_MODE_OFF: u16 = 105;
+/// The icons of the keyboard being closed (the IME is off): the mode letter
+/// in grey with a red x badge.
+pub const IDI_MODE_OFF_JA: u16 = 105;
+pub const IDI_MODE_OFF_ZH: u16 = 106;
+pub const IDI_MODE_OFF_EN: u16 = 107;
 
 /// What the taskbar mode icon shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,15 +27,16 @@ pub enum Indicator {
     Mark,
     /// The language of the last conversion.
     Mode(Mode),
-    /// The IME is off (keyboard closed): a grey "A". Shown whatever
-    /// `mode_indicator` says, because keys do something else now.
-    Off,
+    /// The IME is off (keyboard closed): the last mode's letter in grey
+    /// with a red x badge. Shown whatever `mode_indicator` says, because
+    /// keys do something else now.
+    Off(Mode),
 }
 
 impl Indicator {
     pub fn of(open: bool, follow_mode: bool, mode: Mode) -> Indicator {
         if !open {
-            Indicator::Off
+            Indicator::Off(mode)
         } else if follow_mode {
             Indicator::Mode(mode)
         } else {
@@ -44,7 +48,11 @@ impl Indicator {
         match self {
             Indicator::Mark => None,
             Indicator::Mode(m) => Some(m.icon_id()),
-            Indicator::Off => Some(IDI_MODE_OFF),
+            Indicator::Off(m) => Some(match m {
+                Mode::Japanese => IDI_MODE_OFF_JA,
+                Mode::Chinese => IDI_MODE_OFF_ZH,
+                Mode::English => IDI_MODE_OFF_EN,
+            }),
         }
     }
 
@@ -54,7 +62,7 @@ impl Indicator {
         match self {
             Indicator::Mark => "sanmi (クリックで設定)".to_string(),
             Indicator::Mode(m) => format!("{} (クリックで設定)", m.label()),
-            Indicator::Off => match toggle_key {
+            Indicator::Off(_) => match toggle_key {
                 Some(key) => format!("sanmi: オフ ({key})"),
                 None => "sanmi: オフ".to_string(),
             },
@@ -170,26 +178,49 @@ mod tests {
     #[test]
     fn indicator_shows_off_whenever_the_keyboard_is_closed() {
         for follow in [true, false] {
-            assert_eq!(Indicator::of(false, follow, Mode::Chinese), Indicator::Off);
+            assert_eq!(
+                Indicator::of(false, follow, Mode::Chinese),
+                Indicator::Off(Mode::Chinese)
+            );
         }
         assert_eq!(
             Indicator::of(true, true, Mode::Chinese),
             Indicator::Mode(Mode::Chinese)
         );
         assert_eq!(Indicator::of(true, false, Mode::Chinese), Indicator::Mark);
-        // The off icon is its own resource, distinct from every mode.
-        let off = Indicator::Off.icon_id().unwrap();
-        for m in [Mode::Japanese, Mode::Chinese, Mode::English] {
-            assert_ne!(Indicator::Mode(m).icon_id(), Some(off));
-            assert_ne!(Indicator::Mode(m).label(None), Indicator::Off.label(None));
-        }
-        assert_eq!(off, IDI_MODE_OFF);
-        assert_eq!(
-            Indicator::Off.label(Some("Ctrl+Space")),
-            "sanmi: オフ (Ctrl+Space)"
-        );
-        assert_eq!(Indicator::Off.label(None), "sanmi: オフ");
         assert_eq!(Indicator::Mark.icon_id(), None);
+    }
+
+    #[test]
+    fn off_icons_keep_the_mode_letter() {
+        let modes = [Mode::Japanese, Mode::Chinese, Mode::English];
+        let mut ids = Vec::new();
+        for m in modes {
+            let off = Indicator::Off(m).icon_id().unwrap();
+            // One resource per mode, none shared with an on icon.
+            assert!(!ids.contains(&off));
+            ids.push(off);
+            for m2 in modes {
+                assert_ne!(Indicator::Mode(m2).icon_id(), Some(off));
+            }
+        }
+        assert_eq!(
+            ids,
+            [IDI_MODE_OFF_JA, IDI_MODE_OFF_ZH, IDI_MODE_OFF_EN],
+            "ja, zh, en order"
+        );
+        // The tooltip does not depend on the mode; it names the toggle key.
+        for m in modes {
+            assert_eq!(
+                Indicator::Off(m).label(Some("Ctrl+Space")),
+                "sanmi: オフ (Ctrl+Space)"
+            );
+            assert_eq!(Indicator::Off(m).label(None), "sanmi: オフ");
+            assert_ne!(
+                Indicator::Mode(m).label(None),
+                Indicator::Off(m).label(None)
+            );
+        }
     }
 
     #[test]
