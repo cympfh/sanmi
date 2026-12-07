@@ -546,7 +546,19 @@ impl Engine {
         };
         // (reading, surface, deliberately picked over the first candidate)
         let mut items: Vec<(String, String, bool)> = Vec::new();
-        for seg in &c.segments {
+        for (i, seg) in c.segments.iter().enumerate() {
+            // A symbol or bracket: remember a deliberate pick (not the
+            // first candidate) for next time.
+            if let Some(typed) = learnable_symbol_key(c, i) {
+                if seg.index != 0 {
+                    items.push((
+                        punct::symbol_reading(typed),
+                        seg.current().to_string(),
+                        true,
+                    ));
+                }
+                continue;
+            }
             let Some(reading) = c.learn_reading(seg.start, seg.end) else {
                 continue;
             };
@@ -2019,21 +2031,47 @@ fn punct_typed_key(c: &Conversion, start: usize, end: usize, surface: &str) -> O
     None
 }
 
-fn punct_map_and_custom(
-    c: &Conversion,
-) -> Option<(
-    &crate::punct::PunctMap,
-    &std::collections::BTreeMap<String, String>,
-)> {
+fn punct_map(c: &Conversion) -> Option<&crate::punct::PunctMap> {
     match c.language {
-        Language::Japanese => Some((&c.punct.ja, &c.punct.ja_custom)),
-        Language::Chinese => Some((&c.punct.zh, &c.punct.zh_custom)),
+        Language::Japanese => Some(&c.punct.ja),
+        Language::Chinese => Some(&c.punct.zh),
         Language::English => None,
     }
 }
 
-/// A closer matching an already chosen opener of the same typed pair, if any.
+/// The symbol key of segment `i` if what the user picks for it is learned:
+/// one typed symbol, not a closing bracket (it follows its opener) and not
+/// a quote that closes one.
+fn learnable_symbol_key(c: &Conversion, i: usize) -> Option<char> {
+    let seg = c.segments.get(i)?;
+    if seg.end != seg.start + 1 {
+        return None;
+    }
+    let typed = punct_typed_key(c, seg.start, seg.end, seg.current())?;
+    (punct::is_learnable_symbol(typed) && preferred_closer(c, &c.segments[..i], typed).is_none())
+        .then_some(typed)
+}
+
+/// A closer matching an already chosen opener of the same typed pair, if
+/// any. Quotes pair too: after a chosen `“` the next `"` offers `”` first.
 fn preferred_closer(c: &Conversion, before: &[Segment], typed: char) -> Option<String> {
+    if punct::is_quote_key(typed) {
+        // The nearest earlier quote of this kind: an opener is closed.
+        for seg in before.iter().rev() {
+            let cur = seg.current();
+            if punct_typed_key(c, seg.start, seg.end, cur) == Some(typed) {
+                return match cur {
+                    "“" => Some("”".to_string()),
+                    "‘" => Some("’".to_string()),
+                    // Half-width and full-width ASCII quotes are the same
+                    // mark at both ends.
+                    "\"" | "'" | "＂" | "＇" => Some(cur.to_string()),
+                    _ => None,
+                };
+            }
+        }
+        return None;
+    }
     if !punct::is_closer_key(typed) {
         return None;
     }
@@ -2046,6 +2084,7 @@ fn preferred_closer(c: &Conversion, before: &[Segment], typed: char) -> Option<S
             '(' | ')' => Some('('),
             '[' | ']' => Some('['),
             '<' | '>' => Some('<'),
+            '{' | '}' => Some('{'),
             _ => None,
         };
         if pair(ok) == pair(typed) {
@@ -2083,12 +2122,20 @@ fn decorate_punct_candidates(
     if !punct::is_punct_surface(mark) {
         return;
     }
-    let Some((map, custom)) = punct_map_and_custom(c) else {
+    let Some(map) = punct_map(c) else {
         return;
     };
-    let alts = punct::conversion_alternatives(c.language, map, custom, typed);
+    let alts = punct::conversion_alternatives(c.language, map, typed);
     let preferred = preferred_closer(c, before, typed);
     punct::merge_conversion_candidates(cands, &alts, preferred.as_deref());
+    // What the user chose for this symbol before comes first. A closer
+    // follows its opener instead (the mirror above), and so does a quote
+    // that closes one.
+    if preferred.is_none() && punct::is_learnable_symbol(typed) {
+        if let Some(user) = c.user_words() {
+            user.promote(&punct::symbol_reading(typed), cands);
+        }
+    }
 }
 
 fn refresh_punct_closers(c: &mut Conversion) {
@@ -2100,13 +2147,18 @@ fn refresh_punct_closers(c: &mut Conversion) {
         let Some(typed) = punct_typed_key(c, start, end, &current) else {
             continue;
         };
-        if !punct::is_closer_key(typed) {
+        if !punct::is_closer_key(typed) && !punct::is_quote_key(typed) {
             continue;
         }
         let before = c.segments[..i].to_vec();
         let mut cands = c.segments[i].candidates.clone();
         decorate_punct_candidates(c, start, end, &current, &before, &mut cands);
-        let pos = cands.iter().position(|s| *s == current).unwrap_or(0);
+        // A closer nobody picked yet follows the opener; a picked one stays.
+        let pos = if c.segments[i].index == 0 {
+            0
+        } else {
+            cands.iter().position(|s| *s == current).unwrap_or(0)
+        };
         c.segments[i].candidates = cands;
         c.segments[i].index = pos;
     }
@@ -3541,9 +3593,11 @@ commit_hiragana = ["F8"]
         assert_eq!(e.hints(false).above.as_deref(), Some("你好,"));
         assert_eq!(e.handle_key(&ctrl('k')), converted("你好,"));
 
+        // The removed "quotes" preset reads as "fullwidth": brackets stay
+        // as typed (and are conversion candidates).
         let mut q = punct_engine("[punctuation.zh]\npreset = \"quotes\"\n");
         typed(&mut q, "[nihao]");
-        assert_eq!(q.handle_key(&ctrl('k')), converted("“你好”"));
+        assert_eq!(q.handle_key(&ctrl('k')), converted("[你好]"));
 
         let mut c = punct_engine(
             "[punctuation.zh]\n\
@@ -3589,14 +3643,14 @@ commit_hiragana = ["F8"]
     }
 
     #[test]
-    fn japanese_brackets_enter_composition_and_convert() {
+    fn japanese_brackets_enter_composition_raw_and_convert() {
         let mut kana = punct_engine(
             "display_default = \"kana\"\n\
              [layout.japanese]\n\
              table = \"builtin:romaji\"\n",
         );
         typed(&mut kana, "[kanji]");
-        assert_eq!(kana.display(), "「かんじ」");
+        assert_eq!(kana.display(), "[かんじ]");
         assert_eq!(kana.handle_key(&ctrl('j')), converted("「漢字」"));
         let texts: Vec<_> = kana
             .conversion()
@@ -3611,10 +3665,11 @@ commit_hiragana = ["F8"]
         let mut raw = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
         typed(&mut raw, "[kanji]");
         assert_eq!(raw.display(), "[kanji]");
-        assert_eq!(raw.views().japanese.to_string(), "「かんじ」");
+        assert_eq!(raw.views().japanese.to_string(), "[かんじ]");
         assert_eq!(raw.handle_key(&ctrl('j')), converted("「漢字」"));
         assert_eq!(enter(&mut raw), "「漢字」");
 
+        // Halfwidth preset: , . only; brackets behave the same.
         let mut half = punct_engine(
             "display_default = \"kana\"\n\
              [layout.japanese]\n\
@@ -3622,21 +3677,36 @@ commit_hiragana = ["F8"]
              [punctuation.ja]\n\
              preset = \"halfwidth\"\n",
         );
-        typed(&mut half, "[kanji]");
-        assert_eq!(half.display(), "[かんじ]");
-        assert_eq!(half.handle_key(&ctrl('j')), converted("[漢字]"));
+        typed(&mut half, "[kanji],");
+        assert_eq!(half.display(), "[かんじ],");
+        assert_eq!(half.handle_key(&ctrl('j')), converted("「漢字」,"));
+    }
 
-        let mut custom = punct_engine(
+    #[test]
+    fn old_custom_bracket_override_is_ignored() {
+        // The user's real settings before 0.8.0.
+        let mut e = punct_engine(
             "display_default = \"kana\"\n\
              [layout.japanese]\n\
              table = \"builtin:romaji\"\n\
+             [punctuation.ja]\n\
+             preset = \"halfwidth\"\n\
              [punctuation.ja.custom]\n\
-             \"[\" = \"『\"\n\
-             \"]\" = \"』\"\n",
+             \"[\" = \"「\"\n\
+             \"]\" = \"」\"\n",
         );
-        typed(&mut custom, "[kanji]");
-        assert_eq!(custom.display(), "『かんじ』");
-        assert_eq!(custom.handle_key(&ctrl('j')), converted("『漢字』"));
+        typed(&mut e, "[kanji],.");
+        assert_eq!(e.display(), "[かんじ],.");
+        assert_eq!(e.handle_key(&ctrl('j')), converted("「漢字」,."));
+    }
+
+    #[test]
+    fn hyphen_is_still_a_long_vowel_mark_in_japanese() {
+        let mut e = punct_engine(
+            "display_default = \"kana\"\n[layout.japanese]\ntable = \"builtin:romaji\"\n",
+        );
+        typed(&mut e, "ra-me");
+        assert_eq!(e.display(), "らーめ");
     }
 
     fn cand_of(e: &Engine, i: usize) -> Vec<String> {
@@ -3645,7 +3715,7 @@ commit_hiragana = ["F8"]
 
     #[test]
     fn ja_paren_conversion_offers_fullwidth_then_halfwidth() {
-        for preset in ["ten-maru", "halfwidth"] {
+        for preset in ["ten-maru", "halfwidth", "comma-maru", "comma-dot"] {
             let mut e = punct_engine(&format!(
                 "[layout.japanese]\ntable = \"builtin:romaji\"\n\
                  [punctuation.ja]\npreset = \"{preset}\"\n"
@@ -3670,18 +3740,18 @@ commit_hiragana = ["F8"]
             );
             e.reset();
         }
-        // Custom override of "(" stays first.
-        let mut c = punct_engine(
-            "[layout.japanese]\ntable = \"builtin:romaji\"\n\
-             [punctuation.ja.custom]\n\"(\" = \"(\"\n",
-        );
-        typed(&mut c, "(kanji)");
-        // The chosen opener is half-width, so the closer pairs with it.
-        assert_eq!(c.handle_key(&ctrl('j')), converted("(漢字)"));
-        assert_eq!(cand_of(&c, 0)[0], "(");
-        assert!(cand_of(&c, 0).contains(&"（".to_string()));
-        assert_eq!(cand_of(&c, 2)[0], ")");
-        assert!(cand_of(&c, 2).contains(&"）".to_string()));
+    }
+
+    #[test]
+    fn ja_closing_bracket_follows_the_chosen_opener() {
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        typed(&mut e, "(kanji)");
+        e.handle_key(&ctrl('j'));
+        // Cycle the opener: （ → (
+        e.handle_key(&ctrl('j'));
+        assert_eq!(e.conversion().unwrap().segments[0].current(), "(");
+        assert_eq!(e.conversion().unwrap().segments[2].current(), ")");
+        assert_eq!(enter(&mut e), "(漢字)");
     }
 
     #[test]
@@ -3689,26 +3759,72 @@ commit_hiragana = ["F8"]
         let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
         typed(&mut e, "[kanji]");
         assert_eq!(e.handle_key(&ctrl('j')), converted("「漢字」"));
-        let open = cand_of(&e, 0);
-        assert_eq!(open[0], "「");
-        assert!(open.contains(&"[".to_string()));
-        assert!(open.contains(&"『".to_string()));
-        assert!(open.contains(&"【".to_string()));
-        let close = cand_of(&e, 2);
-        assert_eq!(close[0], "」");
-        assert!(close.contains(&"]".to_string()));
-        assert!(close.contains(&"』".to_string()));
-        assert!(close.contains(&"】".to_string()));
+        assert_eq!(cand_of(&e, 0)[..5], ["「", "『", "【", "［", "["]);
+        assert_eq!(cand_of(&e, 2)[..5], ["」", "』", "】", "］", "]"]);
+        e.reset();
 
+        // Halfwidth preset (punctuation only) changes nothing here.
         let mut half = punct_engine(
             "[layout.japanese]\ntable = \"builtin:romaji\"\n\
              [punctuation.ja]\npreset = \"halfwidth\"\n",
         );
         typed(&mut half, "[kanji]");
-        assert_eq!(half.handle_key(&ctrl('j')), converted("[漢字]"));
-        let open = cand_of(&half, 0);
-        assert_eq!(open[0], "[");
-        assert!(open.contains(&"「".to_string()));
+        assert_eq!(half.handle_key(&ctrl('j')), converted("「漢字」"));
+        assert_eq!(cand_of(&half, 0)[0], "「");
+    }
+
+    #[test]
+    fn ja_symbols_get_fullwidth_then_halfwidth_candidates() {
+        for (typed_key, first, second) in [
+            ("!", "！", "!"),
+            ("?", "？", "?"),
+            ("@", "＠", "@"),
+            ("#", "＃", "#"),
+            ("$", "＄", "$"),
+            ("%", "％", "%"),
+            ("&", "＆", "&"),
+            ("*", "＊", "*"),
+            ("+", "＋", "+"),
+            ("=", "＝", "="),
+            (":", "：", ":"),
+            (";", "；", ";"),
+            ("{", "｛", "{"),
+            ("|", "｜", "|"),
+            ("_", "＿", "_"),
+            ("^", "＾", "^"),
+            ("`", "｀", "`"),
+        ] {
+            let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+            typed(&mut e, &format!("kanji{typed_key}"));
+            e.handle_key(&ctrl('j'));
+            let segs = &e.conversion().unwrap().segments;
+            let last = segs.last().unwrap();
+            assert_eq!(last.current(), first, "{typed_key}");
+            assert_eq!(last.candidates[1], second, "{typed_key}");
+        }
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        typed(&mut e, "a<b>/c~d");
+        e.handle_key(&ctrl('j'));
+        let segs = &e.conversion().unwrap().segments;
+        let by = |k: &str| {
+            segs.iter()
+                .find(|s| s.candidates.iter().any(|c| c == k))
+                .unwrap()
+                .candidates
+                .clone()
+        };
+        assert_eq!(by("〈")[..4], ["＜", "〈", "《", "<"]);
+        assert_eq!(by("〉")[..4], ["＞", "〉", "》", ">"]);
+        assert_eq!(by("・")[..3], ["／", "・", "/"]);
+        assert_eq!(by("〜")[..3], ["〜", "～", "~"]);
+    }
+
+    #[test]
+    fn ja_quotes_open_then_close() {
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        typed(&mut e, "\"kanji\"");
+        e.handle_key(&ctrl('j'));
+        assert_eq!(enter(&mut e), "“漢字”");
     }
 
     #[test]
@@ -3723,32 +3839,35 @@ commit_hiragana = ["F8"]
         typed(&mut e, "[nihao]");
         assert_eq!(e.handle_key(&ctrl('k')), converted("[你好]"));
         let open = cand_of(&e, 0);
-        assert_eq!(open[0], "[");
-        assert_eq!(&open[1..], &["《".to_string(), "〈".into(), "【".into()]);
+        assert_eq!(
+            &open[..4],
+            &["[".to_string(), "《".into(), "〈".into(), "【".into()]
+        );
         let close = cand_of(&e, 2);
         assert_eq!(close[0], "]");
         assert!(close.contains(&"》".to_string()));
         assert!(close.contains(&"〉".to_string()));
         assert!(close.contains(&"】".to_string()));
         // Picking 《 for [ promotes 》 for ].
-        e.conversion(); // keep
-                        // cycle open until 《
         let pos = open.iter().position(|s| s == "《").unwrap();
         for _ in 0..pos {
-            e.handle_key(&ctrl('k')); // next candidate of focused (first) segment?
-                                      // ConvertChinese while already Chinese cycles the focused segment
+            e.handle_key(&ctrl('k')); // ConvertChinese again: next candidate
         }
-        // After pos cycles, focus is still 0 if we used cycle via Ctrl+K
         assert_eq!(e.conversion().unwrap().segments[0].current(), "《");
         assert_eq!(e.conversion().unwrap().segments[2].candidates[0], "》");
+        e.reset();
 
-        let mut q = punct_engine("[punctuation.zh]\npreset = \"quotes\"\n");
-        typed(&mut q, "[nihao]");
-        assert_eq!(q.handle_key(&ctrl('k')), converted("“你好”"));
-        let open = cand_of(&q, 0);
-        assert_eq!(open[0], "“");
-        assert!(open.contains(&"《".to_string()));
-        assert!(open.contains(&"[".to_string()));
+        // ? ! < > and / @ get full-width first too.
+        typed(&mut e, "nihao?");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("你好？"));
+        assert_eq!(&cand_of(&e, 1)[..2], &["？".to_string(), "?".into()]);
+        e.reset();
+        typed(&mut e, "<nihao>");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("《你好》"));
+        e.reset();
+        typed(&mut e, "nihao@");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("你好＠"));
+        assert_eq!(&cand_of(&e, 1)[..2], &["＠".to_string(), "@".into()]);
     }
 
     #[test]
@@ -3762,5 +3881,22 @@ commit_hiragana = ["F8"]
         );
         assert_eq!(cand_of(&e, 0)[0], "（");
         assert!(cand_of(&e, 0).contains(&"(".to_string()));
+    }
+
+    #[test]
+    fn smart_space_on_symbols_in_english_text_just_adds_a_space() {
+        let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+        // Only symbols (or digits): nothing to convert.
+        for keys in ["(", "[", "!?", "$", ":)", "<>", "1+1"] {
+            e.reset();
+            typed(&mut e, keys);
+            assert_eq!(
+                e.handle_key(&KeyEvent::plain(Key::Space)),
+                Response::Commit {
+                    text: format!("{keys} ")
+                },
+                "{keys}"
+            );
+        }
     }
 }

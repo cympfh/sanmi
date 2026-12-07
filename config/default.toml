@@ -109,25 +109,32 @@ base = "qwerty"
 # ---------------------------------------------------------------------------
 # Punctuation (Japanese and Chinese)
 #
+# Only punctuation proper is set here: , and . (Chinese also \).
 # Typed punctuation is converted with the chord's language: Ctrl+J uses
 # [punctuation.ja], Ctrl+K uses [punctuation.zh], Ctrl+E stays ASCII.
 # The Japanese map also applies to the kana reading (display_default =
 # "kana", and the Shift preview). Floating hints follow the same maps.
 # English is always ASCII and has no section.
 #
-# Custom keys override the preset. Each key is one character.
+# Brackets, quotes and other symbols ( ) [ ] < > ! ? / @ # $ ... are not
+# set here. They are typed as they are and offered as conversion
+# candidates (full-width first, then half-width, plus extras such as
+# 「」 for [ ] in Japanese). The candidate you pick is learned.
+#
+# Custom keys override the preset. Allowed keys: "," and "." (Chinese also
+# "\\"). Other keys (old bracket or symbol entries) are ignored with a
+# warning in trace.log.
 #
 # Japanese presets:
-#   "ten-maru"    、。 「」 〜           (default; same as the kana tables)
-#   "comma-maru"  ，。 「」 〜 ！？・：；（）
-#   "comma-dot"   ，． 「」 〜 ！？・：；（）
-#   "halfwidth"   , . [ ] ~ ! ? / : ; ( )
+#   "ten-maru"    、。           (default)
+#   "comma-maru"  ，。
+#   "comma-dot"   ，．
+#   "halfwidth"   , .
 #   z/ z. z, z[ z] in the kana table are unchanged (・ … ‥ 『 』).
 #
 # Chinese presets:
-#   "fullwidth"   ，。？！：；（） and \ → 、   (default)
+#   "fullwidth"   ，。 and \ → 、   (default)
 #   "halfwidth"   the same keys, left as ASCII
-#   "quotes"      fullwidth plus [ ] → “” and < > → 《》
 # ---------------------------------------------------------------------------
 
 [punctuation.ja]

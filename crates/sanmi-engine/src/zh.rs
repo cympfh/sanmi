@@ -635,11 +635,27 @@ impl Walker<'_> {
     }
 }
 
+/// How a typed symbol reads in a Chinese conversion: the punctuation map
+/// (`,` `.` `\`), otherwise the first conversion candidate of the key
+/// (full-width `？！（）`, `《` for `<`; `[` stays as typed), so a whole
+/// phrase reads like its single marks do.
 fn punct(c: char, map: Option<&PunctMap>) -> String {
-    match map {
-        Some(m) => m.map_char(c),
-        None => PunctMap::zh_default().map_char(c),
+    let default;
+    let m = match map {
+        Some(m) => m,
+        None => {
+            default = PunctMap::zh_default();
+            &default
+        }
+    };
+    let mapped = m.map_char(c);
+    if m.get(&c.to_string()).is_some() {
+        return mapped;
     }
+    crate::punct::conversion_alternatives(crate::layout::Language::Chinese, m, c)
+        .into_iter()
+        .next()
+        .unwrap_or(mapped)
 }
 
 /// `split[b]`: a syllable boundary right before letter `b` cuts letters
@@ -1617,10 +1633,11 @@ pub(crate) mod tests {
             convert_user_punct(Some(&d), "nihao,", 2, Some('\''), None, Some(&half))[0],
             "你好,"
         );
-        let quotes = crate::punct::PunctMap::from_pairs(crate::punct::ZhPreset::Quotes.pairs());
+        // Brackets are not in the map: they read as typed (and are
+        // conversion candidates).
         assert_eq!(
-            convert_user_punct(Some(&d), "[nihao]", 2, Some('\''), None, Some(&quotes))[0],
-            "“你好”"
+            convert_user_punct(Some(&d), "[nihao]", 2, Some('\''), None, Some(&half))[0],
+            "[你好]"
         );
     }
 }

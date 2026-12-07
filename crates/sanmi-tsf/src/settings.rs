@@ -65,7 +65,16 @@ pub fn load() -> Config {
             continue;
         }
         match Config::load(&path) {
-            Ok(c) => return c,
+            Ok(c) => {
+                // Old entries that are read but not used (brackets and
+                // symbols in [punctuation.*.custom]).
+                for w in &c.punct.warnings {
+                    let msg = format!("sanmi: {}: warning: {w}", path.display());
+                    debug_log(&msg);
+                    trace(&msg);
+                }
+                return c;
+            }
             Err(e) => debug_log(&format!("sanmi: {}: {e}", path.display())),
         }
     }
