@@ -44,6 +44,7 @@ sanmi is **x64 (64-bit) only**.
 | Shift+Left / Shift+Right | while converting: shrink / extend the focused phrase |
 | 1-9 | while converting: pick from the candidate window (then the next phrase; on the last phrase, commit) |
 | PageUp / PageDown | while converting: previous / next candidate page |
+| Ctrl+Delete | while converting: forget what was learned for the selected candidate (dictionary words stay) |
 | Backspace | delete the last keystroke; while converting: back to the keys as typed |
 | Escape | cancel; while converting: back to the keys as typed |
 | Ctrl+R | register the word in the user dictionary (see below) |
@@ -57,6 +58,8 @@ All bindings are configurable in `config.toml`. Space is bound to `smart_convert
 What you commit from a conversion is remembered per phrase, reading and language (Japanese and Chinese; English stays raw). The chosen surface becomes the first candidate next time (more uses and more recent use rank higher), and a phrase you chose also acts as a dictionary entry, so it shapes whole sentences and their segmentation. The history (at most 10,000 entries, least recently used dropped first) is `%APPDATA%\sanmi\history`, a plain TSV file. Every app shares it: saves merge under a lock file and other processes reload it when it changes. Nothing is learned in password fields. `[learning] enabled = false` turns learning off (the history is kept); the settings screen has the toggle and a button that erases the history.
 
 Phrase boundaries are learned too. When you resize a Japanese phrase with Shift+←/→ and commit, the phrase and its neighbours' readings are stored as a pattern (`かんじ|に` cuts there, `かんじへんかん` keeps it in one piece), and the same reading comes out split that way next time, also inside longer input. When two patterns disagree the newer one wins, so you can change your mind. Committing without resizing teaches nothing.
+
+Ctrl+Delete (`forget_candidate`) while converting removes the learned entries of the selected candidate for its reading (the phrase and, when the whole input was learned as one, the whole input) from memory and from the history file at once, and the candidates are rebuilt. Dictionary words, the user dictionary and learned phrase boundaries are not touched.
 
 ### User dictionary
 

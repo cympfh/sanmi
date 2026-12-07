@@ -696,3 +696,177 @@ fn symbols_are_not_learned_when_learning_is_off() {
     assert_eq!(convert_ja(&mut e, "[kanji]"), ["「", "漢字", "」"]);
     assert!(l.lock().unwrap().is_empty());
 }
+
+fn ctrl_delete() -> KeyEvent {
+    let mut m = Modifiers::NONE;
+    m.ctrl = true;
+    KeyEvent::new(Key::Delete, m)
+}
+
+fn history_of(path: &Path) -> Learner {
+    Learner::open(path)
+}
+
+#[test]
+fn forgetting_a_candidate_drops_its_learning_and_keeps_the_word() {
+    let dir = temp_dir("forget");
+    let path = history_path(&dir);
+    let l = Learner::open(&path).shared();
+    let mut e = engine(&l);
+    // The user picks 幹事 (third) and it is learned.
+    assert_eq!(pick_japanese(&mut e, "kanji", 2), "幹事");
+    l.lock().unwrap().flush();
+    assert!(history_of(&path)
+        .history()
+        .get(Language::Japanese, "かんじ", "幹事")
+        .is_some());
+
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事"]);
+    // Forget it: the conversion goes back to the dictionary's order, the
+    // file loses the entry, and the word is still a candidate.
+    e.handle_key(&ctrl_delete());
+    assert_eq!(texts(&e), ["漢字"]);
+    assert!(e
+        .conversion()
+        .unwrap()
+        .candidates()
+        .contains(&"幹事".to_string()));
+    assert!(history_of(&path)
+        .history()
+        .get(Language::Japanese, "かんじ", "幹事")
+        .is_none());
+    assert!(!l.lock().unwrap().has_unsaved());
+
+    // Nothing learned any more for it: next time it is not first.
+    e.reset();
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["漢字"]);
+}
+
+#[test]
+fn forgetting_leaves_other_entries_phrase_boundaries_and_the_user_dictionary() {
+    let dir = temp_dir("forget-others");
+    let path = history_path(&dir);
+    let l = Learner::open(&path).shared();
+    {
+        let mut g = l.lock().unwrap();
+        g.learn(Language::Japanese, "かんじ", "幹事");
+        g.learn(Language::Japanese, "かんじ", "感じ");
+        g.learn(Language::Japanese, "かな", "仮名");
+        g.learn(Language::Chinese, "kanji", "x");
+        g.learn_segmentation("かんじ|かな");
+    }
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    let first = e.conversion().unwrap().candidates()[0].clone();
+    let other = if first == "幹事" {
+        "感じ"
+    } else {
+        "幹事"
+    };
+    assert!(first == "幹事" || first == "感じ", "{first}");
+    e.handle_key(&ctrl_delete());
+    let g = l.lock().unwrap();
+    let h = g.history();
+    assert!(h.get(Language::Japanese, "かんじ", &first).is_none());
+    assert!(h.get(Language::Japanese, "かんじ", other).is_some());
+    assert!(h.get(Language::Japanese, "かな", "仮名").is_some());
+    assert!(h.get(Language::Chinese, "kanji", "x").is_some());
+    assert!(h
+        .get(Language::Japanese, "かんじ|かな", crate::learn::SEG_MARK)
+        .is_some());
+}
+
+#[test]
+fn forgetting_a_phrase_learned_as_a_whole() {
+    let l = learner();
+    // A whole-input entry the dictionary has no word for.
+    l.lock()
+        .unwrap()
+        .learn(Language::Japanese, "かんじへんかん", "幹事変換");
+    let mut e = engine(&l);
+    type_str(&mut e, "kanjihenkan");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e).concat(), "幹事変換");
+    e.handle_key(&ctrl_delete());
+    assert_eq!(texts(&e).concat(), "漢字変換");
+    assert!(l
+        .lock()
+        .unwrap()
+        .history()
+        .get(Language::Japanese, "かんじへんかん", "幹事変換")
+        .is_none());
+}
+
+#[test]
+fn forget_does_nothing_when_not_converting_or_nothing_was_learned() {
+    let l = learner();
+    l.lock()
+        .unwrap()
+        .learn(Language::Japanese, "かんじ", "幹事");
+    let mut e = engine(&l);
+    type_str(&mut e, "kanji");
+    // Composing, not converting: the key is not for us.
+    e.handle_key(&ctrl_delete());
+    assert!(e.conversion().is_none());
+    assert_eq!(l.lock().unwrap().history().len(), 1);
+    // Converting a candidate nothing was learned for: no change.
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
+    let before = texts(&e);
+    e.handle_key(&ctrl_delete());
+    assert_eq!(texts(&e), before);
+    assert_eq!(l.lock().unwrap().history().len(), 1);
+}
+
+#[test]
+fn the_forget_key_is_configurable() {
+    let l = learner();
+    l.lock()
+        .unwrap()
+        .learn(Language::Japanese, "かんじ", "幹事");
+    let mut e = engine_with("[keys]\nforget_candidate = [\"Ctrl+X\"]\n", Some(l.clone()));
+    type_str(&mut e, "kanji");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), ["幹事"]);
+    e.handle_key(&ctrl_delete());
+    assert_eq!(texts(&e), ["幹事"]);
+    e.handle_key(&ctrl('x'));
+    assert_eq!(texts(&e), ["漢字"]);
+}
+
+#[test]
+fn a_forgotten_entry_does_not_come_back_from_another_process() {
+    let dir = temp_dir("forget-merge");
+    let path = history_path(&dir);
+    let mut a = Learner::open(&path);
+    a.learn(Language::Japanese, "かんじ", "幹事");
+    assert!(a.save());
+    let mut b = Learner::open(&path);
+    assert!(b
+        .history()
+        .get(Language::Japanese, "かんじ", "幹事")
+        .is_some());
+    // a forgets it and the file is updated at once.
+    assert!(a.forget(Language::Japanese, "かんじ", "幹事"));
+    assert!(history_of(&path).is_empty());
+    // b, still holding the old entry, saves something else: the entry
+    // stays gone (only b's new events are merged in).
+    b.learn(Language::Japanese, "かな", "仮名");
+    assert!(b.save());
+    let c = history_of(&path);
+    assert!(c
+        .history()
+        .get(Language::Japanese, "かんじ", "幹事")
+        .is_none());
+    assert!(c
+        .history()
+        .get(Language::Japanese, "かな", "仮名")
+        .is_some());
+    // Forgetting what is not there is harmless.
+    assert!(!a.forget(Language::Japanese, "かんじ", "幹事"));
+}

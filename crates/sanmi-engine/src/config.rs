@@ -343,6 +343,9 @@ pub struct KeysSection {
     pub convert_katakana: Vec<String>,
     #[serde(default = "d_register")]
     pub register: Vec<String>,
+    /// Forget what was learned for the selected candidate (Ctrl+Delete).
+    #[serde(default = "d_forget_candidate")]
+    pub forget_candidate: Vec<String>,
     #[serde(default = "d_convert_halfwidth_katakana")]
     pub convert_halfwidth_katakana: Vec<String>,
     /// Convert the whole composition to the Japanese kana reading (Ctrl+U).
@@ -423,6 +426,9 @@ fn d_prev_page() -> Vec<String> {
 fn d_register() -> Vec<String> {
     v(&["Ctrl+R"])
 }
+fn d_forget_candidate() -> Vec<String> {
+    v(&["Ctrl+Delete"])
+}
 fn d_convert_katakana() -> Vec<String> {
     v(&["Ctrl+I"])
 }
@@ -463,7 +469,7 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 
 impl KeysSection {
     /// Names of every configurable action, in the order of `default.toml`.
-    pub const ACTION_NAMES: [&'static str; 22] = [
+    pub const ACTION_NAMES: [&'static str; 23] = [
         "toggle_ime",
         "smart_convert",
         "convert_japanese",
@@ -486,6 +492,7 @@ impl KeysSection {
         "next_page",
         "prev_page",
         "register",
+        "forget_candidate",
     ];
 
     /// The bindings of the action `name` (one of [`Self::ACTION_NAMES`]).
@@ -513,6 +520,7 @@ impl KeysSection {
             "next_page" => &self.next_page,
             "prev_page" => &self.prev_page,
             "register" => &self.register,
+            "forget_candidate" => &self.forget_candidate,
             _ => return None,
         })
     }
@@ -579,6 +587,7 @@ impl Default for KeysSection {
             prev_page: d_prev_page(),
             convert_katakana: d_convert_katakana(),
             register: d_register(),
+            forget_candidate: d_forget_candidate(),
             convert_halfwidth_katakana: d_convert_halfwidth_katakana(),
             convert_hiragana: d_convert_hiragana(),
             commit_katakana: None,
@@ -638,6 +647,10 @@ pub enum Action {
     /// Register the composition's reading in the user dictionary: the
     /// word is typed next (SKK style) and Enter registers and commits it.
     Register,
+    /// While converting: forget what was learned for the selected candidate
+    /// of the focused phrase (and for the whole conversion, if it was
+    /// learned as one). Dictionary words stay.
+    ForgetCandidate,
 }
 
 impl Action {
@@ -655,6 +668,7 @@ impl Action {
                 | Action::SelectCandidate(_)
                 | Action::NextPage
                 | Action::PrevPage
+                | Action::ForgetCandidate
         )
     }
 }
@@ -670,7 +684,7 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 20] = [
+        let groups: [(&Vec<String>, Action); 21] = [
             (&keys.smart_convert, Action::SmartConvert),
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
@@ -689,6 +703,7 @@ impl Bindings {
             (&keys.prev_page, Action::PrevPage),
             (&keys.convert_katakana, Action::ConvertKatakana),
             (&keys.register, Action::Register),
+            (&keys.forget_candidate, Action::ForgetCandidate),
             (
                 &keys.convert_halfwidth_katakana,
                 Action::ConvertHalfwidthKatakana,
@@ -1209,6 +1224,10 @@ mod tests {
             assert!(d.get(name).is_some(), "{name}");
         }
         assert!(d.get("bogus").is_none());
+        assert_eq!(
+            d.get("forget_candidate").unwrap(),
+            &vec!["Ctrl+Delete".to_string()]
+        );
         assert_eq!(
             d.get("convert_japanese").unwrap(),
             &vec!["Ctrl+J".to_string()]
