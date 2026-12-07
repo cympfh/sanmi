@@ -6,6 +6,12 @@
 
 ## [未リリース]
 
+## [0.11.0] - 2026-12-07
+
+### 変更
+
+- 変換中のスマート変換（初期値は Space）を、表示している変換を確定して空白を入れる動きから、今の候補一覧の次の候補（`next_candidate` と同じ。末尾の次は先頭）に戻した。0.5.0 と同じで、0.5.1 で変えていた動きを元に戻す。空白を入れたいときは、これまでどおり Shift+Space。打っている途中の言語の判定と、何も打っていない Space、選んだ候補の学習は変えていない。
+
 ## [0.10.0] - 2026-12-07
 
 ### 変更
@@ -175,7 +181,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.10.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/cympfh/sanmi/releases/tag/v0.11.0
 [0.10.0]: https://github.com/cympfh/sanmi/releases/tag/v0.10.0
 [0.9.1]: https://github.com/cympfh/sanmi/releases/tag/v0.9.1
 [0.9.0]: https://github.com/cympfh/sanmi/releases/tag/v0.9.0

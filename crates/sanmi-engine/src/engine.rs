@@ -1243,14 +1243,15 @@ impl Engine {
 
     /// Smart conversion (Space): converts the keys as the language they
     /// read best as (see [`crate::smart`]); English commits them as typed
-    /// followed by a space. While converting: commits the conversion
-    /// and types a space.
+    /// followed by a space. While converting: next candidate, the same
+    /// as [`Action::NextCandidate`] (wraps around at the end).
     fn smart_convert(&mut self) -> Response {
         if self.comp.is_empty() {
             return self.space(false);
         }
         if self.conv.is_some() {
-            return self.space(false);
+            self.cycle(true);
+            return self.update();
         }
         match self.smart_language() {
             Language::Japanese => {
@@ -3265,7 +3266,7 @@ commit_hiragana = ["F8"]
         typed(&mut e, "hal");
         e.handle_key(&ctrl('j'));
         let c = e.conversion().unwrap().candidates().to_vec();
-        // Tab / Shift+Tab cycle; Space never cycles.
+        // Tab / Shift+Tab cycle.
         assert_eq!(e.handle_key(&KeyEvent::plain(Key::Tab)), converted(&c[1]));
         assert_eq!(
             e.handle_key(&KeyEvent::new(Key::Tab, Modifiers::shift())),
