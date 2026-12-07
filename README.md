@@ -157,20 +157,41 @@ shift_preview_raw = false
 
 Kana tables use the Google IME romaji table format (`input<TAB>output[<TAB>next]`).
 
-Punctuation is configured per language. Typed punctuation is rewritten according to the conversion chord: Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings, the previous defaults stay in effect (Japanese `、。`「」〜, Chinese `，。？！：；（）` and `\` → `、`). On conversion, punctuation keeps the preset (or custom) surface first and also offers other forms: `(` `)` and `!` `?` `:` `;` prefer full-width then half-width; `[` `]` keep the preset first (Japanese `「」`, raw `[]` under `halfwidth` or the Chinese default, `“”` under Chinese `quotes`) and then Japanese `『』` `【】` and raw `[]`, or Chinese `《》` `〈〉` `【】` and raw `[]`. A closer follows the kind chosen for its opener when possible.
+The punctuation settings cover only punctuation proper: Japanese `、。` and Chinese `，。` (plus `\` → `、`). Ctrl+J uses `[punctuation.ja]`, Ctrl+K uses `[punctuation.zh]`, Ctrl+E stays ASCII. The Japanese map also applies to the kana reading and the floating hints follow the same maps. With no settings: Japanese `、。`, Chinese `，。` and `\` → `、`.
 
 ```toml
 [punctuation.ja]
 preset = "comma-maru"          # ten-maru (default) | comma-maru | comma-dot | halfwidth
 
 [punctuation.ja.custom]
-"," = "，"                     # overrides the preset
+"," = "，"                     # overrides the preset (keys: , and . only; Chinese also \)
 
 [punctuation.zh]
-preset = "fullwidth"           # fullwidth (default) | halfwidth | quotes
+preset = "fullwidth"           # fullwidth (default) | halfwidth
 ```
 
-Japanese presets: `ten-maru` is `、。`「」〜 (the kana-table default); `comma-maru` is official `，。` plus full-width `！？・：；（）`; `comma-dot` is `，．` with the same extras; `halfwidth` keeps `, . [ ]` and the other listed marks ASCII. Chinese `fullwidth` is the previous conversion table; `halfwidth` leaves those keys ASCII; `quotes` adds `[ ]` → `“”` and `< >` → `《》`.
+Japanese presets: `ten-maru` is `、。` (default); `comma-maru` is official `，。`; `comma-dot` is `，．`; `halfwidth` keeps `, .` ASCII. Chinese `fullwidth` is `，。` and `\` → `、`; `halfwidth` leaves those keys ASCII.
+
+### Brackets, quotes and symbols
+
+Brackets, quotes and the other ASCII symbols (`( ) [ ] { } < > ! ? / @ # $ % & * + = ~ ^ _ | \ ' " ` : ;`) are not part of the punctuation settings. They are typed as they are, and conversion (Space, Ctrl+J / Ctrl+K, then ↓ / Ctrl+J for the next candidate) offers them as candidates: full-width first, half-width second, plus extras.
+
+| Key | Japanese | Chinese |
+| --- | --- | --- |
+| `(` `)` `!` `?` `:` `;` `{` `}` `@` `#` `$` `%` `&` `*` `+` `=` `^` `_` `\|` `` ` `` `-` | full-width, then half-width | same |
+| `[` | `「` `『` `【` `［` `[` | `[` `《` `〈` `【` `［` |
+| `]` | `」` `』` `】` `］` `]` | `]` `》` `〉` `】` `］` |
+| `<` / `>` | `＜` `〈` `《` `<` / `＞` `〉` `》` `>` | `《` `〈` `＜` `<` / `》` `〉` `＞` `>` |
+| `/` | `／` `・` `/` | same |
+| `~` | `〜` `～` `~` | `～` `〜` `~` |
+| `"` / `'` | `“` `”` `＂` `"` / `‘` `’` `＇` `'` | same |
+| `\` | `＼` `￥` `\` | `、` `＼` `\` |
+
+- A closing bracket starts with the kind chosen for its opener (after `“` the next `"` starts with `”`).
+- Your choices are learned: pick `『` for `[` once and `[` starts with `『` next time (and its closer with `』`). The newest choice wins, per language and per symbol, and it persists in the history file like other learning. Closing brackets follow their opener and are not learned on their own.
+- Japanese `-` is still `ー` (a kana-table rule). Digits and letters are not affected.
+- Smart Space treats symbols-only input as English: the keys are committed as typed, plus a space.
+- Settings from 0.7.0 and earlier still load. Bracket and symbol keys in `[punctuation.*.custom]` (such as `"[" = "「"`) are ignored with a warning in the log (`trace.log` while `trace.on` exists). The Chinese `quotes` preset reads as `fullwidth`.
 
 ## License
 

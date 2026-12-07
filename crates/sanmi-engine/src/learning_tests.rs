@@ -471,3 +471,228 @@ fn ctrl_u_does_not_learn_a_kanji_candidate() {
     assert!(e.is_composing());
     assert_eq!(l.lock().unwrap().len(), before);
 }
+
+// --- symbols and brackets -------------------------------------------------
+
+/// Types `keys`, Ctrl+J, moves the first phrase to its candidate `n`
+/// (Down), commits.
+fn pick_first_phrase(e: &mut Engine, keys: &str, n: usize) -> String {
+    type_str(e, keys);
+    e.handle_key(&ctrl('j'));
+    for _ in 0..n {
+        e.handle_key(&key(Key::Down));
+    }
+    commit(e)
+}
+
+fn convert_ja(e: &mut Engine, keys: &str) -> Vec<String> {
+    type_str(e, keys);
+    e.handle_key(&ctrl('j'));
+    texts(e)
+}
+
+fn convert_zh(e: &mut Engine, keys: &str) -> Vec<String> {
+    type_str(e, keys);
+    e.handle_key(&ctrl('k'));
+    texts(e)
+}
+
+#[test]
+fn default_order_before_anything_is_learned() {
+    let l = learner();
+    let mut e = engine(&l);
+    assert_eq!(convert_ja(&mut e, "(kanji)"), ["（", "漢字", "）"]);
+    e.reset();
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["「", "漢字", "」"]);
+}
+
+#[test]
+fn picked_halfwidth_paren_comes_first_next_time() {
+    let l = learner();
+    let mut e = engine(&l);
+    // （ → ( (second candidate).
+    assert_eq!(pick_first_phrase(&mut e, "(kanji)", 1), "(漢字)");
+    // The closer follows the opener, with nothing learned for it.
+    assert_eq!(convert_ja(&mut e, "(kanji)"), ["(", "漢字", ")"]);
+    assert_eq!(
+        &e.conversion().unwrap().segments[0].candidates[..2],
+        ["(", "（"]
+    );
+    assert_eq!(
+        &e.conversion().unwrap().segments[2].candidates[..2],
+        [")", "）"]
+    );
+    // The hint agrees.
+    e.reset();
+    type_str(&mut e, "(kanji)");
+    assert_eq!(e.hints(false).below.as_deref(), Some("(漢字)"));
+    assert!(l
+        .lock()
+        .unwrap()
+        .history()
+        .get(Language::Japanese, "sym:)", ")")
+        .is_none());
+}
+
+#[test]
+fn picked_bracket_comes_first_and_the_closer_mirrors_it() {
+    let l = learner();
+    let mut e = engine(&l);
+    // 「 → 『 (second candidate).
+    assert_eq!(pick_first_phrase(&mut e, "[kanji]", 1), "『漢字』");
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["『", "漢字", "』"]);
+    assert_eq!(
+        e.conversion().unwrap().segments[0].candidates[..3],
+        ["『", "「", "【"]
+    );
+    e.reset();
+
+    // Newest choice wins: now 【.
+    assert_eq!(pick_first_phrase(&mut e, "[kanji]", 2), "【漢字】"); // 『 「 【
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["【", "漢字", "】"]);
+    e.reset();
+    // And going back to 「 sticks too (now behind 【 and 『).
+    assert_eq!(pick_first_phrase(&mut e, "[kanji]", 2), "「漢字」");
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["「", "漢字", "」"]);
+}
+
+#[test]
+fn the_choice_is_per_symbol_and_applies_anywhere_in_the_text() {
+    let l = learner();
+    let mut e = engine(&l);
+    pick_first_phrase(&mut e, "!kanji", 1); // ！ → !
+    e.reset();
+    // `!` is half-width now; `?` and `(` are untouched.
+    assert_eq!(convert_ja(&mut e, "kanji!"), ["漢字", "!"]);
+    e.reset();
+    assert_eq!(convert_ja(&mut e, "kanji?"), ["漢字", "？"]);
+    e.reset();
+    assert_eq!(convert_ja(&mut e, "(kanji)"), ["（", "漢字", "）"]);
+}
+
+#[test]
+fn accepting_the_default_learns_nothing() {
+    let l = learner();
+    let mut e = engine(&l);
+    assert_eq!(pick_first_phrase(&mut e, "(kanji)", 0), "（漢字）");
+    assert_eq!(pick_first_phrase(&mut e, "kanji,", 0), "漢字、");
+    let hist = l.lock().unwrap();
+    for ((lang, reading, surface), _) in [
+        ((Language::Japanese, "sym:(", "（"), ()),
+        ((Language::Japanese, "sym:,", "、"), ()),
+        ((Language::Japanese, "sym:)", "）"), ()),
+    ] {
+        assert!(
+            hist.history().get(lang, reading, surface).is_none(),
+            "{reading}"
+        );
+    }
+}
+
+#[test]
+fn closing_brackets_are_not_learned_on_their_own() {
+    let l = learner();
+    let mut e = engine(&l);
+    // Pick the second candidate of the closer only.
+    type_str(&mut e, "(kanji)");
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Right));
+    e.handle_key(&key(Key::Right));
+    e.handle_key(&key(Key::Down));
+    assert_eq!(commit(&mut e), "（漢字)");
+    let h = l.lock().unwrap();
+    assert!(h.history().get(Language::Japanese, "sym:)", ")").is_none());
+    assert!(h.history().get(Language::Japanese, "sym:(", "（").is_none());
+    drop(h);
+    // The next conversion does not remember it either.
+    assert_eq!(convert_ja(&mut e, "(kanji)"), ["（", "漢字", "）"]);
+}
+
+#[test]
+fn symbols_are_learned_per_language() {
+    let l = learner();
+    let mut e = engine(&l);
+    // Japanese: [ → 『.
+    pick_first_phrase(&mut e, "[kanji]", 1);
+    e.reset();
+    // Chinese `[` is still the raw key first (the 0.8.0 order).
+    assert_eq!(convert_zh(&mut e, "[nihao]")[0], "[");
+    e.reset();
+    // Chinese: [ → 《 (second candidate), and the closer mirrors it.
+    type_str(&mut e, "[nihao]");
+    e.handle_key(&ctrl('k'));
+    e.handle_key(&key(Key::Down));
+    assert_eq!(commit(&mut e), "《你好》");
+    assert_eq!(convert_zh(&mut e, "[nihao]"), ["《", "你好", "》"]);
+    e.reset();
+    // Japanese keeps its own choice.
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["『", "漢字", "』"]);
+}
+
+#[test]
+fn learned_symbols_follow_smart_space() {
+    let l = learner();
+    let mut e = engine(&l);
+    pick_first_phrase(&mut e, "(kanji)", 1);
+    e.set_last_mode(Language::Japanese);
+    type_str(&mut e, "(kanji)");
+    e.handle_key(&key(Key::Space));
+    assert_eq!(texts(&e), ["(", "漢字", ")"]);
+}
+
+#[test]
+fn quotes_close_after_the_opener_and_learn_the_opener() {
+    let l = learner();
+    let mut e = engine(&l);
+    assert_eq!(pick_first_phrase(&mut e, "\"kanji\"", 0), "“漢字”");
+    assert!(l
+        .lock()
+        .unwrap()
+        .history()
+        .get(Language::Japanese, "sym:\"", "“")
+        .is_none());
+    // Pick the half-width quote for the opener (the closer follows).
+    type_str(&mut e, "\"kanji\"");
+    e.handle_key(&ctrl('j'));
+    let pos = e.conversion().unwrap().segments[0]
+        .candidates
+        .iter()
+        .position(|c| c == "\"")
+        .unwrap();
+    for _ in 0..pos {
+        e.handle_key(&key(Key::Down));
+    }
+    assert_eq!(commit(&mut e), "\"漢字\"");
+    // Next time both are half-width from the start.
+    assert_eq!(convert_ja(&mut e, "\"kanji\""), ["\"", "漢字", "\""]);
+}
+
+#[test]
+fn symbol_choices_survive_a_restart() {
+    let dir = temp_dir("symbols-restart");
+    let path = history_path(&dir);
+    {
+        let l = Learner::open(&path).shared();
+        let mut e = engine(&l);
+        assert_eq!(pick_first_phrase(&mut e, "[kanji]", 1), "『漢字』");
+        assert_eq!(pick_first_phrase(&mut e, "@kanji", 1), "@漢字");
+        assert!(l.lock().unwrap().save());
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("sym:["), "{text}");
+    let l = Learner::open(&path).shared();
+    let mut e = engine(&l);
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["『", "漢字", "』"]);
+    e.reset();
+    assert_eq!(convert_ja(&mut e, "@kanji"), ["@", "漢字"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn symbols_are_not_learned_when_learning_is_off() {
+    let l = learner();
+    let mut e = engine_with("[learning]\nenabled = false\n", Some(l.clone()));
+    assert_eq!(pick_first_phrase(&mut e, "[kanji]", 1), "『漢字』");
+    assert_eq!(convert_ja(&mut e, "[kanji]"), ["「", "漢字", "」"]);
+    assert!(l.lock().unwrap().is_empty());
+}

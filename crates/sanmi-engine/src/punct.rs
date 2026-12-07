@@ -1,13 +1,16 @@
 //! Per-language punctuation maps: a preset plus optional per-key overrides.
 //!
+//! The maps cover only 句読点 (`,` `.`, and for Chinese `\`). Brackets, quotes
+//! and every other ASCII symbol are *not* in the maps: they are typed as
+//! they are and get conversion candidates (see [`conversion_alternatives`]).
+//!
 //! Japanese and Chinese each have their own map. English stays ASCII.
 //! Typed punctuation is converted with the conversion chord's language
 //! (Ctrl+J Japanese, Ctrl+K Chinese, Ctrl+E ASCII). The Japanese map is
 //! also applied to the kana reading (kana display and Shift preview).
 //! Floating hints follow the same maps.
 //!
-//! The default presets match the previous hard-coded behaviour: the kana
-//! table's `,.[]~` rules for Japanese, and [`zh_default_pairs`] for Chinese.
+//! The default presets keep `、。` for Japanese and `，。` for Chinese.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,27 +21,23 @@ use crate::layout::Language;
 /// A Japanese or Chinese punctuation preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JaPreset {
-    /// `、。`「」〜. Other keys stay as typed. This is the default and
-    /// matches the bundled kana tables.
+    /// `、。`. This is the default and matches the bundled kana tables.
     TenMaru,
-    /// Official / academic style: `，。` plus full-width `！？・：；（）`.
+    /// Official / academic style: `，。`.
     CommaMaru,
-    /// `，．` plus the same full-width extras as [`CommaMaru`].
+    /// `，．`.
     CommaDot,
-    /// Half-width ASCII `, . [ ] ~ ! ? / : ; ( )`.
+    /// Half-width ASCII `, .`.
     Halfwidth,
 }
 
 /// A Chinese punctuation preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZhPreset {
-    /// Full-width `，。？！：；（）` and `\` → `、`. This is the default
-    /// and matches the previous hard-coded Chinese conversion.
+    /// Full-width `，。` and `\` → `、`. This is the default.
     Fullwidth,
-    /// The default keys, left as ASCII (`\` stays `\`).
+    /// The same keys, left as ASCII (`\` stays `\`).
     Halfwidth,
-    /// [`Fullwidth`] plus `[` `]` → `“”` and `<` `>` → `《》`.
-    Quotes,
 }
 
 impl JaPreset {
@@ -69,15 +68,9 @@ impl JaPreset {
     /// Bundled mappings, in a stable display order.
     pub fn pairs(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::TenMaru => &[
-                (",", "、"),
-                (".", "。"),
-                ("[", "「"),
-                ("]", "」"),
-                ("~", "〜"),
-            ],
-            Self::CommaMaru => JA_TYPOGRAPHIC_COMMA_MARU,
-            Self::CommaDot => JA_TYPOGRAPHIC_COMMA_DOT,
+            Self::TenMaru => &[(",", "、"), (".", "。")],
+            Self::CommaMaru => JA_COMMA_MARU,
+            Self::CommaDot => JA_COMMA_DOT,
             Self::Halfwidth => JA_HALFWIDTH,
         }
     }
@@ -90,7 +83,6 @@ impl ZhPreset {
         match self {
             Self::Fullwidth => "fullwidth",
             Self::Halfwidth => "halfwidth",
-            Self::Quotes => "quotes",
         }
     }
 
@@ -98,7 +90,9 @@ impl ZhPreset {
         match s {
             "fullwidth" => Ok(Self::Fullwidth),
             "halfwidth" => Ok(Self::Halfwidth),
-            "quotes" => Ok(Self::Quotes),
+            // Removed in 0.8.0 (brackets are conversion candidates now).
+            // Old settings files keep loading; see `build_punct`.
+            "quotes" => Ok(Self::Fullwidth),
             other => Err(PunctError::UnknownPreset {
                 lang: "zh",
                 value: other.to_string(),
@@ -110,106 +104,29 @@ impl ZhPreset {
         match self {
             Self::Fullwidth => ZH_FULLWIDTH,
             Self::Halfwidth => ZH_HALFWIDTH,
-            Self::Quotes => ZH_QUOTES,
         }
     }
 }
 
-/// The previous hard-coded Chinese `punct()` table.
-pub const ZH_FULLWIDTH: &[(&str, &str)] = &[
-    (",", "，"),
-    (".", "。"),
-    ("?", "？"),
-    ("!", "！"),
-    (":", "："),
-    (";", "；"),
-    ("(", "（"),
-    (")", "）"),
-    ("\\", "、"),
-];
+/// Chinese `，。` and `\` → `、`.
+pub const ZH_FULLWIDTH: &[(&str, &str)] = &[(",", "，"), (".", "。"), ("\\", "、")];
 
-const ZH_HALFWIDTH: &[(&str, &str)] = &[
-    (",", ","),
-    (".", "."),
-    ("?", "?"),
-    ("!", "!"),
-    (":", ":"),
-    (";", ";"),
-    ("(", "("),
-    (")", ")"),
-    ("\\", "\\"),
-];
+const ZH_HALFWIDTH: &[(&str, &str)] = &[(",", ","), (".", "."), ("\\", "\\")];
 
-const ZH_QUOTES: &[(&str, &str)] = &[
-    (",", "，"),
-    (".", "。"),
-    ("?", "？"),
-    ("!", "！"),
-    (":", "："),
-    (";", "；"),
-    ("(", "（"),
-    (")", "）"),
-    ("\\", "、"),
-    ("[", "“"),
-    ("]", "”"),
-    ("<", "《"),
-    (">", "》"),
-];
+const JA_COMMA_MARU: &[(&str, &str)] = &[(",", "，"), (".", "。")];
 
-const JA_EXTRAS: &[(&str, &str)] = &[
-    ("!", "！"),
-    ("?", "？"),
-    ("/", "・"),
-    (":", "："),
-    (";", "；"),
-    ("(", "（"),
-    (")", "）"),
-];
+const JA_COMMA_DOT: &[(&str, &str)] = &[(",", "，"), (".", "．")];
 
-const JA_TYPOGRAPHIC_COMMA_MARU: &[(&str, &str)] = &[
-    (",", "，"),
-    (".", "。"),
-    ("[", "「"),
-    ("]", "」"),
-    ("~", "〜"),
-    ("!", "！"),
-    ("?", "？"),
-    ("/", "・"),
-    (":", "："),
-    (";", "；"),
-    ("(", "（"),
-    (")", "）"),
-];
+const JA_HALFWIDTH: &[(&str, &str)] = &[(",", ","), (".", ".")];
 
-const JA_TYPOGRAPHIC_COMMA_DOT: &[(&str, &str)] = &[
-    (",", "，"),
-    (".", "．"),
-    ("[", "「"),
-    ("]", "」"),
-    ("~", "〜"),
-    ("!", "！"),
-    ("?", "？"),
-    ("/", "・"),
-    (":", "："),
-    (";", "；"),
-    ("(", "（"),
-    (")", "）"),
-];
+/// The keys a punctuation map (preset or custom) may change.
+pub fn is_punctuation_key(lang: &str, key: &str) -> bool {
+    matches!(key, "," | ".") || (lang == "zh" && key == "\\")
+}
 
-const JA_HALFWIDTH: &[(&str, &str)] = &[
-    (",", ","),
-    (".", "."),
-    ("[", "["),
-    ("]", "]"),
-    ("~", "~"),
-    ("!", "!"),
-    ("?", "?"),
-    ("/", "/"),
-    (":", ":"),
-    (";", ";"),
-    ("(", "("),
-    (")", ")"),
-];
+/// Rules of the bundled kana tables before 0.8.0 that typed brackets and
+/// `~` no longer have.
+const LEGACY_TABLE_RULES: &[(&str, &str)] = &[("[", "「"), ("]", "」"), ("~", "〜")];
 
 /// Error while building a punctuation map from settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +145,7 @@ impl fmt::Display for PunctError {
                     "[punctuation.{lang}] unknown preset {value:?}{}",
                     match *lang {
                         "ja" => " (ten-maru, comma-maru, comma-dot, halfwidth)",
-                        "zh" => " (fullwidth, halfwidth, quotes)",
+                        "zh" => " (fullwidth, halfwidth)",
                         _ => "",
                     }
                 )
@@ -319,6 +236,15 @@ impl PunctMap {
         for (k, v) in &self.rules {
             table.insert(k, v, "");
         }
+        // Brackets and `~` are typed as they are (they are conversion
+        // candidates). A copy of the kana table from before 0.8.0 (in the
+        // settings folder) still turns them into 「」〜: undo exactly
+        // those rules. Any other rule for these keys is the user's own.
+        for (key, old) in LEGACY_TABLE_RULES {
+            if table.rule(key).is_some_and(|r| r.output == *old) {
+                table.remove(key);
+            }
+        }
     }
 }
 
@@ -332,6 +258,9 @@ pub struct PunctSettings {
     pub zh: PunctMap,
     pub zh_preset: ZhPreset,
     pub zh_custom: BTreeMap<String, String>,
+    /// Settings that are read but not used (old bracket / symbol entries,
+    /// the removed `quotes` preset). One line each, for the log.
+    pub warnings: Vec<String>,
 }
 
 impl Default for PunctSettings {
@@ -343,6 +272,7 @@ impl Default for PunctSettings {
             zh: PunctMap::zh_default(),
             zh_preset: ZhPreset::DEFAULT,
             zh_custom: BTreeMap::new(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -356,81 +286,118 @@ impl PunctSettings {
     }
 }
 
-/// Conversion candidates for a typed punctuation key: the preset or a
-/// custom override first (see below), then typographic alternatives, and
-/// always the raw half-width key when it is not already first.
+/// The conversion candidates of an ASCII symbol, in order, raw key last
+/// (or where it belongs). Full-width first, half-width second, plus the
+/// typographic extras of the language. `None` for keys without a list
+/// (`,` `.` follow the punctuation map; letters and digits are not
+/// symbols).
+fn symbol_candidates(lang: Language, typed: char) -> Option<&'static [&'static str]> {
+    let zh = lang == Language::Chinese;
+    Some(match typed {
+        '(' => &["（", "("],
+        ')' => &["）", ")"],
+        '!' => &["！", "!"],
+        '?' => &["？", "?"],
+        ':' => &["：", ":"],
+        ';' => &["；", ";"],
+        '{' => &["｛", "{"],
+        '}' => &["｝", "}"],
+        '@' => &["＠", "@"],
+        '#' => &["＃", "#"],
+        '$' => &["＄", "$"],
+        '%' => &["％", "%"],
+        '&' => &["＆", "&"],
+        '*' => &["＊", "*"],
+        '+' => &["＋", "+"],
+        '=' => &["＝", "="],
+        '^' => &["＾", "^"],
+        '_' => &["＿", "_"],
+        '|' => &["｜", "|"],
+        '`' => &["｀", "`"],
+        '-' => &["－", "-"],
+        '/' => &["／", "・", "/"],
+        '\\' if zh => &["＼", "\\"],
+        '\\' => &["＼", "￥", "\\"],
+        '\'' => &["‘", "’", "＇", "'"],
+        '"' => &["“", "”", "＂", "\""],
+        '~' if zh => &["～", "〜", "~"],
+        '~' => &["〜", "～", "~"],
+        // Japanese: 「」 first. Chinese: the raw key first (as before
+        // 0.8.0), then the guillemets.
+        '[' if zh => &["[", "《", "〈", "【", "［"],
+        ']' if zh => &["]", "》", "〉", "】", "］"],
+        '[' => &["「", "『", "【", "［", "["],
+        ']' => &["」", "』", "】", "］", "]"],
+        '<' if zh => &["《", "〈", "＜", "<"],
+        '>' if zh => &["》", "〉", "＞", ">"],
+        '<' => &["＜", "〈", "《", "<"],
+        '>' => &["＞", "〉", "》", ">"],
+        _ => return None,
+    })
+}
+
+/// Whether choices for this key are remembered (learning). Closing
+/// brackets are not: they follow the opener that was chosen. `,` and `.`
+/// belong to the punctuation setting.
+pub fn is_learnable_symbol(typed: char) -> bool {
+    typed.is_ascii_punctuation() && !matches!(typed, ',' | '.') && !is_closer_key(typed)
+}
+
+/// The key of a symbol in the learning history. The `sym:` prefix keeps
+/// it apart from kana and pinyin readings.
+pub fn symbol_reading(typed: char) -> String {
+    format!("sym:{typed}")
+}
+
+/// Conversion candidates for a typed key (empty if there are none).
 ///
-/// - `(` `)`: full-width `（）` first, then half-width `()`, even when the
-///   preset leaves them ASCII (so converting can pick full-width). A
-///   `[punctuation.*.custom]` override for the key comes first instead.
-/// - `!` `?` `:` `;`: the same full-width-then-half-width order (they are
-///   not in the Japanese `ten-maru` preset, so they used to stay ASCII
-///   after conversion).
-/// - `[` `]`: the map's current output first (Japanese `「」`, or the
-///   raw key under `halfwidth` / Chinese `fullwidth`; Chinese `quotes`
-///   uses `“”`). Then Japanese `『』` `【】`, Chinese `《》` `〈〉` `【】`,
-///   and the raw `[` `]`.
-///
-/// Returns an empty list when this key has no typographic alternatives.
-pub fn conversion_alternatives(
-    lang: Language,
-    map: &PunctMap,
-    custom: &BTreeMap<String, String>,
-    typed: char,
-) -> Vec<String> {
-    let typographic: &[&str] = match (lang, typed) {
-        (_, '(') => &["（"],
-        (_, ')') => &["）"],
-        (_, '!') => &["！"],
-        (_, '?') => &["？"],
-        (_, ':') => &["："],
-        (_, ';') => &["；"],
-        (Language::Japanese, '[') => &["「", "『", "【"],
-        (Language::Japanese, ']') => &["」", "』", "】"],
-        (Language::Chinese, '[') => &["《", "〈", "【"],
-        (Language::Chinese, ']') => &["》", "〉", "】"],
-        (Language::Chinese, '<') => &["《", "〈"],
-        (Language::Chinese, '>') => &["》", "〉"],
-        _ => &[],
-    };
-    let raw = typed.to_string();
-    let mapped = map.map_char(typed);
-    if typographic.is_empty() && mapped == raw {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
+/// - Brackets, quotes and every ASCII symbol: [`symbol_candidates`]
+///   (full-width first, half-width second, plus extras: Japanese `[` →
+///   「 『 【 ［ `[`, `<` → ＜ 〈 《, `/` → ／ ・, ...).
+/// - `,` `.` and Chinese `\`: what the punctuation map gives, then the
+///   raw key.
+pub fn conversion_alternatives(lang: Language, map: &PunctMap, typed: char) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let push = |s: &str, out: &mut Vec<String>| {
         if !s.is_empty() && !out.iter().any(|x| x == s) {
             out.push(s.to_string());
         }
     };
-    let customized = custom.contains_key(&raw);
-    let bracket = matches!(typed, '[' | ']' | '<' | '>');
-    if customized || bracket {
-        push(&mapped, &mut out);
-        for t in typographic {
-            push(t, &mut out);
+    let raw = typed.to_string();
+    let mapped = map.map_char(typed);
+    match symbol_candidates(lang, typed) {
+        Some(list) => {
+            // A mapped key (Chinese `\` → `、`) leads.
+            if mapped != raw {
+                push(&mapped, &mut out);
+            }
+            for t in list {
+                push(t, &mut out);
+            }
+            push(&raw, &mut out);
         }
-        push(&raw, &mut out);
-    } else {
-        for t in typographic {
-            push(t, &mut out);
+        None => {
+            if mapped == raw {
+                return Vec::new();
+            }
+            push(&mapped, &mut out);
+            push(&raw, &mut out);
         }
-        push(&mapped, &mut out);
-        push(&raw, &mut out);
     }
     out
 }
 
 /// The ASCII key a punctuation surface was typed as, if it is one we
-/// offer typographic alternatives for.
+/// offer alternatives for.
 pub fn typed_punct_key(surface: &str, map: &PunctMap) -> Option<char> {
     let mut it = surface.chars();
     let c = it.next()?;
     if it.next().is_some() {
         return None;
     }
-    if matches!(c, '(' | ')' | '[' | ']' | '!' | '?' | ':' | ';' | '<' | '>') {
+    // `,` `.` are found through the map below (a decimal point typed as
+    // `.` stays as it is).
+    if c.is_ascii_punctuation() && !matches!(c, ',' | '.') {
         return Some(c);
     }
     for (k, v) in map.rules() {
@@ -444,14 +411,13 @@ pub fn typed_punct_key(surface: &str, map: &PunctMap) -> Option<char> {
         }
     }
     Some(match c {
-        '（' => '(',
-        '）' => ')',
-        '「' | '『' | '【' | '《' | '〈' | '“' | '［' => '[',
-        '」' | '』' | '】' | '》' | '〉' | '”' | '］' => ']',
-        '！' => '!',
-        '？' => '?',
-        '：' => ':',
-        '；' => ';',
+        '「' | '『' | '【' | '《' | '〈' => '[',
+        '」' | '』' | '】' | '》' | '〉' => ']',
+        '“' | '”' => '"',
+        '‘' | '’' => '\'',
+        '￥' => '\\',
+        // Full-width forms ！..～ are the ASCII ! .. ~ plus 0xFEE0.
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0)?,
         _ => return None,
     })
 }
@@ -463,6 +429,8 @@ pub fn paired_closer(open: &str) -> Option<&'static str> {
         "（" => "）",
         "[" => "]",
         "［" => "］",
+        "{" => "}",
+        "｛" => "｝",
         "「" => "」",
         "『" => "』",
         "【" => "】",
@@ -471,13 +439,20 @@ pub fn paired_closer(open: &str) -> Option<&'static str> {
         "“" => "”",
         "‘" => "’",
         "<" => ">",
+        "＜" => "＞",
         _ => return None,
     })
 }
 
-/// True if `typed` is a closing punctuation key that may follow a pair.
+/// True if `typed` is a closing bracket key that may follow a pair.
 pub fn is_closer_key(typed: char) -> bool {
-    matches!(typed, ')' | ']' | '>')
+    matches!(typed, ')' | ']' | '>' | '}')
+}
+
+/// True for the quote keys, which open or close depending on what came
+/// before.
+pub fn is_quote_key(typed: char) -> bool {
+    matches!(typed, '"' | '\'')
 }
 
 /// Merge typographic alternatives into a phrase's candidates.
@@ -572,15 +547,17 @@ pub fn is_punct_char(c: char) -> bool {
         || ('\u{FF5B}'..='\u{FF5E}').contains(&c)
 }
 
-/// Japanese typographic extras included in the non-default typographic
-/// presets (exported so docs and the settings screen can list them).
-pub fn ja_typographic_extras() -> &'static [(&'static str, &'static str)] {
-    JA_EXTRAS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn alts(lang: Language, map: &PunctMap, c: char) -> Vec<String> {
+        conversion_alternatives(lang, map, c)
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
 
     #[test]
     fn default_ja_matches_kana_tables() {
@@ -595,22 +572,59 @@ mod tests {
     }
 
     #[test]
-    fn default_zh_pairs_are_the_historical_table() {
+    fn tables_leave_brackets_and_symbols_raw() {
+        // Typed brackets and `~` are not converted by the kana tables.
+        for t in [KanaTable::gogyo(), KanaTable::romaji()] {
+            for k in ["[", "]", "~"] {
+                assert!(t.rule(k).is_none(), "{k}");
+            }
+            assert_eq!(t.convert("[](~)").to_string(), "[](~)");
+        }
+    }
+
+    #[test]
+    fn presets_cover_only_kuten() {
+        for p in [
+            JaPreset::TenMaru,
+            JaPreset::CommaMaru,
+            JaPreset::CommaDot,
+            JaPreset::Halfwidth,
+        ] {
+            let keys: Vec<_> = p.pairs().iter().map(|(k, _)| *k).collect();
+            assert_eq!(keys, [",", "."], "{p:?}");
+        }
+        for p in [ZhPreset::Fullwidth, ZhPreset::Halfwidth] {
+            let keys: Vec<_> = p.pairs().iter().map(|(k, _)| *k).collect();
+            assert_eq!(keys, [",", ".", "\\"], "{p:?}");
+        }
+        let m = |p: JaPreset| PunctMap::from_pairs(p.pairs());
+        assert_eq!(m(JaPreset::TenMaru).map_char(','), "、");
+        assert_eq!(m(JaPreset::CommaMaru).map_char(','), "，");
+        assert_eq!(m(JaPreset::CommaMaru).map_char('.'), "。");
+        assert_eq!(m(JaPreset::CommaDot).map_char('.'), "．");
+        assert_eq!(m(JaPreset::Halfwidth).map_char(','), ",");
+        assert_eq!(m(JaPreset::Halfwidth).map_char('.'), ".");
+        // Nothing else is mapped.
+        for c in "[](){}<>!?/@#$~:;".chars() {
+            assert_eq!(m(JaPreset::CommaMaru).map_char(c), c.to_string());
+        }
+    }
+
+    #[test]
+    fn default_zh_pairs() {
         let m = PunctMap::zh_default();
         assert_eq!(m.map_char(','), "，");
         assert_eq!(m.map_char('.'), "。");
-        assert_eq!(m.map_char('?'), "？");
-        assert_eq!(m.map_char('!'), "！");
-        assert_eq!(m.map_char(':'), "：");
-        assert_eq!(m.map_char(';'), "；");
-        assert_eq!(m.map_char('('), "（");
-        assert_eq!(m.map_char(')'), "）");
         assert_eq!(m.map_char('\\'), "、");
-        // Unmapped keys stay as typed (current behaviour).
-        assert_eq!(m.map_char('['), "[");
-        assert_eq!(m.map_char('~'), "~");
-        assert_eq!(m.map_char('/'), "/");
-        assert_eq!(m.map_char('a'), "a");
+        // Everything else stays as typed; it is a conversion candidate.
+        for c in "?!:;()[]<>~/a".chars() {
+            assert_eq!(m.map_char(c), c.to_string(), "{c}");
+        }
+    }
+
+    #[test]
+    fn zh_quotes_preset_is_still_read() {
+        assert_eq!(ZhPreset::parse("quotes").unwrap(), ZhPreset::Fullwidth);
     }
 
     #[test]
@@ -639,12 +653,24 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_keys() {
+        assert!(is_punctuation_key("ja", ","));
+        assert!(is_punctuation_key("zh", "."));
+        assert!(is_punctuation_key("zh", "\\"));
+        assert!(!is_punctuation_key("ja", "\\"));
+        for k in ["[", "]", "(", "!", "/", "<", "~", "\"", "a"] {
+            assert!(!is_punctuation_key("ja", k), "{k}");
+            assert!(!is_punctuation_key("zh", k), "{k}");
+        }
+    }
+
+    #[test]
     fn overlay_replaces_table_rules() {
         let mut t = KanaTable::gogyo();
         let m = PunctMap::from_pairs(&[(",", "，"), (".", "。")]);
         m.overlay_table(&mut t);
         assert_eq!(t.convert("ha,").to_string(), "か，");
-        assert_eq!(t.convert("[ha]").to_string(), "「か」");
+        assert_eq!(t.convert("[ha]").to_string(), "[か]");
     }
 
     #[test]
@@ -654,6 +680,21 @@ mod tests {
         assert_eq!(t.convert("ha,.").to_string(), "か,.");
         assert_eq!(t.convert("[ha]").to_string(), "[か]");
         assert_eq!(t.convert("z/").to_string(), "・");
+        // `-` is still ー in Japanese.
+        assert_eq!(t.convert("ha-").to_string(), "かー");
+    }
+
+    #[test]
+    fn overlay_neutralizes_old_bracket_rules_of_installed_tables() {
+        // A copy of the table from before 0.8.0.
+        let mut t = KanaTable::parse("[\t「\n]\t」\n~\t〜\nz[\t『\n").unwrap();
+        PunctMap::ja_default().overlay_table(&mut t);
+        assert_eq!(t.convert("[]~").to_string(), "[]~");
+        assert_eq!(t.convert("z[").to_string(), "『");
+        // A deliberate custom rule is kept.
+        let mut t = KanaTable::parse("[\t『\n").unwrap();
+        PunctMap::ja_default().overlay_table(&mut t);
+        assert_eq!(t.convert("[").to_string(), "『");
     }
 
     #[test]
@@ -670,38 +711,6 @@ mod tests {
     }
 
     #[test]
-    fn ja_presets_map_ascii_brackets_to_kagi_kakko() {
-        for p in [JaPreset::TenMaru, JaPreset::CommaMaru, JaPreset::CommaDot] {
-            let m = PunctMap::from_pairs(p.pairs());
-            assert_eq!(m.map_char('['), "「", "{p:?}");
-            assert_eq!(m.map_char(']'), "」", "{p:?}");
-        }
-        let half = PunctMap::from_pairs(JaPreset::Halfwidth.pairs());
-        assert_eq!(half.map_char('['), "[");
-        assert_eq!(half.map_char(']'), "]");
-        // Chinese fullwidth leaves [ ] alone; the quotes preset maps them
-        // to “”. 【】 is not part of the existing Chinese design.
-        assert_eq!(PunctMap::zh_default().map_char('['), "[");
-        assert_eq!(PunctMap::zh_default().map_char(']'), "]");
-        let quotes = PunctMap::from_pairs(ZhPreset::Quotes.pairs());
-        assert_eq!(quotes.map_char('['), "“");
-        assert_eq!(quotes.map_char(']'), "”");
-    }
-
-    #[test]
-    fn custom_can_override_japanese_brackets() {
-        let m = PunctMap::build(
-            "ja",
-            JaPreset::TenMaru.pairs(),
-            &BTreeMap::from([("[".into(), "『".into()), ("]".into(), "』".into())]),
-        )
-        .unwrap();
-        assert_eq!(m.map_char('['), "『");
-        assert_eq!(m.map_char(']'), "』");
-        assert_eq!(m.map_char(','), "、");
-    }
-
-    #[test]
     fn preset_parse_roundtrip() {
         for p in [
             JaPreset::TenMaru,
@@ -711,7 +720,7 @@ mod tests {
         ] {
             assert_eq!(JaPreset::parse(p.as_toml()).unwrap(), p);
         }
-        for p in [ZhPreset::Fullwidth, ZhPreset::Halfwidth, ZhPreset::Quotes] {
+        for p in [ZhPreset::Fullwidth, ZhPreset::Halfwidth] {
             assert_eq!(ZhPreset::parse(p.as_toml()).unwrap(), p);
         }
         assert!(JaPreset::parse("nope").is_err());
@@ -719,70 +728,136 @@ mod tests {
     }
 
     #[test]
-    fn paren_conversion_prefers_fullwidth_then_halfwidth() {
+    fn full_width_then_half_width_for_pairs_and_marks() {
         for lang in [Language::Japanese, Language::Chinese] {
-            for (preset_pairs, custom) in [
-                (JaPreset::TenMaru.pairs(), BTreeMap::new()),
-                (JaPreset::Halfwidth.pairs(), BTreeMap::new()),
+            let map = PunctMap::from_pairs(&[]);
+            for (raw, wide) in [
+                ('(', "（"),
+                (')', "）"),
+                ('!', "！"),
+                ('?', "？"),
+                (':', "："),
+                (';', "；"),
+                ('{', "｛"),
+                ('}', "｝"),
+                ('@', "＠"),
+                ('#', "＃"),
+                ('$', "＄"),
+                ('%', "％"),
+                ('&', "＆"),
+                ('*', "＊"),
+                ('+', "＋"),
+                ('=', "＝"),
+                ('^', "＾"),
+                ('_', "＿"),
+                ('|', "｜"),
+                ('`', "｀"),
+                ('-', "－"),
             ] {
-                let map = PunctMap::from_pairs(preset_pairs);
-                // Chinese maps: use zh presets for Chinese.
-                let map = if lang == Language::Chinese {
-                    PunctMap::from_pairs(ZhPreset::Fullwidth.pairs())
-                } else {
-                    map
-                };
-                let alts = conversion_alternatives(lang, &map, &custom, '(');
-                assert_eq!(alts[0], "（", "{lang:?}");
-                assert!(alts.contains(&"(".to_string()), "{alts:?}");
-                let close = conversion_alternatives(lang, &map, &custom, ')');
-                assert_eq!(close[0], "）", "{lang:?}");
-                assert!(close.contains(&")".to_string()));
+                assert_eq!(
+                    alts(lang, &map, raw),
+                    strs(&[wide, &raw.to_string()]),
+                    "{lang:?} {raw}"
+                );
             }
         }
-        // A custom override comes first.
-        let mut custom = BTreeMap::new();
-        custom.insert("(".into(), "(".into());
-        let map = PunctMap::from_pairs(JaPreset::Halfwidth.pairs());
-        let alts = conversion_alternatives(Language::Japanese, &map, &custom, '(');
-        assert_eq!(alts[0], "(");
-        assert!(alts.contains(&"（".to_string()));
     }
 
     #[test]
-    fn japanese_brackets_keep_mapped_first_and_offer_raw() {
+    fn slash_adds_nakaguro() {
         let map = PunctMap::ja_default();
-        let alts = conversion_alternatives(Language::Japanese, &map, &BTreeMap::new(), '[');
-        assert_eq!(alts[0], "「");
-        assert!(alts.contains(&"[".to_string()));
-        assert!(alts.contains(&"『".to_string()));
-        assert!(alts.contains(&"【".to_string()));
-        let close = conversion_alternatives(Language::Japanese, &map, &BTreeMap::new(), ']');
-        assert_eq!(close[0], "」");
-        assert!(close.contains(&"]".to_string()));
-        assert!(close.contains(&"』".to_string()));
-        assert!(close.contains(&"】".to_string()));
+        for lang in [Language::Japanese, Language::Chinese] {
+            assert_eq!(alts(lang, &map, '/'), strs(&["／", "・", "/"]));
+        }
     }
 
     #[test]
-    fn chinese_brackets_offer_guillemets_and_raw() {
+    fn angle_brackets() {
+        let ja = PunctMap::ja_default();
+        let zh = PunctMap::zh_default();
+        assert_eq!(
+            alts(Language::Japanese, &ja, '<'),
+            strs(&["＜", "〈", "《", "<"])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja, '>'),
+            strs(&["＞", "〉", "》", ">"])
+        );
+        assert_eq!(
+            alts(Language::Chinese, &zh, '<'),
+            strs(&["《", "〈", "＜", "<"])
+        );
+        assert_eq!(
+            alts(Language::Chinese, &zh, '>'),
+            strs(&["》", "〉", "＞", ">"])
+        );
+    }
+
+    #[test]
+    fn japanese_square_brackets_start_with_kagi_kakko() {
+        let map = PunctMap::ja_default();
+        assert_eq!(
+            alts(Language::Japanese, &map, '['),
+            strs(&["「", "『", "【", "［", "["])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &map, ']'),
+            strs(&["」", "』", "】", "］", "]"])
+        );
+    }
+
+    #[test]
+    fn chinese_square_brackets_keep_the_old_order() {
         let map = PunctMap::zh_default();
-        let alts = conversion_alternatives(Language::Chinese, &map, &BTreeMap::new(), '[');
-        assert_eq!(alts[0], "[", "fullwidth default leaves [ as is");
-        assert_eq!(&alts[1..], &["《".to_string(), "〈".into(), "【".into()]);
-        let quotes = PunctMap::from_pairs(ZhPreset::Quotes.pairs());
-        let alts = conversion_alternatives(Language::Chinese, &quotes, &BTreeMap::new(), '[');
-        assert_eq!(alts[0], "“");
-        assert!(alts.contains(&"《".to_string()));
-        assert!(alts.contains(&"〈".to_string()));
-        assert!(alts.contains(&"【".to_string()));
-        assert!(alts.contains(&"[".to_string()));
-        let close = conversion_alternatives(Language::Chinese, &quotes, &BTreeMap::new(), ']');
-        assert_eq!(close[0], "”");
-        assert!(close.contains(&"》".to_string()));
-        assert!(close.contains(&"〉".to_string()));
-        assert!(close.contains(&"】".to_string()));
-        assert!(close.contains(&"]".to_string()));
+        let open = alts(Language::Chinese, &map, '[');
+        assert_eq!(&open[..4], &strs(&["[", "《", "〈", "【"])[..]);
+        assert!(open.contains(&"［".to_string()));
+        let close = alts(Language::Chinese, &map, ']');
+        assert_eq!(&close[..4], &strs(&["]", "》", "〉", "】"])[..]);
+    }
+
+    #[test]
+    fn tilde_quotes_backslash() {
+        let ja = PunctMap::ja_default();
+        let zh = PunctMap::zh_default();
+        assert_eq!(alts(Language::Japanese, &ja, '~'), strs(&["〜", "～", "~"]));
+        assert_eq!(alts(Language::Chinese, &zh, '~'), strs(&["～", "〜", "~"]));
+        assert_eq!(
+            alts(Language::Japanese, &ja, '"'),
+            strs(&["“", "”", "＂", "\""])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja, '\''),
+            strs(&["‘", "’", "＇", "'"])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja, '\\'),
+            strs(&["＼", "￥", "\\"])
+        );
+        // Chinese `\` is 、 by the punctuation map, and stays first.
+        assert_eq!(
+            alts(Language::Chinese, &zh, '\\'),
+            strs(&["、", "＼", "\\"])
+        );
+        let half = PunctMap::from_pairs(ZhPreset::Halfwidth.pairs());
+        assert_eq!(alts(Language::Chinese, &half, '\\'), strs(&["＼", "\\"]));
+    }
+
+    #[test]
+    fn kuten_candidates_follow_the_map() {
+        let map = PunctMap::ja_default();
+        assert_eq!(alts(Language::Japanese, &map, ','), strs(&["、", ","]));
+        assert_eq!(alts(Language::Japanese, &map, '.'), strs(&["。", "."]));
+        let half = PunctMap::from_pairs(JaPreset::Halfwidth.pairs());
+        assert!(alts(Language::Japanese, &half, ',').is_empty());
+    }
+
+    #[test]
+    fn letters_and_digits_have_no_candidates() {
+        let map = PunctMap::ja_default();
+        for c in "az09AZ".chars() {
+            assert!(alts(Language::Japanese, &map, c).is_empty());
+        }
     }
 
     #[test]
@@ -792,17 +867,27 @@ mod tests {
         assert_eq!(typed_punct_key("[", &map), Some('['));
         assert_eq!(typed_punct_key("（", &map), Some('('));
         assert_eq!(typed_punct_key("《", &map), Some('['));
+        assert_eq!(typed_punct_key("、", &map), Some(','));
+        assert_eq!(typed_punct_key("＄", &map), Some('$'));
+        assert_eq!(typed_punct_key("／", &map), Some('/'));
+        assert_eq!(typed_punct_key("“", &map), Some('"'));
+        assert_eq!(typed_punct_key("@", &map), Some('@'));
+        assert_eq!(typed_punct_key("あ", &map), None);
         assert_eq!(paired_closer("《"), Some("》"));
         assert_eq!(paired_closer("「"), Some("」"));
+        assert_eq!(paired_closer("｛"), Some("｝"));
+        assert_eq!(paired_closer("＜"), Some("＞"));
     }
 
     #[test]
-    fn bang_question_colon_semicolon_fullwidth_first() {
-        let map = PunctMap::ja_default();
-        for (raw, wide) in [('!', "！"), ('?', "？"), (':', "："), (';', "；")] {
-            let alts = conversion_alternatives(Language::Japanese, &map, &BTreeMap::new(), raw);
-            assert_eq!(alts[0], wide, "{raw}");
-            assert!(alts.contains(&raw.to_string()));
+    fn learnable_symbols() {
+        for c in "([{<!?/@#$%&*+=~^_|`:;'\"\\-".chars() {
+            assert!(is_learnable_symbol(c), "{c}");
         }
+        // Closers follow their opener; , . are the punctuation setting.
+        for c in ")]}>,.a1".chars() {
+            assert!(!is_learnable_symbol(c), "{c}");
+        }
+        assert_eq!(symbol_reading('['), "sym:[");
     }
 }

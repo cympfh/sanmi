@@ -83,6 +83,12 @@ impl KanaTable {
         );
     }
 
+    /// Removes a rule (the key is then typed as it is). Prefixes of longer
+    /// rules stay.
+    pub fn remove(&mut self, input: &str) {
+        self.rules.remove(input);
+    }
+
     /// The bundled gogyo table.
     pub fn gogyo() -> Self {
         Self::parse(GOGYO_TSV).expect("bundled gogyo table is valid")
@@ -620,7 +626,8 @@ mod tests {
     #[test]
     fn gogyo_symbols_emit_directly() {
         assert_eq!(gogyo("-"), "ー");
-        assert_eq!(gogyo("[ha]"), "「か」");
+        assert_eq!(gogyo("[ha]"), "[か]");
+        assert_eq!(gogyo("z[z]"), "『』");
     }
 
     #[test]
@@ -703,7 +710,7 @@ mod tests {
     #[test]
     fn romaji_symbols() {
         assert_eq!(romaji("ra-men"), "らーめn");
-        assert_eq!(romaji("[a],."), "「あ」、。");
+        assert_eq!(romaji("[a],."), "[あ]、。");
         assert_eq!(romaji("z/"), "・");
     }
 

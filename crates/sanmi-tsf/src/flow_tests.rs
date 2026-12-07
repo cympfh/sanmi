@@ -1205,14 +1205,14 @@ fn punctuation_preset_is_applied_in_the_document() {
 }
 
 #[test]
-fn japanese_brackets_become_kagi_kakko() {
+fn japanese_brackets_are_typed_raw_and_convert_to_kagi_kakko() {
     let mut i = ime_with(
         "display_default = \"kana\"\n\
          [layout.japanese]\n\
          table = \"builtin:romaji\"\n",
     );
     i.typ("[kanji]");
-    i.assert_doc("", Some("「かんじ」"));
+    i.assert_doc("", Some("[かんじ]"));
     i.ctrl('j');
     i.assert_doc("", Some("「漢字」"));
     i.key(Key::Enter);
@@ -1226,17 +1226,33 @@ fn japanese_brackets_become_kagi_kakko() {
     i.key(Key::Enter);
     i.assert_doc("「漢字」", None);
 
+    // The settings from before 0.8.0 (halfwidth preset, `[` set to 「) still
+    // load; the bracket entries are ignored.
     let mut i = ime_with(
         "display_default = \"kana\"\n\
          [layout.japanese]\n\
          table = \"builtin:romaji\"\n\
          [punctuation.ja]\n\
-         preset = \"halfwidth\"\n",
+         preset = \"halfwidth\"\n\
+         [punctuation.ja.custom]\n\
+         \"[\" = \"「\"\n\
+         \"]\" = \"」\"\n",
     );
-    i.typ("[kanji]");
-    i.assert_doc("", Some("[かんじ]"));
+    i.typ("[kanji],.");
+    i.assert_doc("", Some("[かんじ],."));
     i.ctrl('j');
-    i.assert_doc("", Some("[漢字]"));
+    i.assert_doc("", Some("「漢字」,."));
     i.key(Key::Enter);
-    i.assert_doc("[漢字]", None);
+    i.assert_doc("「漢字」,.", None);
+}
+
+#[test]
+fn symbols_convert_to_fullwidth_first() {
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    i.typ("(kanji)!");
+    i.assert_doc("", Some("(kanji)!"));
+    i.ctrl('j');
+    i.assert_doc("", Some("（漢字）！"));
+    i.key(Key::Enter);
+    i.assert_doc("（漢字）！", None);
 }

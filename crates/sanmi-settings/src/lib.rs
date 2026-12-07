@@ -990,10 +990,10 @@ mod tests {
         let mut new = old.clone();
         new.ja_punct_preset = "comma-maru".into();
         new.ja_punct_custom.insert(",".into(), "，".into());
-        new.zh_punct_preset = "quotes".into();
+        new.zh_punct_preset = "halfwidth".into();
         let out = apply(DEFAULT_TOML, &old, &new).unwrap();
         assert!(out.contains("preset = \"comma-maru\""), "{out}");
-        assert!(out.contains("preset = \"quotes\""), "{out}");
+        assert!(out.contains("preset = \"halfwidth\""), "{out}");
         assert_eq!(Model::from_toml(&out).unwrap(), new);
         Config::from_toml_str(&out, Path::new(".")).unwrap();
         // Clearing a custom key removes the line.

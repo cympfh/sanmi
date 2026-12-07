@@ -851,22 +851,68 @@ pub fn load_table(spec: &str, base_dir: &Path) -> Result<KanaTable, ConfigError>
 }
 
 fn build_punct(sec: &PunctuationSection) -> Result<PunctSettings, crate::punct::PunctError> {
+    let mut warnings = Vec::new();
     let ja_preset = match sec.ja.preset.as_deref() {
         None => JaPreset::DEFAULT,
         Some(s) => JaPreset::parse(s)?,
     };
+    if sec.zh.preset.as_deref() == Some("quotes") {
+        warnings.push(
+            "[punctuation.zh] preset \"quotes\" is no longer used (brackets are conversion \
+             candidates now); using \"fullwidth\""
+                .to_string(),
+        );
+    }
     let zh_preset = match sec.zh.preset.as_deref() {
         None => ZhPreset::DEFAULT,
         Some(s) => ZhPreset::parse(s)?,
     };
+    let ja_custom = usable_custom("ja", &sec.ja.custom, &mut warnings)?;
+    let zh_custom = usable_custom("zh", &sec.zh.custom, &mut warnings)?;
     Ok(PunctSettings {
-        ja: PunctMap::build("ja", ja_preset.pairs(), &sec.ja.custom)?,
+        ja: PunctMap::build("ja", ja_preset.pairs(), &ja_custom)?,
         ja_preset,
-        ja_custom: sec.ja.custom.clone(),
-        zh: PunctMap::build("zh", zh_preset.pairs(), &sec.zh.custom)?,
+        ja_custom,
+        zh: PunctMap::build("zh", zh_preset.pairs(), &zh_custom)?,
         zh_preset,
-        zh_custom: sec.zh.custom.clone(),
+        zh_custom,
+        warnings,
     })
+}
+
+/// The custom entries that are punctuation (`,` `.`, Chinese `\`). Entries
+/// for brackets, quotes and other symbols (from before 0.8.0, when `[`
+/// could be set to 「) are ignored with a warning. Malformed entries are
+/// still an error.
+fn usable_custom(
+    lang: &'static str,
+    custom: &std::collections::BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Result<std::collections::BTreeMap<String, String>, crate::punct::PunctError> {
+    let mut out = std::collections::BTreeMap::new();
+    for (k, v) in custom {
+        if k.chars().count() != 1 {
+            return Err(crate::punct::PunctError::CustomKey {
+                lang,
+                key: k.clone(),
+            });
+        }
+        if v.is_empty() {
+            return Err(crate::punct::PunctError::CustomValue {
+                lang,
+                key: k.clone(),
+            });
+        }
+        if crate::punct::is_punctuation_key(lang, k) {
+            out.insert(k.clone(), v.clone());
+        } else {
+            warnings.push(format!(
+                "[punctuation.{lang}.custom] {k:?} is ignored: only punctuation (, .) can be \
+                 set; brackets, quotes and symbols are conversion candidates"
+            ));
+        }
+    }
+    Ok(out)
 }
 
 impl Config {
@@ -1189,6 +1235,46 @@ mod tests {
     }
 
     #[test]
+    fn old_bracket_and_symbol_custom_entries_are_ignored() {
+        // The settings of a user who set `[` to 「 before 0.8.0.
+        let c = Config::from_toml_str(
+            "[punctuation.ja]\npreset = \"halfwidth\"\n\
+             [punctuation.ja.custom]\n\"[\" = \"「\"\n\"]\" = \"」\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.punct.ja_preset, JaPreset::Halfwidth);
+        assert!(c.punct.ja_custom.is_empty());
+        assert_eq!(c.punct.warnings.len(), 2, "{:?}", c.punct.warnings);
+        assert!(c.punct.warnings[0].contains("ignored"));
+        assert_eq!(c.punct.ja.map_char('['), "[");
+        assert_eq!(c.punct.ja.map_char(']'), "]");
+        // The preset still gives , . for 、。.
+        let table = c.layouts.japanese.table.unwrap();
+        assert_eq!(table.convert("ha,.").to_string(), "か,.");
+        assert_eq!(table.convert("[ha]").to_string(), "[か]");
+
+        // Other keys too; punctuation keys stay.
+        let c = Config::from_toml_str(
+            "[punctuation.ja.custom]\n\"(\" = \"（\"\n\"/\" = \"・\"\n\",\" = \"，\"\n\
+             [punctuation.zh.custom]\n\"[\" = \"“\"\n\"\\\\\" = \"＼\"\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(c.punct.warnings.len(), 3, "{:?}", c.punct.warnings);
+        assert_eq!(c.punct.ja.map_char(','), "，");
+        assert_eq!(c.punct.ja.map_char('('), "(");
+        assert_eq!(c.punct.zh.map_char('\\'), "＼");
+        assert_eq!(c.punct.zh.map_char('['), "[");
+        // A malformed key is still an error.
+        assert!(Config::from_toml_str(
+            "[punctuation.ja.custom]\n\"[]\" = \"「」\"\n",
+            Path::new(".")
+        )
+        .is_err());
+    }
+
+    #[test]
     fn punctuation_defaults_and_overrides() {
         let c = Config::from_toml_str("", Path::new(".")).unwrap();
         assert_eq!(c.punct.ja_preset, JaPreset::TenMaru);
@@ -1196,7 +1282,7 @@ mod tests {
         assert!(c.punct.is_default());
         let table = c.layouts.japanese.table.unwrap();
         assert_eq!(table.convert("ha,.").to_string(), "か、。");
-        assert_eq!(table.convert("[ha]").to_string(), "「か」");
+        assert_eq!(table.convert("[ha]").to_string(), "[か]");
 
         let c = Config::from_toml_str(
             "[punctuation.ja]\npreset = \"halfwidth\"\n[punctuation.zh]\npreset = \"quotes\"\n",
@@ -1204,10 +1290,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.punct.ja_preset, JaPreset::Halfwidth);
-        assert_eq!(c.punct.zh_preset, ZhPreset::Quotes);
+        // The removed "quotes" preset reads as "fullwidth", with a warning.
+        assert_eq!(c.punct.zh_preset, ZhPreset::Fullwidth);
+        assert_eq!(c.punct.warnings.len(), 1, "{:?}", c.punct.warnings);
         let table = c.layouts.japanese.table.unwrap();
         assert_eq!(table.convert("ha,.").to_string(), "か,.");
-        assert_eq!(c.punct.zh.map_char('['), "“");
+        assert_eq!(c.punct.zh.map_char('['), "[");
 
         let c = Config::from_toml_str(
             "[punctuation.ja]\npreset = \"ten-maru\"\n[punctuation.ja.custom]\n\",\" = \"，\"\n",

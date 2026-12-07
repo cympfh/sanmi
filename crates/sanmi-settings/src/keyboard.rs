@@ -522,7 +522,9 @@ mod tests {
         assert_eq!(kana_role(&g, 'a'), Some(KanaRole::Direct("あ".into())));
         assert_eq!(kana_role(&g, 'h'), Some(KanaRole::Row("か".into())));
         assert_eq!(kana_role(&g, 'h').unwrap().label(), "か行");
-        assert_eq!(kana_role(&g, '['), Some(KanaRole::Direct("「".into())));
+        assert_eq!(kana_role(&g, '-'), Some(KanaRole::Direct("ー".into())));
+        // Brackets are typed as they are (conversion candidates).
+        assert_eq!(kana_role(&g, '['), None);
         assert_eq!(kana_role(&g, '5'), None);
         let r = KanaTable::romaji();
         assert_eq!(kana_role(&r, 'a'), Some(KanaRole::Direct("あ".into())));

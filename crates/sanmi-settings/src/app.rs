@@ -188,10 +188,10 @@ fn ja_preset_label(id: &str) -> String {
 
 fn ja_preset_help(id: &str) -> &'static str {
     match id {
-        "ten-maru" => "かなテーブルと同じ対応です. 「」と 〜 も含みます. ！？などは半角のままです.",
-        "comma-maru" => "論文・公用文で使う ，。 です. ！？・：；（）も全角になります.",
-        "comma-dot" => "，． です. 括弧や ！？ などは「，。」と同じ全角です.",
-        "halfwidth" => ", . [ ] など、定番の記号を半角のままにします.",
+        "ten-maru" => "かなテーブルと同じ 、。 です.",
+        "comma-maru" => "論文・公用文で使う ，。 です.",
+        "comma-dot" => "，． です.",
+        "halfwidth" => ", . を半角のままにします.",
         _ => "",
     }
 }
@@ -199,17 +199,15 @@ fn ja_preset_help(id: &str) -> &'static str {
 fn zh_preset_label(id: &str) -> String {
     match id {
         "fullwidth" => "，。（初期値）".into(),
-        "halfwidth" => "半角".into(),
-        "quotes" => "，。 と “”《》".into(),
+        "halfwidth" => "半角 , .".into(),
         other => other.to_string(),
     }
 }
 
 fn zh_preset_help(id: &str) -> &'static str {
     match id {
-        "fullwidth" => "これまでの変換と同じです. ，。？！：；（）と、\\ は 、 になります.",
-        "halfwidth" => "定番の記号を半角のままにします.",
-        "quotes" => "全角に加え、[ ] を “” に、< > を 《》 にします.",
+        "fullwidth" => "，。 になります. \\ は 、 になります.",
+        "halfwidth" => ", . \\ を半角のままにします.",
         _ => "",
     }
 }
@@ -663,7 +661,10 @@ impl App {
         ui.heading("句読点");
         ui.add_space(4.0);
         ui.label(
-            "打った句読点は、変換キーの言語の設定で書き換わります. Ctrl+J は日本語、Ctrl+K は中国語、Ctrl+E は半角のままです. かな表示と浮き候補も、同じ対応を使います. 英語用の設定はありません.",
+            "ここで決めるのは句読点 (, と .) だけです. Ctrl+J は日本語、Ctrl+K は中国語、Ctrl+E は半角のままです. かな表示と浮き候補も、同じ対応を使います. 英語用の設定はありません.",
+        );
+        ui.label(
+            "括弧・引用符・記号 ( ) [ ] { } < > ! ? / @ # $ などは, 設定の対象ではありません. 打ったときは半角のまま入り, 変換すると候補に出ます (全角が先, 半角が次). 選んだ候補は学習され, 次から先頭に出ます.",
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -714,9 +715,11 @@ impl App {
         ui.label(RichText::new("定番").strong());
         let mut preset = self.model.zh_punct_preset.clone();
         egui::ComboBox::from_id_salt("zh-punct-preset")
-            .selected_text(zh_preset_label(&preset))
+            .selected_text(zh_preset_label(
+                ZhPreset::parse(&preset).map_or(preset.as_str(), |p| p.as_toml()),
+            ))
             .show_ui(ui, |ui| {
-                for p in [ZhPreset::Fullwidth, ZhPreset::Halfwidth, ZhPreset::Quotes] {
+                for p in [ZhPreset::Fullwidth, ZhPreset::Halfwidth] {
                     ui.selectable_value(
                         &mut preset,
                         p.as_toml().to_string(),
@@ -727,7 +730,10 @@ impl App {
         if preset != self.model.zh_punct_preset {
             self.model.zh_punct_preset = preset;
         }
-        ui.label(zh_preset_help(&self.model.zh_punct_preset));
+        ui.label(zh_preset_help(
+            ZhPreset::parse(&self.model.zh_punct_preset)
+                .map_or(self.model.zh_punct_preset.as_str(), |p| p.as_toml()),
+        ));
         let pairs = ZhPreset::parse(&self.model.zh_punct_preset)
             .map(|p| p.pairs())
             .unwrap_or(ZhPreset::DEFAULT.pairs());
@@ -738,7 +744,10 @@ impl App {
     }
 
     fn custom_punct_table(&mut self, ui: &mut egui::Ui, japanese: bool) {
-        let rows: Vec<(String, String)> = if japanese {
+        let lang = if japanese { "ja" } else { "zh" };
+        // Only punctuation keys are used. Old entries for brackets and
+        // symbols stay in the file until removed here, and are ignored.
+        let all: Vec<(String, String)> = if japanese {
             self.model
                 .ja_punct_custom
                 .iter()
@@ -751,6 +760,9 @@ impl App {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         };
+        let (rows, ignored): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(k, _)| sanmi_engine::punct::is_punctuation_key(lang, k));
         let mut drop: Option<String> = None;
         let mut edits: Vec<(String, String)> = Vec::new();
         egui::Grid::new(if japanese {
@@ -807,7 +819,7 @@ impl App {
                     .hint_text("，"),
             );
         });
-        let key_ok = self.punct_key.chars().count() == 1;
+        let key_ok = sanmi_engine::punct::is_punctuation_key(lang, &self.punct_key);
         let val_ok = !self.punct_value.is_empty();
         if ui
             .add_enabled(key_ok && val_ok, egui::Button::new("追加"))
@@ -822,7 +834,36 @@ impl App {
             self.punct_key.clear();
             self.punct_value.clear();
         }
-        ui.label("キーは1文字です. 空の出力は使えません.");
+        ui.label(if japanese {
+            "キーは , か . です. 空の出力は使えません."
+        } else {
+            "キーは , . \\ のどれかです. 空の出力は使えません."
+        });
+        if !ignored.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "括弧や記号の古い設定が {} 件あります ({}). 使われないので, 消して構いません.",
+                    ignored.len(),
+                    ignored
+                        .iter()
+                        .map(|(k, _)| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ))
+                .small(),
+            );
+            if ui.button("古い設定を消す").clicked() {
+                let custom = if japanese {
+                    &mut self.model.ja_punct_custom
+                } else {
+                    &mut self.model.zh_punct_custom
+                };
+                for (k, _) in &ignored {
+                    custom.remove(k);
+                }
+            }
+        }
     }
 
     /// The history file next to the settings file.
