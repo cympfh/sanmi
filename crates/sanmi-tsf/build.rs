@@ -16,15 +16,21 @@ fn main() {
     }
     let ico = ico.canonicalize().expect("assets/icon/sanmi.ico");
     // The input mode icons of the taskbar indicator (ids in `src/mode.rs`).
-    let modes: Vec<(u16, std::path::PathBuf)> =
-        [(102, "ja"), (103, "zh"), (104, "en"), (105, "off")]
-            .into_iter()
-            .map(|(id, name)| {
-                let p = manifest_dir.join(format!("../../assets/icon/mode-{name}.ico"));
-                println!("cargo:rerun-if-changed={}", p.display());
-                (id, p.canonicalize().expect("assets/icon/mode-*.ico"))
-            })
-            .collect();
+    let modes: Vec<(u16, std::path::PathBuf)> = [
+        (102, "ja"),
+        (103, "zh"),
+        (104, "en"),
+        (105, "off-ja"),
+        (106, "off-zh"),
+        (107, "off-en"),
+    ]
+    .into_iter()
+    .map(|(id, name)| {
+        let p = manifest_dir.join(format!("../../assets/icon/mode-{name}.ico"));
+        println!("cargo:rerun-if-changed={}", p.display());
+        (id, p.canonicalize().expect("assets/icon/mode-*.ico"))
+    })
+    .collect();
     let extra: Vec<(u16, &std::path::Path)> =
         modes.iter().map(|(i, p)| (*i, p.as_path())).collect();
     win32_versioninfo::compile(&win32_versioninfo::VersionResource {

@@ -769,6 +769,9 @@ pub struct Config {
     /// `[keys] toggle_ime`: the keys that turn the IME on and off. Not part
     /// of [`Bindings`]: the text service handles them before the engine.
     pub toggle_ime: Vec<KeySpec>,
+    /// The first `toggle_ime` key as written in the settings (for the
+    /// taskbar tooltip). `None` when no key is bound.
+    pub toggle_ime_label: Option<String>,
 }
 
 impl Default for Config {
@@ -976,6 +979,7 @@ impl Config {
                 crate::smart::DEFAULT_MODE_BIAS
             },
             toggle_ime,
+            toggle_ime_label: file.keys.toggle_ime.first().cloned(),
         })
     }
 
@@ -1015,6 +1019,7 @@ mod tests {
             .any(|k| k.matches(&KeyEvent::new(Key::Space, Modifiers::shift()))));
         // It is not a conversion binding: the engine never sees it as one.
         assert_eq!(c.bindings.lookup(&KeyEvent::new(Key::Space, ctrl)), None);
+        assert_eq!(c.toggle_ime_label.as_deref(), Some("Ctrl+Space"));
 
         let c = Config::from_toml_str(
             "[keys]\ntoggle_ime = [\"F13\", \"Ctrl+`\"]\n",
@@ -1026,6 +1031,7 @@ mod tests {
         // Empty list: no toggle key at all.
         let c = Config::from_toml_str("[keys]\ntoggle_ime = []\n", Path::new(".")).unwrap();
         assert!(c.toggle_ime.is_empty());
+        assert_eq!(c.toggle_ime_label, None);
         // A bad spec is an error.
         assert!(
             Config::from_toml_str("[keys]\ntoggle_ime = [\"Ctrl+Nope\"]\n", Path::new("."))

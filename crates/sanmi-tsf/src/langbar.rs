@@ -57,6 +57,8 @@ pub struct LangBarButton {
     follow_mode: StaCell<bool>,
     /// The keyboard is open (the IME is on). False: the "off" icon.
     open: StaCell<bool>,
+    /// The first `toggle_ime` key, named by the tooltip while off.
+    toggle_key: StaCell<Option<String>>,
     /// The mode icon this button last told the shell about.
     shown: StaCell<Indicator>,
 }
@@ -67,6 +69,7 @@ impl LangBarButton {
             sink: StaCell::new(None),
             follow_mode: StaCell::new(follow_mode),
             open: StaCell::new(true),
+            toggle_key: StaCell::new(None),
             shown: StaCell::new(Indicator::Mark),
         };
         *button.shown.borrow_mut() = button.current();
@@ -98,6 +101,23 @@ impl LangBarButton {
         }
     }
 
+    /// Follows the setting (`[keys] toggle_ime`); the tooltip names it.
+    pub fn set_toggle_key(&self, key: Option<String>) {
+        if *self.toggle_key.borrow() != key {
+            *self.toggle_key.borrow_mut() = key;
+            if !*self.open.borrow() {
+                self.notify_tooltip();
+            }
+        }
+    }
+
+    fn notify_tooltip(&self) {
+        let sink = self.sink.borrow().clone();
+        if let Some(sink) = sink {
+            let _ = unsafe { sink.OnUpdate(TF_LBI_TOOLTIP | TF_LBI_TEXT) };
+        }
+    }
+
     fn current(&self) -> Indicator {
         Indicator::of(
             *self.open.borrow(),
@@ -107,7 +127,7 @@ impl LangBarButton {
     }
 
     fn tooltip(&self) -> String {
-        self.current().label()
+        self.current().label(self.toggle_key.borrow().as_deref())
     }
 
     fn notify(&self) {

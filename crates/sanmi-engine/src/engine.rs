@@ -137,6 +137,7 @@ pub struct Engine {
     layouts: Layouts,
     bindings: Bindings,
     toggle_ime: Vec<KeySpec>,
+    toggle_ime_label: Option<String>,
     display_default: DisplayMode,
     shift_preview: bool,
     hint: HintMode,
@@ -401,6 +402,7 @@ impl Engine {
             layouts: config.layouts,
             bindings: config.bindings,
             toggle_ime: config.toggle_ime,
+            toggle_ime_label: config.toggle_ime_label,
             display_default: config.display_default,
             shift_preview: config.shift_preview,
             hint: config.hint,
@@ -692,6 +694,7 @@ impl Engine {
         self.layouts = config.layouts;
         self.bindings = config.bindings;
         self.toggle_ime = config.toggle_ime;
+        self.toggle_ime_label = config.toggle_ime_label;
         self.display_default = config.display_default;
         self.shift_preview = config.shift_preview;
         self.hint = config.hint;
@@ -709,6 +712,11 @@ impl Engine {
     /// IME is off it is the only key it looks at.
     pub fn is_toggle_ime(&self, ev: &KeyEvent) -> bool {
         self.toggle_ime.iter().any(|spec| spec.matches(ev))
+    }
+
+    /// The first `toggle_ime` key, as written in the settings.
+    pub fn toggle_ime_label(&self) -> Option<&str> {
+        self.toggle_ime_label.as_deref()
     }
 
     pub fn layouts(&self) -> &Layouts {
