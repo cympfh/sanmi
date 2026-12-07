@@ -1,4 +1,4 @@
-//! The visual keyboard behind 「キーの置き換え」.
+//! The visual keyboard behind 「キー配列」.
 //!
 //! Platform independent (tested on Linux): the key rows of a US keyboard and
 //! of a US-layout HHKB, and the edits the screen makes to a language's remap

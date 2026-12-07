@@ -37,6 +37,9 @@ mod service;
 mod settings;
 #[cfg(windows)]
 mod sta;
+// The menu is built into the language-bar button (Windows). On Linux only the tests use it.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod tray_menu;
 
 #[cfg(test)]
 mod version_tests {
