@@ -6,6 +6,14 @@
 
 ## [未リリース]
 
+## [0.10.0] - 2026-12-07
+
+### 変更
+
+- タスクバーのモードアイコンの左クリックを、設定画面を開くのではなく、IME のオン・オフにした。Ctrl+Space（`[keys] toggle_ime`）と同じで、オフにするときは表示のまま確定する。アイコンは 0.9.1 と同じく、オフなら今のモードの字が灰色になり、赤い × の印が付く。
+- 右クリックのメニューを次の並びにした。「IME をオフにする / オンにする」（今の状態に合わせ、設定したトグルキーがあれば括弧に出す）、あ / 中 / A のモード（今のモードに印が付く。選ぶと、最後に変換した言語として覚え、スマート変換がそちらに寄る）、区切り、「設定...」（これまで左クリックで開いていた設定画面）、「config.toml を開く」、区切り、灰色の `sanmi <バージョン>`。
+- ツールチップは、今の状態のあとに「左クリックでオン・オフ、右クリックでメニュー」と書く。
+
 ## [0.9.1] - 2026-12-07
 
 ### 変更
@@ -166,7 +174,11 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.7.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/cympfh/sanmi/releases/tag/v0.10.0
+[0.9.1]: https://github.com/cympfh/sanmi/releases/tag/v0.9.1
+[0.9.0]: https://github.com/cympfh/sanmi/releases/tag/v0.9.0
+[0.8.0]: https://github.com/cympfh/sanmi/releases/tag/v0.8.0
 [0.7.0]: https://github.com/cympfh/sanmi/releases/tag/v0.7.0
 [0.6.0]: https://github.com/cympfh/sanmi/releases/tag/v0.6.0
 [0.5.1]: https://github.com/cympfh/sanmi/releases/tag/v0.5.1

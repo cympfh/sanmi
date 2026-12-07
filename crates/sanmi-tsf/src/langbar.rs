@@ -9,17 +9,20 @@
 //! icon now shows the language of the last conversion (あ / 中 / A, see
 //! [`crate::mode`]).
 //!
-//! A click opens the settings. Right clicking calls
+//! A left click toggles the IME on and off (the same as the
+//! `[keys] toggle_ime` key). Right clicking calls
 //! `OnClick(TF_LBI_CLK_RIGHT)` (`InitMenu` is not used there), so the menu
-//! is shown here with `TrackPopupMenu`. Its commands only start other
-//! programs: the settings screen (`sanmi-settings.exe` next to the DLL) or
-//! Notepad on the settings file. No window of ours runs inside the app.
+//! is shown here with `TrackPopupMenu`. The classic floating language bar
+//! still uses `InitMenu` / `OnMenuSelect`. The menu can toggle the IME,
+//! pick the last-conversion mode (あ / 中 / A), or start other programs:
+//! the settings screen (`sanmi-settings.exe` next to the DLL) or Notepad
+//! on the settings file. No window of ours runs inside the app.
 //!
 //! With `[taskbar] mode_indicator = false` the mode icon stays the sanmi mark.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use windows::core::{
     implement, ComObject, Interface, Ref, Result, BOOL, BSTR, GUID, HRESULT, PCWSTR,
@@ -40,12 +43,10 @@ use crate::globals::{module, module_path, wide_z, CLSID_SANMI, IDI_SANMI, SERVIC
 use crate::mode::{Indicator, Mode};
 use crate::settings;
 use crate::sta::StaCell;
+use crate::tray_menu::{self, MenuCommand, MenuEntry};
 
 const CONNECT_E_CANNOTCONNECT: HRESULT = HRESULT(0x8004_0202_u32 as i32);
 const CONNECT_E_NOCONNECTION: HRESULT = HRESULT(0x8004_0200_u32 as i32);
-
-const CMD_SETTINGS: u32 = 1;
-const CMD_OPEN_CONFIG: u32 = 2;
 
 /// Title of the settings window (to bring an open one to the front).
 const SETTINGS_TITLE: &str = "sanmi 設定";
@@ -59,6 +60,8 @@ pub struct LangBarButton {
     open: StaCell<bool>,
     /// The first `toggle_ime` key, named by the tooltip while off.
     toggle_key: StaCell<Option<String>>,
+    /// Turns the IME on or off (the text service's `toggle_ime`).
+    on_toggle: StaCell<Option<Arc<dyn Fn()>>>,
     /// The mode icon this button last told the shell about.
     shown: StaCell<Indicator>,
 }
@@ -70,6 +73,7 @@ impl LangBarButton {
             follow_mode: StaCell::new(follow_mode),
             open: StaCell::new(true),
             toggle_key: StaCell::new(None),
+            on_toggle: StaCell::new(None),
             shown: StaCell::new(Indicator::Mark),
         };
         *button.shown.borrow_mut() = button.current();
@@ -99,6 +103,12 @@ impl LangBarButton {
             *self.open.borrow_mut() = open;
             self.notify();
         }
+    }
+
+    /// The action for a left click (and the menu's on/off item). Cleared
+    /// on deactivation so the text service is not kept alive by the button.
+    pub fn set_on_toggle(&self, f: Option<Arc<dyn Fn()>>) {
+        *self.on_toggle.borrow_mut() = f;
     }
 
     /// Follows the setting (`[keys] toggle_ime`); the tooltip names it.
@@ -139,6 +149,36 @@ impl LangBarButton {
         let sink = self.sink.borrow().clone();
         if let Some(sink) = sink {
             let _ = unsafe { sink.OnUpdate(TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_TEXT) };
+        }
+    }
+
+    fn menu_entries(&self) -> Vec<MenuEntry> {
+        tray_menu::entries(
+            *self.open.borrow(),
+            shared_mode(),
+            self.toggle_key.borrow().as_deref(),
+            env!("SANMI_VERSION"),
+        )
+    }
+
+    fn toggle(&self) {
+        let f = self.on_toggle.borrow().clone();
+        if let Some(f) = f {
+            f();
+        }
+    }
+
+    fn run_command(&self, cmd: u32) {
+        match tray_menu::command(cmd) {
+            Some(MenuCommand::Toggle) => self.toggle(),
+            Some(MenuCommand::SetMode(mode)) => self.note_mode(mode),
+            Some(MenuCommand::Settings) => open_settings(),
+            Some(MenuCommand::OpenConfig) => {
+                if let Some(path) = settings::candidates().into_iter().next() {
+                    shell_open("notepad.exe", Some(&format!("\"{}\"", path.display())));
+                }
+            }
+            None => {}
         }
     }
 }
@@ -257,11 +297,11 @@ impl ITfLangBarItem_Impl for LangBarButton_Impl {
 impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
     fn OnClick(&self, click: TfLBIClick, pt: &POINT, _area: *const RECT) -> Result<()> {
         if click == TF_LBI_CLK_RIGHT {
-            if let Some(cmd) = popup_menu(*pt) {
-                run_command(cmd);
+            if let Some(cmd) = popup_menu(*pt, &self.menu_entries()) {
+                self.run_command(cmd);
             }
         } else if click == TF_LBI_CLK_LEFT {
-            open_settings();
+            self.toggle();
         }
         Ok(())
     }
@@ -269,12 +309,16 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
     /// The classic floating language bar asks for the menu here.
     fn InitMenu(&self, pmenu: Ref<ITfMenu>) -> Result<()> {
         let menu = pmenu.ok()?;
-        for (id, text) in menu_items() {
+        for entry in self.menu_entries() {
+            let (id, flags, text) = match &entry {
+                MenuEntry::Separator => (0, TF_LBMENUF_SEPARATOR, String::new()),
+                MenuEntry::Command { id, label, .. } => (*id, tf_menu_flags(&entry), label.clone()),
+            };
             let w: Vec<u16> = text.encode_utf16().collect();
             unsafe {
                 menu.AddMenuItem(
                     id,
-                    0,
+                    flags,
                     HBITMAP::default(),
                     HBITMAP::default(),
                     &w,
@@ -286,7 +330,7 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
     }
 
     fn OnMenuSelect(&self, wid: u32) -> Result<()> {
-        run_command(wid);
+        self.run_command(wid);
         Ok(())
     }
 
@@ -321,24 +365,60 @@ impl ITfSource_Impl for LangBarButton_Impl {
     }
 }
 
-fn menu_items() -> [(u32, &'static str); 2] {
-    [
-        (CMD_SETTINGS, "設定..."),
-        (CMD_OPEN_CONFIG, "config.toml を開く"),
-    ]
+fn tf_menu_flags(entry: &MenuEntry) -> u32 {
+    match entry {
+        MenuEntry::Separator => TF_LBMENUF_SEPARATOR,
+        MenuEntry::Command {
+            grayed, checked, ..
+        } => {
+            let mut flags = 0u32;
+            if *checked {
+                flags |= TF_LBMENUF_RADIOCHECKED;
+            }
+            if *grayed {
+                flags |= TF_LBMENUF_GRAYED;
+            }
+            flags
+        }
+    }
+}
+
+fn popup_flags(entry: &MenuEntry) -> MENU_ITEM_FLAGS {
+    match entry {
+        MenuEntry::Separator => MF_SEPARATOR,
+        MenuEntry::Command {
+            grayed, checked, ..
+        } => {
+            let mut flags = MF_STRING;
+            if *checked {
+                flags |= MF_CHECKED;
+            }
+            if *grayed {
+                flags |= MF_GRAYED;
+            }
+            flags
+        }
+    }
 }
 
 /// Shows the menu at `pt` and returns the chosen command.
-fn popup_menu(pt: POINT) -> Option<u32> {
+fn popup_menu(pt: POINT, entries: &[MenuEntry]) -> Option<u32> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        for (id, text) in menu_items() {
-            let w = wide_z(text);
-            let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(w.as_ptr()));
+        // Keep wide strings alive until TrackPopupMenu returns.
+        let mut texts: Vec<Vec<u16>> = Vec::new();
+        for entry in entries {
+            match entry {
+                MenuEntry::Separator => {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                MenuEntry::Command { id, label, .. } => {
+                    texts.push(wide_z(label));
+                    let w = texts.last().unwrap();
+                    let _ = AppendMenuW(menu, popup_flags(entry), *id as usize, PCWSTR(w.as_ptr()));
+                }
+            }
         }
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let ver = wide_z(&format!("sanmi {}", env!("SANMI_VERSION")));
-        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(ver.as_ptr()));
         // TrackPopupMenu needs a window of this thread.
         let class = wide_z("STATIC");
         let owner = CreateWindowExW(
@@ -396,18 +476,6 @@ fn shell_open(file: &str, params: Option<&str>) {
     };
     if r.0 as usize <= 32 {
         settings::debug_log(&format!("sanmi: could not start {file} ({})", r.0 as usize));
-    }
-}
-
-fn run_command(cmd: u32) {
-    match cmd {
-        CMD_SETTINGS => open_settings(),
-        CMD_OPEN_CONFIG => {
-            if let Some(p) = settings::candidates().into_iter().next() {
-                shell_open("notepad.exe", Some(&format!("\"{}\"", p.display())));
-            }
-        }
-        _ => {}
     }
 }
 

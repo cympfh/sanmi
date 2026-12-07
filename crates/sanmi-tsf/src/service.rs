@@ -55,7 +55,7 @@ struct State {
     layout_sink: Option<(ITfSource, u32)>,
     /// Virtual keys whose key-down was eaten; their key-up is eaten too.
     eaten: HashSet<usize>,
-    /// The taskbar mode icon (click: settings).
+    /// The taskbar mode icon (left click: toggle IME; right click: menu).
     langbar: Option<ComObject<LangBarButton>>,
     /// The keyboard is closed (the IME is off: every key goes to the
     /// application). Mirrors `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`; the
@@ -155,6 +155,8 @@ impl TextService_Impl {
                         .as_ref()
                         .and_then(|e| e.toggle_ime_label().map(str::to_string)),
                 );
+                let this: ComObject<TextService> = self.to_object();
+                button.set_on_toggle(Some(Arc::new(move || this.toggle_ime())));
                 let item: ITfLangBarItemButton = button.to_interface();
                 if unsafe { items.AddItem(&item) }.is_ok() {
                     self.state.borrow_mut().langbar = Some(button);
@@ -273,6 +275,9 @@ impl TextService_Impl {
         };
         drop(window);
         let langbar = self.state.borrow_mut().langbar.take();
+        if let Some(ref button) = langbar {
+            button.set_on_toggle(None);
+        }
         if let (Some(tm), Some(button)) = (thread_mgr.as_ref(), langbar) {
             if let Ok(items) = tm.cast::<ITfLangBarItemMgr>() {
                 let item: ITfLangBarItemButton = button.to_interface();

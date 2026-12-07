@@ -59,14 +59,15 @@ impl Indicator {
     /// Tooltip and button text. `toggle_key` is the first `toggle_ime` key
     /// (the Off tooltip names it, to say how to turn the IME back on).
     pub fn label(self, toggle_key: Option<&str>) -> String {
-        match self {
-            Indicator::Mark => "sanmi (クリックで設定)".to_string(),
-            Indicator::Mode(m) => format!("{} (クリックで設定)", m.label()),
+        let head = match self {
+            Indicator::Mark => "sanmi".to_string(),
+            Indicator::Mode(m) => m.label().to_string(),
             Indicator::Off(_) => match toggle_key {
                 Some(key) => format!("sanmi: オフ ({key})"),
                 None => "sanmi: オフ".to_string(),
             },
-        }
+        };
+        format!("{head}\n左クリックでオン・オフ、右クリックでメニュー")
     }
 }
 
@@ -209,18 +210,28 @@ mod tests {
             [IDI_MODE_OFF_JA, IDI_MODE_OFF_ZH, IDI_MODE_OFF_EN],
             "ja, zh, en order"
         );
-        // The tooltip does not depend on the mode; it names the toggle key.
+        // The first line does not depend on the mode; it names the toggle key.
+        // The second line tells how the icon is clicked.
+        const HINT: &str = "左クリックでオン・オフ、右クリックでメニュー";
         for m in modes {
             assert_eq!(
                 Indicator::Off(m).label(Some("Ctrl+Space")),
-                "sanmi: オフ (Ctrl+Space)"
+                format!("sanmi: オフ (Ctrl+Space)\n{HINT}")
             );
-            assert_eq!(Indicator::Off(m).label(None), "sanmi: オフ");
+            assert_eq!(
+                Indicator::Off(m).label(None),
+                format!("sanmi: オフ\n{HINT}")
+            );
             assert_ne!(
                 Indicator::Mode(m).label(None),
                 Indicator::Off(m).label(None)
             );
         }
+        assert_eq!(Indicator::Mark.label(None), format!("sanmi\n{HINT}"));
+        assert_eq!(
+            Indicator::Mode(Mode::Japanese).label(None),
+            format!("sanmi: 日本語 (Ctrl+J)\n{HINT}")
+        );
     }
 
     #[test]

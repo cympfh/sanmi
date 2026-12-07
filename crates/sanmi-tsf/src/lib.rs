@@ -37,6 +37,7 @@ mod service;
 mod settings;
 #[cfg(windows)]
 mod sta;
+mod tray_menu;
 
 #[cfg(test)]
 mod version_tests {
