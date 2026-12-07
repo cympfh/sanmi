@@ -424,8 +424,9 @@ impl App {
 
     fn keys_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("キー割り当て");
-        ui.label("入力中 (下線が出ているとき) だけ効きます. Shift+Space はいつもただの空白です. 「IME のオン・オフ」だけは, いつでも効きます.");
-        ui.label("キーを押すとそのキーに置き換え, ＋ で追加, × で外します.");
+        ui.label(
+            "入力中 (下線が出ているとき) のみ有効です. 「IME のオン・オフ」はいつでも有効です.",
+        );
         let conflicts = self.model.conflicts();
         if !conflicts.is_empty() {
             ui.add_space(4.0);
@@ -511,8 +512,8 @@ impl App {
     }
 
     fn layout_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("キー配列");
-        ui.label("同じ打鍵を, 言語ごとに別のキー配列で読みます. キーの置き換えは「キーの置き換え」のページです.");
+        ui.heading("ローマ字かな変換表");
+        ui.label("日本語のローマ字をかなに変える表です.");
         ui.add_space(8.0);
         ui.label(RichText::new("音節の区切り").strong());
         ui.label(
@@ -597,10 +598,8 @@ impl App {
     }
 
     fn remap_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("キーの置き換え");
-        ui.label(
-            "同じ打鍵を, 言語ごとに別のキーとして読ませます. キーボードの絵は「今, そのキーを押すと何として読まれるか」です. キーを別のキーへドラッグして入れ替え, クリックして文字を直接書き換えます.",
-        );
+        ui.heading("キー配列");
+        ui.label("言語ごとに, 各キーを何として読むかを決めます.");
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (i, (_, label)) in LANGS.iter().enumerate() {
@@ -630,7 +629,7 @@ impl App {
         );
         ui.add_space(8.0);
         ui.label(RichText::new("未確定のあいだ、小さな窓で第1候補を見せる").strong());
-        ui.label("上に中国語 (Ctrl+K), 下に日本語 (Ctrl+J). 表示だけで, 確定はしません.");
+        ui.label("表示だけで, 確定はしません.");
         ui.radio_value(
             &mut self.model.hint,
             HintMode::JaZh,
@@ -660,11 +659,9 @@ impl App {
     fn punctuation_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("句読点");
         ui.add_space(4.0);
+        ui.label("ここで決めるのは句読点 (, と .) だけです. 日本語と中国語で別々に決まります.");
         ui.label(
-            "ここで決めるのは句読点 (, と .) だけです. Ctrl+J は日本語、Ctrl+K は中国語、Ctrl+E は半角のままです. かな表示と浮き候補も、同じ対応を使います. 英語用の設定はありません.",
-        );
-        ui.label(
-            "括弧・引用符・記号 ( ) [ ] { } < > ! ? / @ # $ などは, 設定の対象ではありません. 打ったときは半角のまま入り, 変換すると候補に出ます (全角が先, 半角が次). 選んだ候補は学習され, 次から先頭に出ます.",
+            "括弧・引用符・記号は対象外です. 打ったときは半角のまま入り, 変換すると候補に出ます.",
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -942,7 +939,7 @@ impl App {
         use sanmi_engine::Language;
         ui.heading("ユーザー辞書");
         ui.label(
-            "登録した単語は, その読みで変換するといつも最初の候補になり, 消えることはありません              (学習をオフにしても使われます). 英語の単語は綴りの補正を受けません.              入力中に Ctrl+R でも登録できます (読みを打って Ctrl+R, 単語を打って Enter で単語に入れ, もう一度 Enter で登録).",
+            "登録した単語は, その読みで変換するといつも最初の候補になり, 学習をオフにしても使われます. 英語の単語は綴りの補正を受けません.",
         );
         ui.label(
             RichText::new(
@@ -950,12 +947,14 @@ impl App {
             )
             .color(ACCENT),
         );
-        ui.label(
-            "書き出しは sanmi-dict の words.tsv と同じ形式の 1 つのファイルです (UTF-8, 改行は LF). 日本語・中国語・英語の語を, 言語 TAB 読み TAB 表記 の行にして (言語, 読み, 表記) の順に出します (言語は ja / zh / en. 読みは日本語がひらがな, 中国語が声調なしのピンイン, 英語が打つキー). コストは書かないので, sanmi-dict に足すと 5000 になります. 「クリップボードにコピー」も全言語の行をコピーします (words.tsv にそのまま貼れます).",
-        );
-        ui.label(
-            "読み込みは, この形式のほか, 以前の日本語だけの words.tsv, Google 日本語入力 / Mozc と MS-IME の書き出し, および sanmi 自身の user_dict.tsv もそのまま読めます. 同じ (言語, 読み, 単語) は重ねて入れません. カタカナの読みはひらがなにします.",
-        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label("書き出しの形式は");
+            ui.hyperlink_to(
+                "sanmi-dict の words.tsv",
+                "https://github.com/cympfh/sanmi-dict/blob/main/docs/format.md",
+            );
+            ui.label("と同じです.");
+        });
         let path = self.dict_path();
         if self.dict.is_none() {
             self.dict = Some(userdict::read_entries(&path));
@@ -1204,10 +1203,11 @@ impl App {
     fn extra_ui(&mut self, ui: &mut egui::Ui) {
         use sanmi_engine::jaextra::{Source, FILE_NAME};
         use sanmi_settings::{format_date, format_version};
-        ui.heading("追加辞書 (SudachiDict)");
+        ui.heading("追加辞書");
+        ui.add_space(4.0);
+        ui.label(RichText::new("SudachiDict").strong());
         ui.label(
-            "Mozc の辞書にない言葉 (新しい言葉, 作品名, 商品名, 固有名詞など) を SudachiDict から足す辞書です. \
-             優先度は Mozc の単語より少し低くしてあるので, いままでの変換はほとんど変わりません.",
+            "Mozc にない言葉 (新しい言葉, 作品名, 商品名, 固有名詞など) を足します. 優先度は Mozc の単語より少し低くしてあります.",
         );
         ui.add_space(6.0);
         let installed = Self::install_dir().join(FILE_NAME);
@@ -1241,10 +1241,7 @@ impl App {
                 ui.label(RichText::new(f.path.display().to_string()).small());
             }
             None => {
-                ui.colored_label(
-                    WARN,
-                    "使える追加辞書がありません (「辞書を更新」で入れられます).",
-                );
+                ui.colored_label(WARN, "まだ入っていません.");
             }
         }
         ui.add_space(4.0);
@@ -1259,6 +1256,8 @@ impl App {
                 ui.label(st.user.as_ref().map_or("なし".to_string(), describe));
                 ui.end_row();
             });
+        ui.add_space(14.0);
+        self.words_ui(ui);
         ui.add_space(10.0);
         let job = self.update.lock().map(|j| j.clone()).unwrap_or_default();
         ui.horizontal(|ui| {
@@ -1301,27 +1300,22 @@ impl App {
         ui.add_space(8.0);
         ui.label(
             RichText::new(
-                "新しい辞書は %APPDATA%\\sanmi に置かれ, インストール版より新しいときに使われます. \
-                 開いているアプリにも, 入力していないときに数秒で反映されます. \
-                 SudachiDict (Apache-2.0, Works Applications) は月に一度新しい版を確認しています.",
+                "新しい辞書は %APPDATA%\\sanmi に置かれ, インストール版より新しいときに使われます. SudachiDict (Apache-2.0, Works Applications) は月に一度新しい版を確認しています.",
             )
             .small(),
         );
-        ui.add_space(14.0);
-        self.words_ui(ui);
     }
 
     /// `sanmi-dict.dict`: the user's own word list, with its on/off switch.
     fn words_ui(&mut self, ui: &mut egui::Ui) {
         use sanmi_engine::jaextra::{Source, WORDS_FILE_NAME};
         use sanmi_settings::{format_date, format_version};
-        ui.heading("sanmi-dict (自分用の単語表)");
-        ui.label(
-            "自分で書き足していく, 日本語・中国語・英語の単語表です (https://github.com/cympfh/sanmi-dict). \
-             語ごとにコストを持っていて, 日本語と中国語はほかの辞書の語とコストで混ざって並びます. \
-             英語の語は, 打った綴りとユーザー辞書の語の次に出て, 綴りの補正を受けず, スマート変換 (Space) でも登録した英単語として扱われます. \
-             ユーザー辞書 (Ctrl+R で登録した単語) はこれより先に出ます.",
-        );
+        ui.label(RichText::new("sanmi-dict").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label("自分用の日本語・中国語・英語の単語表です.");
+            ui.hyperlink("https://github.com/cympfh/sanmi-dict");
+        });
+        ui.label("語のコストで, ほかの辞書の語と混ざって並びます.");
         ui.checkbox(&mut self.model.sanmi_dict, "sanmi-dict を使う");
         if self.words.is_none() {
             let main = Self::main_dictionary();
@@ -1366,12 +1360,7 @@ impl App {
                     ));
                 }
                 None => {
-                    ui.colored_label(
-                        WARN,
-                        format!(
-                            "{label}: まだ入っていません (上の「辞書を更新」で入れられます. 公開されていなければ, ない状態のままです)."
-                        ),
-                    );
+                    ui.colored_label(WARN, format!("{label}: まだ入っていません."));
                 }
             }
         }
@@ -1442,7 +1431,7 @@ impl App {
                 .size(18.0)
                 .strong(),
         );
-        ui.label("日本語・中国語・英語を, モードを切り替えずに混ぜて書くための IME です.");
+        ui.label("日本語・中国語・英語をモードを切り替えずに混ぜて書くための IME です.");
         ui.add_space(8.0);
         ui.label("ライセンス: MIT");
         ui.label("https://github.com/cympfh/sanmi");
@@ -1630,8 +1619,8 @@ impl eframe::App for App {
             ui.add_space(8.0);
             for (s, label) in [
                 (Section::Keys, "キー割り当て"),
-                (Section::Layout, "キー配列"),
-                (Section::Remap, "キーの置き換え"),
+                (Section::Layout, "ローマ字かな変換表"),
+                (Section::Remap, "キー配列"),
                 (Section::Display, "表示"),
                 (Section::Punctuation, "句読点"),
                 (Section::Dictionary, "ユーザー辞書"),

@@ -1,4 +1,4 @@
-//! The keyboard model of 「キーの置き換え」 (egui). The editing rules are in
+//! The keyboard model of 「キー配列」 (egui). The editing rules are in
 //! `sanmi_settings::keyboard` (tested there); this file draws and handles
 //! the mouse.
 //!
