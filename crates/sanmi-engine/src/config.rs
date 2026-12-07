@@ -592,7 +592,7 @@ impl Default for KeysSection {
 pub enum Action {
     /// Convert as whichever of Japanese / Chinese the keys read best as,
     /// or commit them as English followed by a space. While converting:
-    /// commit the conversion and type a space. With nothing typed: a space.
+    /// next candidate (wraps around). With nothing typed: a space.
     SmartConvert,
     /// Convert as Japanese only. While converting: next candidate.
     ConvertJapanese,

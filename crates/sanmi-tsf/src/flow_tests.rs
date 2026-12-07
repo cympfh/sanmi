@@ -898,12 +898,13 @@ fn shift_preview_is_display_only() {
 fn a_whole_line_in_a_strict_application() {
     let mut i = ime();
     i.app.strict_caret = true;
-    // Space after `hello` commits it as English; after converting, Space
-    // commits the conversion and types a space.
+    // Space after `hello` commits it as English; after converting,
+    // Shift+Space commits the conversion and types a space (plain Space
+    // would go to the next candidate).
     i.typ("hello ")
         .typ(KONNICHIWA)
         .ctrl('j')
-        .typ(" ")
+        .shift_key(Key::Space)
         .typ("nihao")
         .ctrl('k');
     i.key(Key::Enter);

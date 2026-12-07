@@ -14,7 +14,7 @@ sanmi is **x64 (64-bit) only**.
 
 - Letters show as typed, so English looks normal: `hello world foo` types exactly that. While uncommitted, small floating windows show the first candidates: Chinese (Ctrl+K) above the text, Japanese (Ctrl+J) below, like vim's k/j. They are display only and never committed. `[display] hint` = `"ja+zh"` / `"ja"` / `"zh"` / `"kana"` / `"off"`.
 - `'` is an explicit syllable boundary (configurable as `syllable_separator`). Japanese `b'in` is ぼ + いん, not びん; Chinese `xi'an` is 西安, not 先. The apostrophe itself never appears in kana or in a conversion result.
-- Space is smart conversion. It judges whether the keys read as Japanese, Chinese or English: Japanese and Chinese convert as if Ctrl+J / Ctrl+K were pressed; English commits the keys as typed followed by a space. While converting, Space commits the conversion and types a space (Down / Tab / Ctrl+J or Ctrl+K still go to the next candidate). With nothing typed it is just a space (the application types it).
+- Space is smart conversion. It judges whether the keys read as Japanese, Chinese or English: Japanese and Chinese convert as if Ctrl+J / Ctrl+K were pressed; English commits the keys as typed followed by a space. While converting, Space goes to the next candidate in the current list (the same as Down / Tab; it wraps around). Shift+Space commits what is shown and types a space. With nothing typed it is just a space (the application types it).
   - Japanese needs the keys to become kana with nothing left over under the kana table (a final `n` is ん) and is scored by how natural the best conversion is (cost per kana). Chinese needs full toneless pinyin syllables (简拼 is much weaker evidence) and is scored the same way. English is scored by the word's frequency in the English word list; a capital letter means English (`Rust`, `GitHub`). Keys that read as neither (`github`) and keys without letters are English.
   - The language used last (the taskbar mode あ / 中 / A) gets `[smart_convert] mode_bias` (default 2.0) on top, so sanmi stays in it unless the keys clearly read as another language: `nihao` is 你好 after Chinese and にはお after Japanese; `zhongguo` is 中国 even after Japanese, `konnichiha` Japanese even after Chinese, `hello` always English.
   - Shift+Space is always a space (it finishes what is shown; while Shift is held that is the kana reading).
@@ -34,7 +34,7 @@ sanmi is **x64 (64-bit) only**.
 | Ctrl+O | convert to half-width katakana (likewise) |
 | Ctrl+U | convert to hiragana (the whole composition, also after a conversion). Enter commits |
 | Ctrl+Space | turn the IME on / off. Turning it off commits what is shown; later keys go to the application untouched (works with nothing composed, too) |
-| Space | smart conversion: Japanese / Chinese convert (like Ctrl+J / Ctrl+K), English commits as typed plus a space. While converting: commit and type a space |
+| Space | smart conversion: Japanese / Chinese convert (like Ctrl+J / Ctrl+K), English commits as typed plus a space. While converting: next candidate |
 | Shift+Space | commit what is shown and type a space |
 | Enter | commit what is shown |
 | Shift+Enter | commit the raw keys (Ctrl+E, then Enter) |

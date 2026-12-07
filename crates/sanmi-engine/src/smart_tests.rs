@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::engine::{Engine, Response};
 use crate::keys::{Key, KeyEvent, Modifiers};
 use crate::layout::Language;
+use crate::learn::Learner;
 use crate::smart::{
     classify, full_syllables, scores, EnFeatures, Features, JaFeatures, ZhFeatures,
     DEFAULT_MODE_BIAS,
@@ -351,34 +352,64 @@ fn space_commits_english_with_a_space() {
 }
 
 #[test]
-fn space_while_converting_commits_with_a_space() {
+fn space_while_converting_goes_to_the_next_candidate() {
+    for (keys, conv) in [("kana", 'j'), ("ni", 'k')] {
+        let mut e = engine("");
+        typed(&mut e, keys);
+        e.handle_key(&ctrl(conv));
+        let cands = e.conversion().unwrap().candidates().to_vec();
+        assert!(cands.len() >= 2, "{keys}: {cands:?}");
+        assert_eq!(e.conversion().unwrap().text(), cands[0]);
+
+        let mut down = e.clone();
+        let want = down.handle_key(&KeyEvent::plain(Key::Down));
+        assert_ne!(down.conversion().unwrap().text(), cands[0], "{keys}");
+        assert_eq!(e.handle_key(&space()), want, "{keys}");
+        assert_eq!(
+            e.conversion().unwrap().text(),
+            down.conversion().unwrap().text()
+        );
+        assert!(e.is_composing());
+    }
+}
+
+#[test]
+fn space_while_converting_wraps_around() {
     let mut e = engine("");
     typed(&mut e, "kana");
     e.handle_key(&ctrl('j'));
-    let shown = e.conversion().unwrap().text();
-    // Down still goes to the next candidate.
-    let mut next = e.clone();
-    next.handle_key(&KeyEvent::plain(Key::Down));
-    assert_ne!(next.conversion().unwrap().text(), shown);
-    assert_eq!(
-        e.handle_key(&space()),
-        Response::Commit {
-            text: format!("{shown} ")
-        }
-    );
-    assert!(!e.is_composing());
-    // Chinese too.
+    let cands = e.conversion().unwrap().candidates().to_vec();
+    assert!(cands.len() >= 2, "{cands:?}");
+    for want in cands.iter().skip(1).chain(cands.iter().take(1)) {
+        e.handle_key(&space());
+        assert_eq!(e.conversion().unwrap().text(), want.as_str());
+        assert!(e.is_composing());
+    }
+}
+
+#[test]
+fn a_candidate_chosen_with_space_is_learned() {
+    let learner = Learner::in_memory().shared();
     let mut e = engine("");
-    typed(&mut e, "ni");
-    e.handle_key(&ctrl('k'));
-    let shown = e.conversion().unwrap().text();
+    e.set_learner(Some(learner.clone()));
+    typed(&mut e, "kana");
+    e.handle_key(&ctrl('j'));
+    let first = e.conversion().unwrap().text().to_string();
+    e.handle_key(&space());
+    let chosen = e.conversion().unwrap().text().to_string();
+    assert_ne!(chosen, first);
     assert_eq!(
-        e.handle_key(&space()),
+        e.handle_key(&KeyEvent::plain(Key::Enter)),
         Response::Commit {
-            text: format!("{shown} ")
+            text: chosen.clone()
         }
     );
-    assert!(!e.is_composing());
+
+    let mut e = engine("");
+    e.set_learner(Some(learner));
+    typed(&mut e, "kana");
+    e.handle_key(&ctrl('j'));
+    assert_eq!(e.conversion().unwrap().text(), chosen);
 }
 
 #[test]
