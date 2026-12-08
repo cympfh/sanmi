@@ -174,7 +174,8 @@ toggle_ime       = ["Ctrl+Space"]
 # Ctrl+J / Ctrl+K / Ctrl+E convert the current word; while converting they
 # change only the focused phrase, read from the keys typed for it (the
 # conversion and the input mode keep their language). On a phrase that
-# already reads as that language: next candidate. Ctrl+J also brings a
+# already reads as that language: nothing changes (Space / Down move to
+# the next candidate). Ctrl+J also brings a
 # switched phrase back. The *_all keys convert the whole input, also while
 # converting (Esc, then Ctrl+J/K/E does the same).
 convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese
