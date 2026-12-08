@@ -674,21 +674,22 @@ fn ctrl_e_offers_corrections_raw_first() {
     i.assert_doc("teh", None);
     assert!(i.app.shortcuts.is_empty(), "{:?}", i.app.shortcuts);
 
-    // Ctrl+E again moves to the correction; Enter commits it.
+    // Down moves to the correction (Ctrl+E again changes nothing since
+    // 0.13.1); Enter commits it.
     let mut i = ime();
-    i.typ("teh").ctrl('e').ctrl('e');
+    i.typ("teh").ctrl('e').key(Key::Down);
     i.assert_doc("", Some("the"));
     i.key(Key::Enter);
     i.assert_doc("the", None);
 
     // Capitalization is kept.
     let mut i = ime();
-    i.typ("Teh").ctrl('e').ctrl('e');
+    i.typ("Teh").ctrl('e').key(Key::Down);
     i.assert_doc("", Some("The"));
     i.key(Key::Enter);
     i.assert_doc("The", None);
     let mut i = ime();
-    i.typ("RECIEVE").ctrl('e').ctrl('e');
+    i.typ("RECIEVE").ctrl('e').key(Key::Down);
     i.assert_doc("", Some("RECEIVE"));
 }
 
@@ -699,7 +700,7 @@ fn english_correction_only_covers_the_last_word_and_does_not_commit() {
         .key(Key::Space)
         .typ("wrold")
         .ctrl('e')
-        .ctrl('e');
+        .key(Key::Down);
     i.assert_doc("hello ", Some("world"));
     // Typing on commits the selected word, like any conversion.
     i.typ("x");
@@ -709,12 +710,12 @@ fn english_correction_only_covers_the_last_word_and_does_not_commit() {
 #[test]
 fn known_english_words_are_left_alone() {
     let mut i = ime();
-    i.typ("hello").ctrl('e').ctrl('e');
+    i.typ("hello").ctrl('e').key(Key::Down);
     i.assert_doc("", Some("hello"));
     i.key(Key::Enter);
     i.assert_doc("hello", None);
     let mut i = ime();
-    i.typ("dont").ctrl('e').ctrl('e');
+    i.typ("dont").ctrl('e').key(Key::Down);
     i.assert_doc("", Some("don't"));
 }
 
@@ -1073,7 +1074,7 @@ fn chinese_and_english_registration() {
     i.assert_doc("你好 ", Some("[登録 英] teh：teh"));
     i.key(Key::Enter);
     i.assert_doc("你好 teh", None);
-    i.typ(" teh").ctrl('e').ctrl('e');
+    i.typ(" teh").ctrl('e').key(Key::Down);
     // Registered: no correction to "the".
     i.assert_doc("你好 teh ", Some("teh"));
     i.key(Key::Enter);

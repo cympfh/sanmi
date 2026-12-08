@@ -27,9 +27,9 @@ sanmi is **x64 (64-bit) only**.
 
 | Key (default) | While composing |
 |---|---|
-| Ctrl+J | convert the word as Japanese. Again: next candidate. While converting: the focused phrase only (see below) |
-| Ctrl+K | convert the word as Chinese (pinyin, 简拼). Again: next candidate. While converting: the focused phrase only |
-| Ctrl+E | convert the word as English: the raw letters. Again: spelling corrections (the raw spelling stays first). Enter commits. While converting: the focused phrase only |
+| Ctrl+J | convert the word as Japanese. While converting: the focused phrase only (see below) |
+| Ctrl+K | convert the word as Chinese (pinyin, 简拼). While converting: the focused phrase only |
+| Ctrl+E | convert the word as English: the typed spelling first, then spelling corrections. Enter commits. While converting: the focused phrase only |
 | Ctrl+Shift+J / Ctrl+Shift+K / Ctrl+Shift+E | convert the whole input as Japanese / Chinese / English (also while converting) |
 | Ctrl+I | convert to full-width katakana (while converting: the focused phrase only) |
 | Ctrl+O | convert to half-width katakana (likewise) |
@@ -52,9 +52,9 @@ sanmi is **x64 (64-bit) only**.
 
 Conversion splits Japanese into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing a letter while converting commits the conversion and starts a new word. Alt keys are not bound by default and always reach the application.
 
-While converting, Ctrl+J / Ctrl+K / Ctrl+E switch only the focused phrase to that language. For example `kanjinihenkansuru` converts to 漢字に｜変換｜する; Ctrl+E on 変換 gives 漢字にhenkanする. The phrase is read again from the keys typed for it, so `shi` vs `si` or `nn` vs `n` stay as typed in English, also after resizing it with Shift+← / Shift+→ (a switched phrase stays in its language when resized). Pressing the same key again on a switched phrase goes to its next candidate in that language; it does not switch back. Ctrl+J brings a phrase of a Japanese conversion back to Japanese (Ctrl+K for a Chinese conversion). The conversion's own language and the taskbar mode do not change, and switched phrases are not learned.
+While converting, Ctrl+J / Ctrl+K / Ctrl+E switch only the focused phrase to that language. For example `kanjinihenkansuru` converts to 漢字に｜変換｜する; Ctrl+E on 変換 gives 漢字にhenkanする. The phrase is read again from the keys typed for it, so `shi` vs `si` or `nn` vs `n` stay as typed in English, also after resizing it with Shift+← / Shift+→ (a switched phrase stays in its language when resized). Pressing the same key again on a phrase that is already in that language changes nothing (the selected candidate stays); Space / Down move to the next candidate. Ctrl+J brings a phrase of a Japanese conversion back to Japanese (Ctrl+K for a Chinese conversion). The conversion's own language and the taskbar mode do not change, and switched phrases are not learned.
 
-To switch the whole input, press Escape (back to the keys as typed) and then Ctrl+J / Ctrl+K / Ctrl+E, or use Ctrl+Shift+J / Ctrl+Shift+K / Ctrl+Shift+E (`[keys] convert_japanese_all` / `convert_chinese_all` / `convert_english_all`), which also work while converting.
+To switch the whole input, press Escape (back to the keys as typed) and then Ctrl+J / Ctrl+K / Ctrl+E, or use Ctrl+Shift+J / Ctrl+Shift+K / Ctrl+Shift+E (`[keys] convert_japanese_all` / `convert_chinese_all` / `convert_english_all`), which also work while converting. If the whole conversion is already in that language, they change nothing.
 
 All bindings are configurable in `config.toml`. Space is bound to `smart_convert` by default; Shift+Space has no binding.
 
@@ -184,7 +184,7 @@ Japanese presets: `ten-maru` is `、。` (default); `comma-maru` is official `�
 
 ### Brackets, quotes and symbols
 
-Brackets, quotes and the other ASCII symbols (`( ) [ ] { } < > ! ? / @ # $ % & * + = ~ ^ _ | \ ' " ` : ;`) are not part of the punctuation settings. They are typed as they are, and conversion (Space, Ctrl+J / Ctrl+K, then ↓ / Ctrl+J for the next candidate) offers them as candidates: full-width first, half-width second, plus extras.
+Brackets, quotes and the other ASCII symbols (`( ) [ ] { } < > ! ? / @ # $ % & * + = ~ ^ _ | \ ' " ` : ;`) are not part of the punctuation settings. They are typed as they are, and conversion (Space, Ctrl+J / Ctrl+K, then ↓ / Space for the next candidate) offers them as candidates: full-width first, half-width second, plus extras.
 
 | Key | Japanese | Chinese |
 | --- | --- | --- |

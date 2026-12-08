@@ -1623,14 +1623,13 @@ impl Engine {
     }
 
     /// Converts the whole input as `lang`. While already converting all
-    /// of it as `lang` (no phrase switched): the next candidate.
+    /// of it as `lang` (no phrase switched): nothing changes.
     fn convert_all(&mut self, lang: Language) {
         let plain = self
             .conv
             .as_ref()
             .is_some_and(|c| c.language == lang && c.segments.iter().all(|s| s.lang.is_none()));
         if plain {
-            self.cycle(true);
             return;
         }
         self.conv = None;
@@ -1643,14 +1642,13 @@ impl Engine {
 
     /// While converting: converts the focused phrase alone as `lang`, from
     /// its own typed keys. The conversion (and the input mode) keeps its
-    /// language. A phrase that already reads as `lang` moves to its next
-    /// candidate; `lang` being the conversion's own language brings back
-    /// the phrase's original candidates.
+    /// language. A phrase that already reads as `lang` stays as it is
+    /// (the current candidate too); `lang` being the conversion's own
+    /// language brings back the phrase's original candidates.
     fn switch_segment(&mut self, lang: Language) {
         let Some(c) = self.conv.as_ref() else { return };
         let seg = c.focused();
         if seg.language_in(c) == lang {
-            self.cycle(true);
             return;
         }
         if lang == c.language {
@@ -2994,19 +2992,22 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_j_converts_and_cycles() {
+    fn ctrl_j_converts_and_again_changes_nothing() {
         let mut e = with_fixture();
         typed(&mut e, "hal"); // かl -> 仮名
         assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
         let n = e.conversion().unwrap().candidates().len();
         assert!(n >= 2);
+        // Already Japanese: Ctrl+J keeps the candidate (0.13.1).
+        assert_eq!(e.handle_key(&ctrl('j')), converted("仮名"));
+        e.handle_key(&KeyEvent::plain(Key::Down));
         let second = e.conversion().unwrap().candidates()[1].clone();
+        assert_ne!(second, "仮名");
         assert_eq!(e.handle_key(&ctrl('j')), converted(&second));
-        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Up)), converted("仮名"));
         assert_eq!(
             e.handle_key(&KeyEvent::plain(Key::Enter)),
             Response::Commit {
-                text: "仮名".into()
+                text: second.clone()
             }
         );
         assert!(!e.is_composing());
@@ -3073,7 +3074,7 @@ mod tests {
         let mut e = Engine::default();
         typed(&mut e, "hala");
         assert_eq!(e.handle_key(&ctrl('j')), converted("かな"));
-        assert_eq!(e.handle_key(&ctrl('j')), converted("カナ"));
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Down)), converted("カナ"));
     }
 
     #[test]
@@ -3154,8 +3155,11 @@ mod tests {
             texts(&e),
             sv(&[("漢字に", true), ("変換", false), ("する", false)])
         );
-        // Space cycles the focused phrase only.
-        assert_eq!(e.handle_key(&ctrl('j')), converted("感じに変換する"));
+        // Down (or Space) moves to the next candidate of the focused phrase only.
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Down)),
+            converted("感じに変換する")
+        );
         // Right moves the focus; Left moves it back (clamped).
         e.handle_key(&KeyEvent::plain(Key::Right));
         assert_eq!(
@@ -3409,10 +3413,13 @@ commit_hiragana = ["F8"]
         assert!(e.test_key(&lalt));
         assert_eq!(e.handle_key(&lalt), converted("你好"));
         assert_eq!(e.conversion().unwrap().language, Language::Chinese);
-        // Ctrl+K again cycles, Up goes back.
+        // Down moves to the next candidate, Up goes back.
         let first = e.conversion().unwrap().candidates().to_vec();
         assert!(first.len() >= 2, "{first:?}");
-        assert_eq!(e.handle_key(&ctrl('k')), converted(&first[1]));
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Down)),
+            converted(&first[1])
+        );
         e.handle_key(&KeyEvent::plain(Key::Up));
         assert_eq!(e.display(), "你好");
         // Esc goes back to the keys as typed; Enter commits.
@@ -3458,9 +3465,9 @@ commit_hiragana = ["F8"]
         // The candidate window lists the focused word's alternatives only.
         assert_eq!(e.conversion().unwrap().candidates()[0], "我");
         assert_eq!(*e.conversion().unwrap().candidates().last().unwrap(), "wo");
-        // Ctrl+K cycles the focused word, not the others.
+        // Down moves the focused word to its next candidate, not the others.
         let alt = e.conversion().unwrap().candidates()[1].clone();
-        e.handle_key(&ctrl('k'));
+        e.handle_key(&KeyEvent::plain(Key::Down));
         assert_eq!(zh_texts(&e), [alt.as_str(), "爱", "北京"]);
         assert_eq!(e.conversion().unwrap().focus, 0);
         e.handle_key(&KeyEvent::plain(Key::Up));
@@ -3659,10 +3666,10 @@ commit_hiragana = ["F8"]
         );
         // Enter commits the default: the typed spelling.
         assert_eq!(enter(&mut e), "teh");
-        // Ctrl+E again moves to the correction.
+        // Down moves to the correction (Ctrl+E again would change nothing).
         typed(&mut e, "Teh");
         e.handle_key(&ctrl('e'));
-        assert_eq!(e.handle_key(&ctrl('e')), converted("The"));
+        assert_eq!(e.handle_key(&KeyEvent::plain(Key::Down)), converted("The"));
         assert_eq!(enter(&mut e), "The");
         // A known word has no corrections; without a dictionary only raw.
         typed(&mut e, "hello");
@@ -3963,7 +3970,8 @@ commit_hiragana = ["F8"]
             &cands[..5],
             ["123", "百二十三", "一二三", "１２３", "壱百弐拾参"]
         );
-        assert_eq!(e.handle_key(&ctrl('j')), converted("百二十三"));
+        e.handle_key(&KeyEvent::plain(Key::Down));
+        assert_eq!(e.display(), "百二十三");
         assert_eq!(enter(&mut e), "百二十三");
     }
 
@@ -3974,7 +3982,8 @@ commit_hiragana = ["F8"]
         assert_eq!(e.handle_key(&ctrl('k')), converted("123"));
         let cands = e.conversion().unwrap().candidates().to_vec();
         assert_eq!(&cands[..4], ["123", "一百二十三", "一二三", "壹佰贰拾叁"]);
-        assert_eq!(e.handle_key(&ctrl('k')), converted("一百二十三"));
+        e.handle_key(&KeyEvent::plain(Key::Down));
+        assert_eq!(e.display(), "一百二十三");
     }
 
     #[test]
@@ -3985,7 +3994,8 @@ commit_hiragana = ["F8"]
         let segs = texts(&e);
         assert_eq!(segs[0], ("3".to_string(), true));
         assert_eq!(e.conversion().unwrap().segments[0].candidates[1], "三");
-        assert_eq!(e.handle_key(&ctrl('j')), converted("三月"));
+        e.handle_key(&KeyEvent::plain(Key::Down));
+        assert_eq!(e.display(), "三月");
     }
 
     #[test]
@@ -3993,7 +4003,8 @@ commit_hiragana = ["F8"]
         let mut e = zh_engine();
         typed(&mut e, "3yue");
         assert_eq!(e.handle_key(&ctrl('k')), converted("3月"));
-        assert_eq!(e.handle_key(&ctrl('k')), converted("三月"));
+        e.handle_key(&KeyEvent::plain(Key::Down));
+        assert_eq!(e.display(), "三月");
     }
 
     #[test]
@@ -4256,8 +4267,8 @@ commit_hiragana = ["F8"]
         let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
         typed(&mut e, "(kanji)");
         e.handle_key(&ctrl('j'));
-        // Cycle the opener: （ → (
-        e.handle_key(&ctrl('j'));
+        // Move the opener to the next candidate: （ → (
+        e.handle_key(&KeyEvent::plain(Key::Down));
         assert_eq!(e.conversion().unwrap().segments[0].current(), "(");
         assert_eq!(e.conversion().unwrap().segments[2].current(), ")");
         assert_eq!(enter(&mut e), "(漢字)");
@@ -4360,7 +4371,7 @@ commit_hiragana = ["F8"]
         // Picking 《 for [ promotes 》 for ].
         let pos = open.iter().position(|s| s == "《").unwrap();
         for _ in 0..pos {
-            e.handle_key(&ctrl('k')); // ConvertChinese again: next candidate
+            e.handle_key(&KeyEvent::plain(Key::Down)); // next candidate
         }
         assert_eq!(e.conversion().unwrap().segments[0].current(), "《");
         assert_eq!(e.conversion().unwrap().segments[2].candidates[0], "》");

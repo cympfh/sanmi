@@ -97,16 +97,16 @@ fn ctrl_j_brings_a_switched_phrase_back() {
     typed(&mut e, "kanjinihenkansuru");
     e.handle_key(&ctrl('j'));
     // Pick 感じに first: switching back restores the selection.
-    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
     assert_eq!(texts(&e), ["感じに", "変換", "する"]);
     e.handle_key(&ctrl('e'));
     assert_eq!(texts(&e), ["kanjini", "変換", "する"]);
     e.handle_key(&ctrl('j'));
     assert_eq!(texts(&e), ["感じに", "変換", "する"]);
     assert_eq!(langs(&e), [None, None, None]);
-    // On a Japanese phrase Ctrl+J is the next candidate, as before.
+    // On a Japanese phrase Ctrl+J keeps the selected candidate.
     e.handle_key(&ctrl('j'));
-    assert_ne!(texts(&e)[0], "感じに");
+    assert_eq!(texts(&e), ["感じに", "変換", "する"]);
 }
 
 #[test]
@@ -268,4 +268,74 @@ fn switched_phrases_are_not_learned() {
     typed(&mut e, "henkan");
     e.handle_key(&ctrl('j'));
     assert_eq!(texts(&e), ["変換"]);
+}
+
+#[test]
+fn language_keys_on_a_phrase_in_that_language_change_nothing() {
+    let mut e = romaji();
+    typed(&mut e, "kanjinihenkansuru");
+    e.handle_key(&ctrl('j'));
+    let base = texts(&e);
+    // Japanese conversion, Japanese phrase: Ctrl+J does nothing, even on a
+    // later candidate.
+    e.handle_key(&key(Key::Right));
+    e.handle_key(&key(Key::Down));
+    let picked = texts(&e);
+    e.handle_key(&ctrl('j'));
+    assert_eq!(texts(&e), picked);
+    // English phrase: Ctrl+E keeps the English candidate.
+    e.handle_key(&ctrl('e'));
+    let en = texts(&e);
+    e.handle_key(&ctrl('e'));
+    assert_eq!(texts(&e), en);
+    e.handle_key(&ctrl('k'));
+    let zh = texts(&e);
+    e.handle_key(&ctrl('k'));
+    assert_eq!(texts(&e), zh);
+    assert_eq!(langs(&e)[1], Some(Language::Chinese));
+    assert_ne!(base, picked);
+}
+
+#[test]
+fn whole_input_keys_on_a_conversion_in_that_language_change_nothing() {
+    let mut e = romaji();
+    typed(&mut e, "kanjinihenkansuru");
+    e.handle_key(&ctrl('j'));
+    e.handle_key(&key(Key::Down));
+    let picked = texts(&e);
+    e.handle_key(&ctrl_shift('j'));
+    assert_eq!(texts(&e), picked);
+    // Ctrl+E / Ctrl+K before converting start English / Chinese as before;
+    // pressing them again does nothing.
+    let mut g = with_english_words();
+    typed(&mut g, "recieve");
+    g.handle_key(&ctrl('e'));
+    assert_eq!(g.conversion().unwrap().language, Language::English);
+    g.handle_key(&key(Key::Down));
+    let picked = texts(&g);
+    assert_eq!(picked, ["receive"]);
+    g.handle_key(&ctrl('e'));
+    assert_eq!(texts(&g), picked);
+    g.handle_key(&ctrl_shift('e'));
+    assert_eq!(texts(&g), picked);
+    // The whole-input key brings switched phrases back.
+    let mut s = romaji();
+    typed(&mut s, "kanjinihenkansuru");
+    s.handle_key(&ctrl('j'));
+    s.handle_key(&key(Key::Right));
+    s.handle_key(&ctrl('e'));
+    assert_eq!(texts(&s), ["漢字に", "henkan", "する"]);
+    s.handle_key(&ctrl_shift('j'));
+    assert_eq!(texts(&s), ["漢字に", "変換", "する"]);
+    assert_eq!(langs(&s), [None, None, None]);
+}
+
+fn with_english_words() -> Engine {
+    let words = [("the", 1_000_000u64), ("receive", 50_000)];
+    let mut e = romaji();
+    e.set_english_dictionary(Some(Arc::new(
+        crate::en::EnDictionary::from_entries(words.iter().map(|(w, c)| (w.to_string(), *c)))
+            .unwrap(),
+    )));
+    e
 }
