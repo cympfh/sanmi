@@ -100,7 +100,9 @@ impl KeySpec {
     /// True if `ev` matches this spec.
     ///
     /// For [`Key::Char`] specs Shift is ignored, because the character
-    /// already encodes it (`"A"` vs `"a"`). For [`Key::LAlt`]/[`Key::RAlt`]
+    /// already encodes it (`"A"` vs `"a"`), unless the spec is a chord
+    /// with Shift written in it (`"Ctrl+Shift+E"` needs Shift held; plain
+    /// `"Ctrl+E"` still matches with Shift too). For [`Key::LAlt`]/[`Key::RAlt`]
     /// the `alt` modifier is ignored, because pressing Alt sets it.
     ///
     /// With Ctrl/Alt/Win, character specs ignore ASCII case, so `"Ctrl+I"`
@@ -114,7 +116,10 @@ impl KeySpec {
             return false;
         }
         let (mut a, mut b) = (self.mods, ev.mods);
-        if matches!(self.key, Key::Char(_)) {
+        // A chord written with Shift and Ctrl/Alt/Win (`Ctrl+Shift+E`)
+        // needs Shift held; without Shift in the spec, Shift is ignored.
+        let shift_chord = self.mods.shift && self.mods.has_command();
+        if matches!(self.key, Key::Char(_)) && !shift_chord {
             a.shift = false;
             b.shift = false;
         }
@@ -270,6 +275,18 @@ mod tests {
         let ev = KeyEvent::new(Key::Enter, Modifiers::shift());
         assert!(!enter.matches(&ev));
         assert!(shift_enter.matches(&ev));
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        let mut ctrl_shift = ctrl;
+        ctrl_shift.shift = true;
+        let ctrl_e: KeySpec = "Ctrl+E".parse().unwrap();
+        let ctrl_shift_e: KeySpec = "Ctrl+Shift+E".parse().unwrap();
+        for c in ['e', 'E'] {
+            assert!(ctrl_e.matches(&KeyEvent::new(Key::Char(c), ctrl)));
+            assert!(ctrl_e.matches(&KeyEvent::new(Key::Char(c), ctrl_shift)));
+            assert!(!ctrl_shift_e.matches(&KeyEvent::new(Key::Char(c), ctrl)));
+            assert!(ctrl_shift_e.matches(&KeyEvent::new(Key::Char(c), ctrl_shift)));
+        }
         let ralt: KeySpec = "RAlt".parse().unwrap();
         let mut alt = Modifiers::NONE;
         alt.alt = true;

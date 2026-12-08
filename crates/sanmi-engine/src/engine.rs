@@ -211,7 +211,7 @@ struct Registration {
 }
 
 /// One phrase (文節) of an active conversion: input units `start..end`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Segment {
     pub start: usize,
     pub end: usize,
@@ -220,11 +220,23 @@ pub struct Segment {
     /// The user sized this phrase with Shift+←/→ (Japanese). Committing it
     /// teaches the engine where they want boundaries.
     pub resized: bool,
+    /// The language this phrase alone was switched to (Ctrl+J / Ctrl+K /
+    /// Ctrl+E while converting), read from its own typed keys. `None`: the
+    /// conversion's language.
+    pub lang: Option<Language>,
+    /// The candidates and selection the phrase had in the conversion's
+    /// language before it was switched (restored when switched back).
+    base: Option<(Vec<String>, usize)>,
 }
 
 impl Segment {
     pub fn current(&self) -> &str {
         &self.candidates[self.index]
+    }
+
+    /// The language this phrase is converted as within `c`.
+    pub fn language_in(&self, c: &Conversion) -> Language {
+        self.lang.unwrap_or(c.language)
     }
 }
 
@@ -247,6 +259,10 @@ pub struct Conversion {
     finished: Vec<char>,
     /// Punctuation maps (so conversion can offer typographic alternatives).
     punct: PunctSettings,
+    /// The raw keystrokes this conversion was made from. A phrase switched
+    /// to another language reads its own share of them again (see
+    /// [`Engine::segment_raw`]), so `shi` and `si` stay apart.
+    raw: Vec<char>,
 }
 
 impl Conversion {
@@ -551,6 +567,11 @@ impl Engine {
         // (reading, surface, deliberately picked over the first candidate)
         let mut items: Vec<(String, String, bool)> = Vec::new();
         for (i, seg) in c.segments.iter().enumerate() {
+            // A phrase switched to another language is not learned (its
+            // reading is the conversion's language's).
+            if seg.lang.is_some() {
+                continue;
+            }
             // A symbol or bracket: remember a deliberate pick (not the
             // first candidate) for next time.
             if let Some(typed) = learnable_symbol_key(c, i) {
@@ -813,7 +834,11 @@ impl Engine {
 
     /// Every language's view of the current raw keys.
     pub fn views(&self) -> Views {
-        let raw = self.comp.raw();
+        self.views_of(self.comp.raw())
+    }
+
+    /// Every language's view of `raw`.
+    fn views_of(&self, raw: &[char]) -> Views {
         let jkeys = self.layouts.japanese.keymap.apply(raw);
         let japanese = match &self.layouts.japanese.table {
             Some(t) => t.convert_ex(&jkeys, false, self.syllable_separator),
@@ -1126,7 +1151,12 @@ impl Engine {
 
     /// The Japanese reading with its pending tail resolved.
     pub fn kana_text(&self) -> String {
-        let jkeys = self.layouts.japanese.keymap.apply(self.comp.raw());
+        self.kana_text_of(self.comp.raw())
+    }
+
+    /// [`kana_text`](Self::kana_text) of `raw`.
+    fn kana_text_of(&self, raw: &[char]) -> String {
+        let jkeys = self.layouts.japanese.keymap.apply(raw);
         match &self.layouts.japanese.table {
             Some(t) => t
                 .convert_ex(&jkeys, true, self.syllable_separator)
@@ -1367,14 +1397,19 @@ impl Engine {
     /// The conversion Ctrl+J would start for the current keys. Shared with
     /// the floating hint so the two never disagree.
     fn japanese_conversion(&self) -> Option<Conversion> {
-        let view = self.views().japanese;
+        self.japanese_conversion_of(self.comp.raw())
+    }
+
+    /// The Japanese conversion of the keys `raw`.
+    fn japanese_conversion_of(&self, raw: &[char]) -> Option<Conversion> {
+        let view = self.views_of(raw).japanese;
         let graph = InputGraph::new(&view, self.layouts.japanese.table.as_ref());
         if graph.is_empty() {
             return None;
         }
         let dict = self.dict.clone();
         let user = self.user_snapshot();
-        let finished: Vec<char> = self.kana_text().chars().collect();
+        let finished: Vec<char> = self.kana_text_of(raw).chars().collect();
         let finished = if finished.len() == graph.len() {
             finished
         } else {
@@ -1417,6 +1452,7 @@ impl Engine {
             user,
             finished,
             punct: self.punct.clone(),
+            raw: raw.to_vec(),
         };
         let n = conv.graph.len();
         conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
@@ -1434,7 +1470,12 @@ impl Engine {
     /// The conversion Ctrl+K would start for the current keys. Shared with
     /// the floating hint so the two never disagree.
     fn chinese_conversion(&self) -> Option<Conversion> {
-        let pinyin = self.views().chinese;
+        self.chinese_conversion_of(self.comp.raw())
+    }
+
+    /// The Chinese conversion of the keys `raw`.
+    fn chinese_conversion_of(&self, raw: &[char]) -> Option<Conversion> {
+        let pinyin = self.views_of(raw).chinese;
         let user = self.user_snapshot();
         let zh = ZhLattice::with_extra(
             self.zh_dict.as_deref(),
@@ -1455,6 +1496,7 @@ impl Engine {
             user,
             finished: Vec::new(),
             punct: self.punct.clone(),
+            raw: raw.to_vec(),
         };
         conv.segments = zh_segments(&conv, 0, conv.zh.as_ref().map_or(0, |z| z.len()));
         (!conv.segments.is_empty()).then_some(conv)
@@ -1479,11 +1521,13 @@ impl Engine {
                 candidates: self.english_candidates(&raw),
                 index: 0,
                 resized: false,
+                ..Default::default()
             }],
             focus: 0,
             user: None,
             finished: Vec::new(),
             punct: self.punct.clone(),
+            raw: self.comp.raw().to_vec(),
         });
     }
 
@@ -1555,6 +1599,7 @@ impl Engine {
             ),
             index: 0,
             resized: false,
+            ..Default::default()
         }];
         c.focus = 0;
         select_text(&mut c.segments[0], text);
@@ -1569,11 +1614,230 @@ impl Engine {
             self.convert_whole(f(&self.kana_text()));
             return;
         }
+        self.restore_segment();
         if let Some(c) = self.conv.as_mut() {
             let seg = &c.segments[c.focus];
             let text = f(&c.reading(seg.start, seg.end));
             select_text(&mut c.segments[c.focus], text);
         }
+    }
+
+    /// Converts the whole input as `lang`. While already converting all
+    /// of it as `lang` (no phrase switched): the next candidate.
+    fn convert_all(&mut self, lang: Language) {
+        let plain = self
+            .conv
+            .as_ref()
+            .is_some_and(|c| c.language == lang && c.segments.iter().all(|s| s.lang.is_none()));
+        if plain {
+            self.cycle(true);
+            return;
+        }
+        self.conv = None;
+        match lang {
+            Language::Japanese => self.start_conversion(),
+            Language::Chinese => self.start_chinese_conversion(),
+            Language::English => self.start_english_conversion(),
+        }
+    }
+
+    /// While converting: converts the focused phrase alone as `lang`, from
+    /// its own typed keys. The conversion (and the input mode) keeps its
+    /// language. A phrase that already reads as `lang` moves to its next
+    /// candidate; `lang` being the conversion's own language brings back
+    /// the phrase's original candidates.
+    fn switch_segment(&mut self, lang: Language) {
+        let Some(c) = self.conv.as_ref() else { return };
+        let seg = c.focused();
+        if seg.language_in(c) == lang {
+            self.cycle(true);
+            return;
+        }
+        if lang == c.language {
+            self.restore_segment();
+            return;
+        }
+        let raw = self.segment_raw(c, c.focus);
+        let cands = self.candidates_as(lang, &raw);
+        if cands.is_empty() {
+            return;
+        }
+        let Some(c) = self.conv.as_mut() else { return };
+        let seg = &mut c.segments[c.focus];
+        if seg.base.is_none() {
+            seg.base = Some((std::mem::take(&mut seg.candidates), seg.index));
+        }
+        seg.candidates = cands;
+        seg.index = 0;
+        seg.lang = Some(lang);
+        refresh_punct_closers(c);
+    }
+
+    /// Puts the focused phrase back into the conversion's language.
+    fn restore_segment(&mut self) {
+        let dict = self.dict.clone();
+        let english = self
+            .conv
+            .as_ref()
+            .filter(|c| c.language == Language::English)
+            .map(|c| self.english_candidates(&self.views_of(&c.raw).english));
+        let Some(c) = self.conv.as_mut() else { return };
+        let focus = c.focus;
+        let seg = &c.segments[focus];
+        if seg.lang.is_none() {
+            return;
+        }
+        let (start, end) = (seg.start, seg.end);
+        let (cands, index) = match c.segments[focus].base.take() {
+            Some(b) => b,
+            None => (
+                match c.language {
+                    Language::English => english.unwrap_or_default(),
+                    _ => base_candidates(dict.as_deref(), c, start, end),
+                },
+                0,
+            ),
+        };
+        if cands.is_empty() {
+            return;
+        }
+        let seg = &mut c.segments[focus];
+        seg.index = index.min(cands.len() - 1);
+        seg.candidates = cands;
+        seg.lang = None;
+        refresh_punct_closers(c);
+    }
+
+    /// The candidates of the keys `raw` read as `lang` on their own (a
+    /// switched phrase): the best conversion first, then the candidates
+    /// for the keys as one word.
+    fn candidates_as(&self, lang: Language, raw: &[char]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push = |s: String| {
+            if !s.is_empty() && !out.contains(&s) {
+                out.push(s);
+            }
+        };
+        match lang {
+            Language::English => {
+                let english = self.views_of(raw).english;
+                if english.is_empty() {
+                    return out;
+                }
+                self.english_candidates(&english).into_iter().for_each(push);
+            }
+            Language::Chinese => {
+                let Some(c) = self.chinese_conversion_of(raw) else {
+                    return out;
+                };
+                push(c.text());
+                if let Some(zh) = c.zh.as_ref() {
+                    zh.candidates(0, zh.len(), CANDIDATE_LIMIT)
+                        .into_iter()
+                        .for_each(&mut push);
+                }
+            }
+            Language::Japanese => {
+                let Some(c) = self.japanese_conversion_of(raw) else {
+                    return out;
+                };
+                push(c.text());
+                let n = c.graph.len();
+                span_candidates(
+                    self.dict.as_deref(),
+                    c.lattice.as_ref(),
+                    &c.graph,
+                    0,
+                    n,
+                    None,
+                    CANDIDATE_LIMIT,
+                )
+                .into_iter()
+                .for_each(&mut push);
+            }
+        }
+        out.truncate(CANDIDATE_LIMIT);
+        out
+    }
+
+    /// The raw keystrokes phrase `i` of `c` was typed with (its units
+    /// mapped back to the keys; see [`Engine::raw_bounds`]).
+    fn segment_raw(&self, c: &Conversion, i: usize) -> Vec<char> {
+        let Some(seg) = c.segments.get(i) else {
+            return Vec::new();
+        };
+        if c.language == Language::English {
+            return c.raw.clone();
+        }
+        let b = self.raw_bounds(c);
+        let len = c.raw.len();
+        let end = b.get(seg.end).copied().unwrap_or(len).min(len);
+        let start = b.get(seg.start).copied().unwrap_or(0).min(end);
+        c.raw[start..end].to_vec()
+    }
+
+    /// For each position of `c` (Japanese input units, Chinese pinyin
+    /// letters; `0..=len`), the index of the raw keystroke it starts at.
+    /// Always starts at 0, ends at the number of keys and never goes back.
+    pub(crate) fn raw_bounds(&self, c: &Conversion) -> Vec<usize> {
+        let len = c.raw.len();
+        match c.language {
+            Language::English => vec![0, len],
+            Language::Chinese => {
+                // The keymap maps one key to one letter; the lattice drops
+                // the separators.
+                let pinyin: Vec<char> = self.layouts.chinese.keymap.apply(&c.raw).chars().collect();
+                let mut b: Vec<usize> = pinyin
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, &ch)| Some(ch) != self.syllable_separator)
+                    .map(|(i, _)| i)
+                    .collect();
+                b.push(len);
+                b
+            }
+            Language::Japanese => self.japanese_raw_bounds(&c.raw, c.graph.len()),
+        }
+    }
+
+    /// [`raw_bounds`](Self::raw_bounds) of a Japanese conversion with `n`
+    /// units. The kana table is fed one key at a time; the units it has
+    /// put out by then end where the keys still waiting (pending) begin:
+    /// `kka` is `k` + `ka` (っか), `nka` is `n` + `ka` (んか). Units put
+    /// out together (`kya` -> きゃ) end at the same key.
+    fn japanese_raw_bounds(&self, raw: &[char], n: usize) -> Vec<usize> {
+        use crate::kana::KanaPiece;
+        let jkeys: Vec<char> = self.layouts.japanese.keymap.apply(raw).chars().collect();
+        let len = jkeys.len();
+        let Some(table) = self.layouts.japanese.table.as_ref() else {
+            return (0..=n).map(|u| u.min(len)).collect();
+        };
+        let mut b = vec![0usize; n + 1];
+        let mut done = 0;
+        for p in 1..=len {
+            let prefix: String = jkeys[..p].iter().collect();
+            let view = table.convert_ex(&prefix, false, self.syllable_separator);
+            let mut out = 0;
+            let mut pending = 0;
+            for piece in &view.pieces {
+                match piece {
+                    KanaPiece::Kana(s) => out += s.chars().count(),
+                    KanaPiece::Literal(_) => out += 1,
+                    KanaPiece::Pending(s) => pending += s.chars().count(),
+                }
+            }
+            let at = p.saturating_sub(pending);
+            while done < out.min(n) {
+                done += 1;
+                b[done] = at.max(b[done - 1]);
+            }
+        }
+        // The pending tail: one unit per key, from the end.
+        for u in done + 1..=n {
+            b[u] = len.saturating_sub(n - u).max(b[u - 1]).min(len);
+        }
+        b[n] = len;
+        b
     }
 
     fn converting_as(&self, lang: Language) -> bool {
@@ -1597,6 +1861,9 @@ impl Engine {
             return false;
         }
         let seg = c.focused();
+        if seg.lang.is_some() {
+            return false;
+        }
         let mut targets: Vec<(String, String)> = Vec::new();
         if let Some(r) = c.learn_reading(seg.start, seg.end) {
             targets.push((r, seg.current().to_string()));
@@ -1646,6 +1913,11 @@ impl Engine {
         if same_split {
             fresh.focus = old.focus;
             for (f, o) in fresh.segments.iter_mut().zip(&old.segments) {
+                if o.lang.is_some() {
+                    // A switched phrase stays as it was.
+                    *f = o.clone();
+                    continue;
+                }
                 f.resized = o.resized;
                 // Keep the selection of the phrases that were not touched.
                 if o.index != 0 && f.candidates.get(o.index) == o.candidates.get(o.index) {
@@ -1660,7 +1932,11 @@ impl Engine {
                 .unwrap_or(0);
         }
         // The focused phrase starts again from its best candidate.
-        if let Some(s) = fresh.segments.get_mut(fresh.focus) {
+        if let Some(s) = fresh
+            .segments
+            .get_mut(fresh.focus)
+            .filter(|s| s.lang.is_none())
+        {
             s.index = 0;
         }
         refresh_punct_closers(&mut fresh);
@@ -1676,6 +1952,7 @@ impl Engine {
             } else {
                 (seg.index + n - 1) % n
             };
+            mirror_opener(c);
             refresh_punct_closers(c);
         }
     }
@@ -1692,6 +1969,24 @@ impl Engine {
                 (page + pages - 1) % pages
             };
             seg.index = page * size;
+        }
+    }
+
+    /// [`resize`](Self::resize); a phrase switched to another language
+    /// stays in it, read again from the keys of its new size.
+    fn resize_keeping_language(&mut self, longer: bool) {
+        let span = |e: &Self| {
+            e.conv
+                .as_ref()
+                .map(|c| (c.focused().start, c.focused().end))
+        };
+        let switched = self.conv.as_ref().and_then(|c| c.focused().lang);
+        let before = span(self);
+        self.resize(longer);
+        if let Some(lang) = switched {
+            if span(self) != before {
+                self.switch_segment(lang);
+            }
         }
     }
 
@@ -1714,6 +2009,7 @@ impl Engine {
                 candidates: zh.candidates(start, new_end, CANDIDATE_LIMIT),
                 index: 0,
                 resized: false,
+                ..Default::default()
             };
             let surface = focused.candidates.first().cloned().unwrap_or_default();
             let before = c.segments[..c.focus].to_vec();
@@ -1768,6 +2064,7 @@ impl Engine {
             ),
             index: 0,
             resized: true,
+            ..Default::default()
         };
         let surface = focused.candidates.first().cloned().unwrap_or_default();
         let before = c.segments[..c.focus].to_vec();
@@ -1798,6 +2095,7 @@ impl Engine {
             return self.update();
         }
         seg.index = i;
+        mirror_opener(c);
         refresh_punct_closers(c);
         if c.focus + 1 < c.segments.len() {
             c.focus += 1;
@@ -1810,26 +2108,27 @@ impl Engine {
     fn act(&mut self, action: Action) -> Response {
         let converting = self.conv.is_some();
         match action {
-            Action::ConvertJapanese if converting && !self.converting_as(Language::Japanese) => {
-                self.start_conversion();
+            Action::ConvertJapanese | Action::ConvertChinese | Action::ConvertEnglish
+                if converting =>
+            {
+                let lang = match action {
+                    Action::ConvertJapanese => Language::Japanese,
+                    Action::ConvertChinese => Language::Chinese,
+                    _ => Language::English,
+                };
+                self.switch_segment(lang);
                 self.update()
             }
-            Action::ConvertEnglish => {
-                if self.converting_as(Language::English) {
-                    self.cycle(true);
-                } else {
-                    self.conv = None;
-                    self.start_english_conversion();
-                }
+            Action::ConvertEnglish | Action::ConvertEnglishAll => {
+                self.convert_all(Language::English);
                 self.update()
             }
-            Action::ConvertChinese => {
-                if self.converting_as(Language::Chinese) {
-                    self.cycle(true);
-                } else {
-                    self.conv = None;
-                    self.start_chinese_conversion();
-                }
+            Action::ConvertChinese | Action::ConvertChineseAll => {
+                self.convert_all(Language::Chinese);
+                self.update()
+            }
+            Action::ConvertJapaneseAll => {
+                self.convert_all(Language::Japanese);
                 self.update()
             }
             Action::ConvertJapanese | Action::NextCandidate => {
@@ -1861,11 +2160,11 @@ impl Engine {
                 self.update()
             }
             Action::ExtendSegment => {
-                self.resize(true);
+                self.resize_keeping_language(true);
                 self.update()
             }
             Action::ShrinkSegment => {
-                self.resize(false);
+                self.resize_keeping_language(false);
                 self.update()
             }
             Action::SelectCandidate(pos) => self.select(pos as usize),
@@ -2185,25 +2484,63 @@ fn preferred_closer(c: &Conversion, before: &[Segment], typed: char) -> Option<S
     if !punct::is_closer_key(typed) {
         return None;
     }
-    for seg in before.iter().rev() {
-        let open = seg.current();
-        let Some(ok) = punct_typed_key(c, seg.start, seg.end, open) else {
+    let open = before.get(matching_opener(c, before, typed)?)?.current();
+    punct::paired_closer(open).map(str::to_string)
+}
+
+/// The phrase among `before` holding the opener that a closer typed as
+/// `typed` right after them closes, nesting aware: in `[[a]b]` the last
+/// `]` closes the first `[`. Brackets of other kinds do not get in the
+/// way. Phrases switched to another language are not brackets.
+fn matching_opener(c: &Conversion, before: &[Segment], typed: char) -> Option<usize> {
+    let family = punct::bracket_family(typed)?;
+    let mut open: Vec<(usize, char)> = Vec::new();
+    for (j, seg) in before.iter().enumerate() {
+        if seg.lang.is_some() || seg.candidates.is_empty() {
+            continue;
+        }
+        let Some(k) = punct_typed_key(c, seg.start, seg.end, seg.current()) else {
             continue;
         };
-        let pair = |k: char| match k {
-            '(' | ')' => Some('('),
-            '[' | ']' => Some('['),
-            '<' | '>' => Some('<'),
-            '{' | '}' => Some('{'),
-            _ => None,
+        let Some(f) = punct::bracket_family(k) else {
+            continue;
         };
-        if pair(ok) == pair(typed) {
-            if let Some(cl) = punct::paired_closer(open) {
-                return Some(cl.to_string());
-            }
+        if punct::is_opener_key(k) {
+            open.push((j, f));
+        } else if let Some(pos) = open.iter().rposition(|&(_, g)| g == f) {
+            open.remove(pos);
         }
     }
-    None
+    open.iter()
+        .rev()
+        .find(|&&(_, f)| f == family)
+        .map(|&(j, _)| j)
+}
+
+/// After the user picked a closing bracket for the focused phrase, its
+/// opener takes the matching kind (`」` picked: `「`).
+fn mirror_opener(c: &mut Conversion) {
+    let i = c.focus;
+    let Some(seg) = c.segments.get(i) else { return };
+    if seg.lang.is_some() || seg.index == 0 {
+        return;
+    }
+    let close = seg.current().to_string();
+    let Some(typed) = punct_typed_key(c, seg.start, seg.end, &close) else {
+        return;
+    };
+    if !punct::is_closer_key(typed) {
+        return;
+    }
+    let Some(open) = punct::paired_opener(&close) else {
+        return;
+    };
+    let Some(j) = matching_opener(c, &c.segments[..i], typed) else {
+        return;
+    };
+    if c.segments[j].current() != open {
+        select_text(&mut c.segments[j], open.to_string());
+    }
 }
 
 fn decorate_punct_candidates(
@@ -2251,6 +2588,9 @@ fn decorate_punct_candidates(
 fn refresh_punct_closers(c: &mut Conversion) {
     let n = c.segments.len();
     for i in 0..n {
+        if c.segments[i].lang.is_some() {
+            continue;
+        }
         let start = c.segments[i].start;
         let end = c.segments[i].end;
         let current = c.segments[i].current().to_string();
@@ -2261,10 +2601,20 @@ fn refresh_punct_closers(c: &mut Conversion) {
             continue;
         }
         let before = c.segments[..i].to_vec();
+        // A picked closer that already pairs with its opener keeps its
+        // list as it is, so cycling it goes through every kind.
+        if c.segments[i].index != 0
+            && preferred_closer(c, &before, typed).as_deref() == Some(current.as_str())
+        {
+            continue;
+        }
         let mut cands = c.segments[i].candidates.clone();
         decorate_punct_candidates(c, start, end, &current, &before, &mut cands);
-        // A closer nobody picked yet follows the opener; a picked one stays.
-        let pos = if c.segments[i].index == 0 {
+        // A closer follows its opener (a picked one too: picking a closer
+        // changes the opener, see `mirror_opener`). Without an opener, a
+        // picked closer stays.
+        let pairs = preferred_closer(c, &before, typed).is_some();
+        let pos = if c.segments[i].index == 0 || pairs {
             0
         } else {
             cands.iter().position(|s| *s == current).unwrap_or(0)
@@ -2272,6 +2622,43 @@ fn refresh_punct_closers(c: &mut Conversion) {
         c.segments[i].candidates = cands;
         c.segments[i].index = pos;
     }
+}
+
+/// The candidates of units `start..end` as one phrase in the conversion's
+/// language (Japanese or Chinese), the way Shift+←/→ makes them.
+fn base_candidates(
+    dict: Option<&Dictionary>,
+    c: &Conversion,
+    start: usize,
+    end: usize,
+) -> Vec<String> {
+    let mut seg = Segment {
+        start,
+        end,
+        ..Default::default()
+    };
+    seg.candidates = match c.zh.as_ref() {
+        Some(zh) => zh.candidates(start, end, CANDIDATE_LIMIT),
+        None => span_candidates(
+            dict,
+            c.lattice.as_ref(),
+            &c.graph,
+            start,
+            end,
+            None,
+            CANDIDATE_LIMIT,
+        ),
+    };
+    let surface = seg.candidates.first().cloned().unwrap_or_default();
+    let before = c
+        .segments
+        .iter()
+        .take_while(|s| s.end <= start)
+        .cloned()
+        .collect::<Vec<_>>();
+    decorate_punct_candidates(c, start, end, &surface, &before, &mut seg.candidates);
+    c.promote(&mut seg);
+    seg.candidates
 }
 
 /// Splits units `start..end` into phrases with their candidates. Without a
@@ -2320,6 +2707,7 @@ fn segment_range(
             candidates: cands,
             index: 0,
             resized: false,
+            ..Default::default()
         };
         c.promote(&mut seg);
         if !seg.candidates.is_empty() {
@@ -2373,6 +2761,7 @@ fn zh_segments(c: &Conversion, start: usize, end: usize) -> Vec<Segment> {
             candidates: cands,
             index: 0,
             resized: false,
+            ..Default::default()
         };
         c.promote(&mut seg);
         if !seg.candidates.is_empty() {
@@ -2725,6 +3114,12 @@ mod tests {
         let mut m = Modifiers::NONE;
         m.ctrl = true;
         KeyEvent::new(Key::Char(c), m)
+    }
+
+    fn ctrl_shift(c: char) -> KeyEvent {
+        let mut m = Modifiers::shift();
+        m.ctrl = true;
+        KeyEvent::new(Key::Char(c.to_ascii_uppercase()), m)
     }
 
     fn texts(e: &Engine) -> Vec<(String, bool)> {
@@ -3150,11 +3545,12 @@ commit_hiragana = ["F8"]
         typed(&mut e, "kanji");
         e.handle_key(&ctrl('j'));
         assert_eq!(e.conversion().unwrap().language, Language::Japanese);
-        e.handle_key(&ctrl('k'));
+        // The whole-input keys switch the whole conversion.
+        e.handle_key(&ctrl_shift('k'));
         assert_eq!(e.conversion().unwrap().language, Language::Chinese);
         // `k` is no word of the zh fixture and passes through.
         assert_eq!(e.display(), "k安几");
-        e.handle_key(&ctrl('j'));
+        e.handle_key(&ctrl_shift('j'));
         assert_eq!(e.conversion().unwrap().language, Language::Japanese);
         // Typing during a Chinese conversion commits it.
         let mut z = zh_engine();
@@ -3215,10 +3611,13 @@ commit_hiragana = ["F8"]
         typed(&mut e, "hal");
         e.handle_key(&ctrl('j'));
         assert_eq!(e.display(), "仮名");
-        // Ctrl+E undoes the conversion into the raw letters; no commit.
+        // Ctrl+E turns the (only) phrase into the raw letters; no commit.
+        // The conversion stays Japanese.
         assert!(e.test_key(&ctrl('e')));
         assert_eq!(e.handle_key(&ctrl('e')), converted("hal"));
-        assert_eq!(e.conversion().unwrap().language, Language::English);
+        let c = e.conversion().unwrap();
+        assert_eq!(c.language, Language::Japanese);
+        assert_eq!(c.focused().lang, Some(Language::English));
         assert_eq!(enter(&mut e), "hal");
         // Shift+Enter: raw English and commit, even while converting.
         typed(&mut e, "hal");

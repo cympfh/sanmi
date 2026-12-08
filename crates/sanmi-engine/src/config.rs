@@ -317,6 +317,16 @@ pub struct KeysSection {
     pub commit_english: Vec<String>,
     #[serde(default = "d_convert_english")]
     pub convert_english: Vec<String>,
+    /// Convert the whole input as Japanese, also while converting (where
+    /// `convert_japanese` only changes the focused phrase).
+    #[serde(default = "d_convert_japanese_all")]
+    pub convert_japanese_all: Vec<String>,
+    /// Like `convert_japanese_all`, as Chinese.
+    #[serde(default = "d_convert_chinese_all")]
+    pub convert_chinese_all: Vec<String>,
+    /// Like `convert_japanese_all`, as English.
+    #[serde(default = "d_convert_english_all")]
+    pub convert_english_all: Vec<String>,
     #[serde(default = "d_backspace")]
     pub backspace: Vec<String>,
     #[serde(default = "d_cancel")]
@@ -386,6 +396,15 @@ fn d_commit() -> Vec<String> {
 }
 fn d_convert_english() -> Vec<String> {
     v(&["Ctrl+E"])
+}
+fn d_convert_japanese_all() -> Vec<String> {
+    v(&["Ctrl+Shift+J"])
+}
+fn d_convert_chinese_all() -> Vec<String> {
+    v(&["Ctrl+Shift+K"])
+}
+fn d_convert_english_all() -> Vec<String> {
+    v(&["Ctrl+Shift+E"])
 }
 fn d_commit_english() -> Vec<String> {
     v(&["Shift+Enter"])
@@ -469,12 +488,15 @@ fn is_stale(name: &str, value: &[String]) -> bool {
 
 impl KeysSection {
     /// Names of every configurable action, in the order of `default.toml`.
-    pub const ACTION_NAMES: [&'static str; 23] = [
+    pub const ACTION_NAMES: [&'static str; 26] = [
         "toggle_ime",
         "smart_convert",
         "convert_japanese",
         "convert_chinese",
         "convert_english",
+        "convert_japanese_all",
+        "convert_chinese_all",
+        "convert_english_all",
         "convert_katakana",
         "convert_halfwidth_katakana",
         "convert_hiragana",
@@ -503,6 +525,9 @@ impl KeysSection {
             "convert_japanese" => &self.convert_japanese,
             "convert_chinese" => &self.convert_chinese,
             "convert_english" => &self.convert_english,
+            "convert_japanese_all" => &self.convert_japanese_all,
+            "convert_chinese_all" => &self.convert_chinese_all,
+            "convert_english_all" => &self.convert_english_all,
             "convert_katakana" => &self.convert_katakana,
             "convert_halfwidth_katakana" => &self.convert_halfwidth_katakana,
             "convert_hiragana" => &self.convert_hiragana,
@@ -574,6 +599,9 @@ impl Default for KeysSection {
             commit: d_commit(),
             commit_english: d_commit_english(),
             convert_english: d_convert_english(),
+            convert_japanese_all: d_convert_japanese_all(),
+            convert_chinese_all: d_convert_chinese_all(),
+            convert_english_all: d_convert_english_all(),
             backspace: d_backspace(),
             cancel: d_cancel(),
             next_candidate: d_next_candidate(),
@@ -603,17 +631,27 @@ pub enum Action {
     /// or commit them as English followed by a space. While converting:
     /// next candidate (wraps around). With nothing typed: a space.
     SmartConvert,
-    /// Convert as Japanese only. While converting: next candidate.
+    /// Convert as Japanese only. While converting: only the focused phrase
+    /// (back to the conversion's own language if it was switched; next
+    /// candidate if it already reads as Japanese).
     ConvertJapanese,
-    /// Convert as Chinese only (not implemented yet: no-op).
+    /// Convert as Chinese only. While converting: only the focused phrase,
+    /// like [`Action::ConvertJapanese`] (again: back, or next candidate).
     ConvertChinese,
     /// Commit the current text (the selected candidate while converting).
     Commit,
     /// Commit the raw keys as English.
     CommitEnglish,
-    /// Convert the word as English: for now the raw letters (later also
-    /// spelling corrections, raw spelling first). Does not commit.
+    /// Convert the word as English: the raw letters, then spelling
+    /// corrections. Does not commit. While converting: only the focused
+    /// phrase, like [`Action::ConvertJapanese`].
     ConvertEnglish,
+    /// Convert the whole input as Japanese, also while converting.
+    ConvertJapaneseAll,
+    /// Convert the whole input as Chinese, also while converting.
+    ConvertChineseAll,
+    /// Convert the whole input as English, also while converting.
+    ConvertEnglishAll,
     /// Remove the last raw keystroke. While converting: back to the kana.
     Backspace,
     /// Discard the composition. While converting: back to the kana.
@@ -684,13 +722,16 @@ pub struct Bindings {
 impl Bindings {
     pub fn from_section(keys: &KeysSection) -> Result<Self, ConfigError> {
         let mut entries = Vec::new();
-        let groups: [(&Vec<String>, Action); 21] = [
+        let groups: [(&Vec<String>, Action); 24] = [
             (&keys.smart_convert, Action::SmartConvert),
             (&keys.convert_japanese, Action::ConvertJapanese),
             (&keys.convert_chinese, Action::ConvertChinese),
             (&keys.commit, Action::Commit),
             (&keys.commit_english, Action::CommitEnglish),
             (&keys.convert_english, Action::ConvertEnglish),
+            (&keys.convert_japanese_all, Action::ConvertJapaneseAll),
+            (&keys.convert_chinese_all, Action::ConvertChineseAll),
+            (&keys.convert_english_all, Action::ConvertEnglishAll),
             (&keys.backspace, Action::Backspace),
             (&keys.cancel, Action::Cancel),
             (&keys.next_candidate, Action::NextCandidate),
@@ -742,10 +783,17 @@ impl Bindings {
         &'a self,
         ev: &'a crate::keys::KeyEvent,
     ) -> impl Iterator<Item = Action> + 'a {
-        self.entries
+        // A chord written with Shift (Ctrl+Shift+E) wins over the same
+        // chord without it (Ctrl+E), which also matches with Shift held.
+        let shifted = self
+            .entries
             .iter()
-            .filter(move |(spec, _)| spec.matches(ev))
-            .map(|(_, a)| *a)
+            .filter(move |(spec, _)| spec.mods.shift && spec.matches(ev));
+        let rest = self
+            .entries
+            .iter()
+            .filter(move |(spec, _)| !spec.mods.shift && spec.matches(ev));
+        shifted.chain(rest).map(|(_, a)| *a)
     }
 
     /// Labels shown next to candidates (the `select_candidate` keys).
@@ -1215,6 +1263,31 @@ mod tests {
             c.bindings.lookup(&KeyEvent::new(Key::Char('j'), ctrl)),
             None
         );
+    }
+
+    #[test]
+    fn whole_input_keys_need_shift() {
+        let c = Config::default();
+        let mut ctrl = Modifiers::NONE;
+        ctrl.ctrl = true;
+        let mut ctrl_shift = ctrl;
+        ctrl_shift.shift = true;
+        for (ch, one, all) in [
+            ('j', Action::ConvertJapanese, Action::ConvertJapaneseAll),
+            ('k', Action::ConvertChinese, Action::ConvertChineseAll),
+            ('e', Action::ConvertEnglish, Action::ConvertEnglishAll),
+        ] {
+            for c2 in [ch, ch.to_ascii_uppercase()] {
+                assert_eq!(
+                    c.bindings.lookup(&KeyEvent::new(Key::Char(c2), ctrl)),
+                    Some(one)
+                );
+                assert_eq!(
+                    c.bindings.lookup(&KeyEvent::new(Key::Char(c2), ctrl_shift)),
+                    Some(all)
+                );
+            }
+        }
     }
 
     #[test]
