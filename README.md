@@ -188,7 +188,9 @@ Brackets, quotes and the other ASCII symbols (`( ) [ ] { } < > ! ? / @ # $ % & *
 
 | Key | Japanese | Chinese |
 | --- | --- | --- |
-| `(` `)` `!` `?` `:` `;` `{` `}` `@` `#` `$` `%` `&` `*` `+` `=` `^` `_` `\|` `` ` `` `-` | full-width, then half-width | same |
+| `(` | `（` `(` `「` `『` `【` `〔` `［` `〈` `《` | `（` `(` `《` `〈` `【` `「` `『` `〔` `［` |
+| `)` | `）` `)` `」` `』` `】` `〕` `］` `〉` `》` | `）` `)` `》` `〉` `】` `」` `』` `〕` `］` |
+| `!` `?` `:` `;` `{` `}` `@` `#` `$` `%` `&` `*` `+` `=` `^` `_` `\|` `` ` `` `-` | full-width, then half-width | same |
 | `[` | `「` `『` `【` `［` `[` | `[` `《` `〈` `【` `［` |
 | `]` | `」` `』` `】` `］` `]` | `]` `》` `〉` `】` `］` |
 | `<` / `>` | `＜` `〈` `《` `<` / `＞` `〉` `》` `>` | `《` `〈` `＜` `<` / `》` `〉` `＞` `>` |
@@ -197,8 +199,8 @@ Brackets, quotes and the other ASCII symbols (`( ) [ ] { } < > ! ? / @ # $ % & *
 | `"` / `'` | `“` `”` `＂` `"` / `‘` `’` `＇` `'` | same |
 | `\` | `＼` `￥` `\` | `、` `＼` `\` |
 
-- A closing bracket starts with the kind chosen for its opener (after `“` the next `"` starts with `”`).
-- Your choices are learned: pick `『` for `[` once and `[` starts with `『` next time (and its closer with `』`). The newest choice wins, per language and per symbol, and it persists in the history file like other learning. Closing brackets follow their opener and are not learned on their own.
+- A closing bracket follows the kind chosen for the opener it pairs with. Pairs are found nesting aware: in `[[kanji]ni]`, making the first `[` a `【` turns only the last `]` into `】`. Brackets typed with other keys (`(` vs `[`) do not count. Picking a closer changes its opener to match. Pairs: `（）` `()` `「」` `『』` `【】` `〔〕` `［］` `[]` `〈〉` `《》` `＜＞` `<>` `｛｝` `{}`. After `“` the next `"` starts with `”`.
+- Your choices are learned: pick `『` for `[` once and `[` starts with `『` next time (and its closer with `』`). The newest choice wins, per language and per symbol, and it persists in the history file like other learning. Closing brackets follow their opener and are not learned on their own; when picking a closer changes the opener, that is learned as the opener's choice.
 - Japanese `-` is still `ー` (a kana-table rule). Digits and letters are not affected.
 - Smart Space treats symbols-only input as English: the keys are committed as typed, plus a space.
 - Settings from 0.7.0 and earlier still load. Bracket and symbol keys in `[punctuation.*.custom]` (such as `"[" = "「"`) are ignored with a warning in the log (`trace.log` while `trace.on` exists). The Chinese `quotes` preset reads as `fullwidth`.

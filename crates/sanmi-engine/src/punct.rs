@@ -294,8 +294,12 @@ impl PunctSettings {
 fn symbol_candidates(lang: Language, typed: char) -> Option<&'static [&'static str]> {
     let zh = lang == Language::Chinese;
     Some(match typed {
-        '(' => &["（", "("],
-        ')' => &["）", ")"],
+        // Any bracket can come from `(` / `)` too; the closer follows the
+        // opener's kind (see `paired_closer`).
+        '(' if zh => &["（", "(", "《", "〈", "【", "「", "『", "〔", "［"],
+        ')' if zh => &["）", ")", "》", "〉", "】", "」", "』", "〕", "］"],
+        '(' => &["（", "(", "「", "『", "【", "〔", "［", "〈", "《"],
+        ')' => &["）", ")", "」", "』", "】", "〕", "］", "〉", "》"],
         '!' => &["！", "!"],
         '?' => &["？", "?"],
         ':' => &["：", ":"],
@@ -436,12 +440,50 @@ pub fn paired_closer(open: &str) -> Option<&'static str> {
         "【" => "】",
         "《" => "》",
         "〈" => "〉",
+        "〔" => "〕",
         "“" => "”",
         "‘" => "’",
         "<" => ">",
         "＜" => "＞",
         _ => return None,
     })
+}
+
+/// The opener that `close` pairs with (the reverse of [`paired_closer`]).
+pub fn paired_opener(close: &str) -> Option<&'static str> {
+    Some(match close {
+        ")" => "(",
+        "）" => "（",
+        "]" => "[",
+        "］" => "［",
+        "}" => "{",
+        "｝" => "｛",
+        "」" => "「",
+        "』" => "『",
+        "】" => "【",
+        "》" => "《",
+        "〉" => "〈",
+        "〕" => "〔",
+        ">" => "<",
+        "＞" => "＜",
+        _ => return None,
+    })
+}
+
+/// The bracket pair a typed key opens or closes: `(`, `[`, `<` or `{`.
+pub fn bracket_family(typed: char) -> Option<char> {
+    match typed {
+        '(' | ')' => Some('('),
+        '[' | ']' => Some('['),
+        '<' | '>' => Some('<'),
+        '{' | '}' => Some('{'),
+        _ => None,
+    }
+}
+
+/// True if `typed` is an opening bracket key.
+pub fn is_opener_key(typed: char) -> bool {
+    matches!(typed, '(' | '[' | '<' | '{')
 }
 
 /// True if `typed` is a closing bracket key that may follow a pair.
@@ -731,9 +773,26 @@ mod tests {
     fn full_width_then_half_width_for_pairs_and_marks() {
         for lang in [Language::Japanese, Language::Chinese] {
             let map = PunctMap::from_pairs(&[]);
+            // `(` / `)`: full-width and half-width first, then the other
+            // brackets.
+            for (raw, wide) in [('(', "（"), (')', "）")] {
+                let got = alts(lang, &map, raw);
+                assert_eq!(
+                    got[..2],
+                    strs(&[wide, &raw.to_string()])[..],
+                    "{lang:?} {raw}"
+                );
+                assert!(got.len() > 2, "{lang:?} {raw}");
+                for g in &got {
+                    let pair = if raw == '(' {
+                        paired_closer(g)
+                    } else {
+                        paired_opener(g)
+                    };
+                    assert!(pair.is_some(), "{lang:?} {g}");
+                }
+            }
             for (raw, wide) in [
-                ('(', "（"),
-                (')', "）"),
                 ('!', "！"),
                 ('?', "？"),
                 (':', "："),

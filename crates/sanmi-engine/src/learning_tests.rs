@@ -599,13 +599,15 @@ fn closing_brackets_are_not_learned_on_their_own() {
     e.handle_key(&key(Key::Right));
     e.handle_key(&key(Key::Right));
     e.handle_key(&key(Key::Down));
-    assert_eq!(commit(&mut e), "（漢字)");
+    // The opener follows the picked closer (0.13.0).
+    assert_eq!(commit(&mut e), "(漢字)");
     let h = l.lock().unwrap();
     assert!(h.history().get(Language::Japanese, "sym:)", ")").is_none());
     assert!(h.history().get(Language::Japanese, "sym:(", "（").is_none());
+    // What is remembered is the opener's kind; the closer follows it.
+    assert!(h.history().get(Language::Japanese, "sym:(", "(").is_some());
     drop(h);
-    // The next conversion does not remember it either.
-    assert_eq!(convert_ja(&mut e, "(kanji)"), ["（", "漢字", "）"]);
+    assert_eq!(convert_ja(&mut e, "(kanji)"), ["(", "漢字", ")"]);
 }
 
 #[test]

@@ -1952,6 +1952,7 @@ impl Engine {
             } else {
                 (seg.index + n - 1) % n
             };
+            mirror_opener(c);
             refresh_punct_closers(c);
         }
     }
@@ -2094,6 +2095,7 @@ impl Engine {
             return self.update();
         }
         seg.index = i;
+        mirror_opener(c);
         refresh_punct_closers(c);
         if c.focus + 1 < c.segments.len() {
             c.focus += 1;
@@ -2482,25 +2484,63 @@ fn preferred_closer(c: &Conversion, before: &[Segment], typed: char) -> Option<S
     if !punct::is_closer_key(typed) {
         return None;
     }
-    for seg in before.iter().rev() {
-        let open = seg.current();
-        let Some(ok) = punct_typed_key(c, seg.start, seg.end, open) else {
+    let open = before.get(matching_opener(c, before, typed)?)?.current();
+    punct::paired_closer(open).map(str::to_string)
+}
+
+/// The phrase among `before` holding the opener that a closer typed as
+/// `typed` right after them closes, nesting aware: in `[[a]b]` the last
+/// `]` closes the first `[`. Brackets of other kinds do not get in the
+/// way. Phrases switched to another language are not brackets.
+fn matching_opener(c: &Conversion, before: &[Segment], typed: char) -> Option<usize> {
+    let family = punct::bracket_family(typed)?;
+    let mut open: Vec<(usize, char)> = Vec::new();
+    for (j, seg) in before.iter().enumerate() {
+        if seg.lang.is_some() || seg.candidates.is_empty() {
+            continue;
+        }
+        let Some(k) = punct_typed_key(c, seg.start, seg.end, seg.current()) else {
             continue;
         };
-        let pair = |k: char| match k {
-            '(' | ')' => Some('('),
-            '[' | ']' => Some('['),
-            '<' | '>' => Some('<'),
-            '{' | '}' => Some('{'),
-            _ => None,
+        let Some(f) = punct::bracket_family(k) else {
+            continue;
         };
-        if pair(ok) == pair(typed) {
-            if let Some(cl) = punct::paired_closer(open) {
-                return Some(cl.to_string());
-            }
+        if punct::is_opener_key(k) {
+            open.push((j, f));
+        } else if let Some(pos) = open.iter().rposition(|&(_, g)| g == f) {
+            open.remove(pos);
         }
     }
-    None
+    open.iter()
+        .rev()
+        .find(|&&(_, f)| f == family)
+        .map(|&(j, _)| j)
+}
+
+/// After the user picked a closing bracket for the focused phrase, its
+/// opener takes the matching kind (`」` picked: `「`).
+fn mirror_opener(c: &mut Conversion) {
+    let i = c.focus;
+    let Some(seg) = c.segments.get(i) else { return };
+    if seg.lang.is_some() || seg.index == 0 {
+        return;
+    }
+    let close = seg.current().to_string();
+    let Some(typed) = punct_typed_key(c, seg.start, seg.end, &close) else {
+        return;
+    };
+    if !punct::is_closer_key(typed) {
+        return;
+    }
+    let Some(open) = punct::paired_opener(&close) else {
+        return;
+    };
+    let Some(j) = matching_opener(c, &c.segments[..i], typed) else {
+        return;
+    };
+    if c.segments[j].current() != open {
+        select_text(&mut c.segments[j], open.to_string());
+    }
 }
 
 fn decorate_punct_candidates(
@@ -2561,10 +2601,20 @@ fn refresh_punct_closers(c: &mut Conversion) {
             continue;
         }
         let before = c.segments[..i].to_vec();
+        // A picked closer that already pairs with its opener keeps its
+        // list as it is, so cycling it goes through every kind.
+        if c.segments[i].index != 0
+            && preferred_closer(c, &before, typed).as_deref() == Some(current.as_str())
+        {
+            continue;
+        }
         let mut cands = c.segments[i].candidates.clone();
         decorate_punct_candidates(c, start, end, &current, &before, &mut cands);
-        // A closer nobody picked yet follows the opener; a picked one stays.
-        let pos = if c.segments[i].index == 0 {
+        // A closer follows its opener (a picked one too: picking a closer
+        // changes the opener, see `mirror_opener`). Without an opener, a
+        // picked closer stays.
+        let pairs = preferred_closer(c, &before, typed).is_some();
+        let pos = if c.segments[i].index == 0 || pairs {
             0
         } else {
             cands.iter().position(|s| *s == current).unwrap_or(0)
