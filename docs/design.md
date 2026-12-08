@@ -102,7 +102,7 @@ tools/gen_romaji.py   romaji.txt の生成スクリプト
 - 辞書: `tools/build_zh_dict.sh` が jieba の `dict.txt`（単語と頻度, MIT）と、mozillazg/pinyin-data（Unihan 由来の一字ごとの読み, MIT / Unicode License V3）、mozillazg/phrase-pinyin-data（熟語の読み, MIT）をコミットと SHA-256 固定で取ってきて、`sanmi-dictgen --zh` で `sanmi-zh.dict`（約 9 MB）を作る。GPL のデータ（rime, SKK, CC-CEDICT）は使わない。熟語の読みがあればそれを、なければ一字ごとの読みの組み合わせ（kMandarin の読みが第一、ほかは少し高いコスト、kHanyuPinyin にしかない古い読みはもっと高い）を使う。コストは頻度の -log。jieba にない熟語（中国人など）は、jieba の単語への最良の分け方のコストの 0.85 倍。`tools/zh_extra.txt` は jieba が低く数えている日常語（你好 など）の頻度を上げる、sanmi 自前の表。
 - 中身: 声調なしピンインを `'` でつないだ読み（`zhong'guo'ren`）→ 単語の fst と、使われている音節の表。DLL の隣に置き、メモリマップで開く。
 - 変換 (`zh.rs`): 中国語の見え方（QWERTY の生のキー）を fst に沿ってたどる。音節は全部打っても、音節の頭だけ（`h`, `zh`, `zho`）でもよい。打った分がそれだけで完全な音節なら省略とはみなさない（`xian` は `xiang` ではない）が、一字の音節 `a` `e` `o` は省略にもなる。`z` `c` `s` は `zh` `ch` `sh` にも当たる。`'` は音節の区切りを強制する。単語のコストに、単語ごとの小さなコストと、省略した音節ごとのコスト（一音節語の省略はさらに高い）を足し、ユニグラムのラティスで上位 N 文を出す。どの単語にも入らない文字はそのままにする。句読点は `[punctuation.zh]` の定番と上書きに従う（初期値は全角の `，。？！：；（）` と `\` → `、`）。最後の候補は打ったままの英字。
-- キー: `convert_chinese`（初期値は Ctrl+K。Alt キーは使わない）。中国語の変換中は Space / Shift+Space / Ctrl+K で候補を巡回し、Enter で確定、Esc / Backspace で変換前の見え方に戻る。`convert_japanese` を押すと日本語の変換に切り替わる。文全体が一つの文節で、文節の伸縮はない。Ctrl+I は日本語の読みのカタカナで確定する。
+- キー: `convert_chinese`（初期値は Ctrl+K。Alt キーは使わない）。中国語の変換中は Space / Shift+Space / Ctrl+K で候補を巡回し、Enter で確定、Esc / Backspace で変換前の見え方に戻る。`convert_japanese` を押すと日本語の変換に切り替わる（0.13.0 からは注目している文節だけが切り替わる。下の「文節ごとの言語」を参照）。文全体が一つの文節で、文節の伸縮はない。Ctrl+I は日本語の読みのカタカナで確定する。
 - 制約: 学習はない（文脈は下のバイグラムで見る）。頻度は jieba（ニュース寄り）なので、日常語の簡略ピンインは `zh_extra.txt` で補っている。前方の単語だけ選んで残りを続けて変換する、中国語 IME によくある部分確定はまだない。
 
 ### 中国語の並び順（単語バイグラム）
@@ -134,6 +134,14 @@ tools/gen_romaji.py   romaji.txt の生成スクリプト
 - 表示の初期値は `display_default = "raw"`（打ったキーのまま）。`"kana"` にするとかなの読みを表示する。`shift_preview = true` なら Shift を押しているあいだだけ逆の表示にする（初期値では、かな）。変換中は Shift を押しても変換結果を表示し続ける（Shift+← → で文節を伸縮するため）。古い `shift_preview_raw` も読める。
 - Enter は表示しているものを確定する（初期値では打ったキーのまま）。かなにしたいときは Ctrl+U（`convert_hiragana`）。確定は Enter。Shift を押したまま Space か、Ctrl+J の候補にあるひらがなを選ぶこともできる。
 - 変換キー: `convert_japanese = ["Ctrl+J"]`, `convert_chinese = ["Ctrl+K"]`, `convert_english = ["Ctrl+E"]`, `convert_katakana = ["Ctrl+I"]`, `convert_halfwidth_katakana = ["Ctrl+O"]`。Ctrl+E は語を打ったキーのままに戻す変換で、確定はしない（いずれ綴りの候補を足し、打ったままの綴りを先頭にする）。Shift+Enter (`commit_english`) は Ctrl+E のあと Enter と同じ。Ctrl+U (`convert_hiragana`) はかなの読みに変換する（確定はしない）。どの変換キーも合成中だけ受け取り、合成していなければアプリに渡す。中国語も同じ流れで、Ctrl+K は最後の空白のあとの語を変換する。もう一度押すと次の候補。候補の巡回は ↓・Tab / ↑・Shift+Tab と数字キーでもでき、これらは変換中だけ効く（変換していないときは無視）。
+- 文節ごとの言語（0.13.0）: 変換中の Ctrl+J / Ctrl+K / Ctrl+E（`convert_japanese` / `convert_chinese` / `convert_english`）は、注目している文節だけをその言語で読み直す。変換全体の言語（`Conversion::language`）とタスクバーのモードは変えない。文節が持つ `Segment::lang` に言語を入れ、元の候補と選択を `base` に取っておく。
+  - 文節がすでにその言語で読まれているときは、その言語の次の候補に進む。トグルはしない（Ctrl+E をもう一度押しても英語のまま）。押したキーが変換全体の言語と同じなら、取っておいた元の候補に戻す。日本語の変換では Ctrl+J、中国語の変換では Ctrl+K が「戻す」にあたる。
+  - 読み直しは、かなではなく、その文節を打った生のキーから行う。`Conversion::raw` に変換したときのキーを持ち、`Engine::raw_bounds` が文節の位置（日本語は入力の単位、中国語は区切りを除いたピンインの文字）を、キーの位置に戻す。日本語は、かなテーブルに 1 キーずつ流し、それまでに出た単位の終わりを、まだ保留されているキーの手前とする（`kka` は `k` と `ka`、`nka` は `n` と `ka`。`kya` のように一度に出た単位は同じキーで終わる）。キーマップは 1 キーを 1 文字に写すので、キーの位置はそのまま使える。英語の変換は文節が一つなので、全体のキーを使う。
+  - 英語の文節は `english_candidates`（打った綴りが先頭）。中国語の文節は、そのキーだけの中国語の変換の最良の結果を先頭に、範囲全体の候補を続ける。日本語の文節も同じで、最良の変換のあとに範囲全体の候補を続ける。
+  - Shift+← / Shift+→ で言語を変えた文節を伸縮すると、新しい範囲のキーで同じ言語に読み直す。そのあと戻すと、新しい範囲を元の言語で変換し直した候補になる。そのあとに続く文節は分け直すので、言語の指定は消える。
+  - 言語を変えた文節は学習しない（読みは変換全体の言語のものなので）。`forget_candidate` もしない。`rebuild_conversion` で分け方が同じときは、そのまま残す。句読点の閉じ括弧の合わせ（`refresh_punct_closers`）も触らない。Ctrl+I / Ctrl+O は、先に元の言語に戻してからカタカナにする。
+  - 全体を変えるのは、Esc で変換前に戻してから Ctrl+J / Ctrl+K / Ctrl+E を押すか、`convert_japanese_all` / `convert_chinese_all` / `convert_english_all`（初期値 Ctrl+Shift+J / Ctrl+Shift+K / Ctrl+Shift+E）。後者は合成中にも変換中にも効き、変換をその言語で作り直す。すでに全体がその言語で、言語を変えた文節がなければ、次の候補に進む。
+  - キーの照合: 文字キーの指定は、これまで Shift を見なかった（文字に含まれるため）。Ctrl / Alt / Win と Shift を書いた指定（`Ctrl+Shift+E`）だけは Shift を押していることを求める。Shift を書いていない `Ctrl+E` は、従来どおり Shift を押していても当たる。両方に当たるときは、Shift を書いた指定が先に選ばれる（`Bindings::lookup_all`）。
 - Alt には初期値で何も割り当てない。割り当てのない Alt は合成中でもアプリに渡す（右 Alt を使うショートカットを食べないため）。古い `convert_auto` は読めるが無視する。
 
 - 設定ファイルは初期値の上に重ねる（書いたキーだけが初期値を上書きする）。以前のインストーラーは初期値をまるごと書き出していたので、昔の初期値のまま残っている割り当て（`convert_japanese = ["RAlt"]`、`convert_chinese = ["LAlt"]` など）は「書いていない」として今の初期値を使う。

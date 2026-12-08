@@ -38,17 +38,32 @@ pub const ACTIONS: &[ActionInfo] = &[
     ActionInfo {
         name: "convert_japanese",
         label: "日本語に変換",
-        help: "直前のスペースより後を日本語に. もう一度押すと次の候補",
+        help: "直前のスペースより後を日本語に. 変換中は選んでいる文節だけ",
     },
     ActionInfo {
         name: "convert_chinese",
         label: "中国語に変換",
-        help: "声調なしピンイン, 简拼も可. もう一度押すと次の候補",
+        help: "声調なしピンイン, 简拼も可. 変換中は選んでいる文節だけ",
     },
     ActionInfo {
         name: "convert_english",
         label: "英語に変換",
-        help: "打ったアルファベットに戻す (確定はしない)",
+        help: "打ったアルファベットのまま (確定はしない). 変換中は選んでいる文節だけ",
+    },
+    ActionInfo {
+        name: "convert_japanese_all",
+        label: "全体を日本語に変換",
+        help: "変換中も入力全体",
+    },
+    ActionInfo {
+        name: "convert_chinese_all",
+        label: "全体を中国語に変換",
+        help: "変換中も入力全体",
+    },
+    ActionInfo {
+        name: "convert_english_all",
+        label: "全体を英語に変換",
+        help: "変換中も入力全体",
     },
     ActionInfo {
         name: "convert_katakana",
@@ -990,7 +1005,7 @@ mod tests {
             .insert("'".into(), "q".into());
         let out = apply(DEFAULT_TOML, &old, &new).unwrap();
         // Comments survive.
-        assert!(out.contains("# convert the current word as Japanese. Again: next candidate"));
+        assert!(out.contains("# convert the current word as Japanese\n"));
         assert!(out.contains("convert_japanese = [\"Ctrl+J\", \"F7\"]"));
         assert!(out.contains("display_default = \"kana\""));
         assert!(out.contains("table = \"romaji.txt\""));

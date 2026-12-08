@@ -31,6 +31,8 @@ mod registration_tests;
 #[cfg(test)]
 mod sanmi_dict_tests;
 #[cfg(test)]
+mod segment_language_tests;
+#[cfg(test)]
 mod segmentation_tests;
 #[cfg(test)]
 mod smart_tests;

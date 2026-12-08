@@ -27,9 +27,10 @@ sanmi is **x64 (64-bit) only**.
 
 | Key (default) | While composing |
 |---|---|
-| Ctrl+J | convert the word as Japanese. Again: next candidate |
-| Ctrl+K | convert the word as Chinese (pinyin, 简拼). Again: next candidate |
-| Ctrl+E | convert the word as English: back to the raw letters, undoing a conversion. Again: spelling corrections (the raw spelling stays first). Enter commits |
+| Ctrl+J | convert the word as Japanese. Again: next candidate. While converting: the focused phrase only (see below) |
+| Ctrl+K | convert the word as Chinese (pinyin, 简拼). Again: next candidate. While converting: the focused phrase only |
+| Ctrl+E | convert the word as English: the raw letters. Again: spelling corrections (the raw spelling stays first). Enter commits. While converting: the focused phrase only |
+| Ctrl+Shift+J / Ctrl+Shift+K / Ctrl+Shift+E | convert the whole input as Japanese / Chinese / English (also while converting) |
 | Ctrl+I | convert to full-width katakana (while converting: the focused phrase only) |
 | Ctrl+O | convert to half-width katakana (likewise) |
 | Ctrl+U | convert to hiragana (the whole composition, also after a conversion). Enter commits |
@@ -50,6 +51,10 @@ sanmi is **x64 (64-bit) only**.
 | Ctrl+R | register the word in the user dictionary (see below) |
 
 Conversion splits Japanese into phrases (文節). The focused phrase has a bold underline, the others a thin one, and a candidate window under the focused phrase lists its candidates. Typing a letter while converting commits the conversion and starts a new word. Alt keys are not bound by default and always reach the application.
+
+While converting, Ctrl+J / Ctrl+K / Ctrl+E switch only the focused phrase to that language. For example `kanjinihenkansuru` converts to 漢字に｜変換｜する; Ctrl+E on 変換 gives 漢字にhenkanする. The phrase is read again from the keys typed for it, so `shi` vs `si` or `nn` vs `n` stay as typed in English, also after resizing it with Shift+← / Shift+→ (a switched phrase stays in its language when resized). Pressing the same key again on a switched phrase goes to its next candidate in that language; it does not switch back. Ctrl+J brings a phrase of a Japanese conversion back to Japanese (Ctrl+K for a Chinese conversion). The conversion's own language and the taskbar mode do not change, and switched phrases are not learned.
+
+To switch the whole input, press Escape (back to the keys as typed) and then Ctrl+J / Ctrl+K / Ctrl+E, or use Ctrl+Shift+J / Ctrl+Shift+K / Ctrl+Shift+E (`[keys] convert_japanese_all` / `convert_chinese_all` / `convert_english_all`), which also work while converting.
 
 All bindings are configurable in `config.toml`. Space is bound to `smart_convert` by default; Shift+Space has no binding.
 

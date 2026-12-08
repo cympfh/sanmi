@@ -161,7 +161,7 @@ preset = "fullwidth"
 [keys]
 # Space is smart conversion: Japanese or Chinese (as if Ctrl+J / Ctrl+K
 # were pressed), or for English the keys as typed and a space. While
-# converting it commits the conversion and types a space. With nothing
+# converting it moves to the next candidate. With nothing
 # typed it is a space. Shift+Space is always a space (finishing what
 # is shown). smart_convert = [] makes Space a plain space again.
 smart_convert    = ["Space"]
@@ -171,13 +171,22 @@ smart_convert    = ["Space"]
 # The taskbar icon turns into a grey "A". Windows-side toggles (the language
 # bar, other programs) are followed too. [] = no key.
 toggle_ime       = ["Ctrl+Space"]
-convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese. Again: next candidate
-convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr). Again: next candidate
+# Ctrl+J / Ctrl+K / Ctrl+E convert the current word; while converting they
+# change only the focused phrase, read from the keys typed for it (the
+# conversion and the input mode keep their language). On a phrase that
+# already reads as that language: next candidate. Ctrl+J also brings a
+# switched phrase back. The *_all keys convert the whole input, also while
+# converting (Esc, then Ctrl+J/K/E does the same).
+convert_japanese = ["Ctrl+J"]       # convert the current word as Japanese
+convert_chinese  = ["Ctrl+K"]       # convert as Chinese (toneless pinyin, 简拼 ok: nh, zgr)
 convert_katakana = ["Ctrl+I"]       # convert to full-width katakana (the focused phrase while converting). Enter commits
 convert_halfwidth_katakana = ["Ctrl+O"]  # convert to half-width katakana
 convert_hiragana = ["Ctrl+U"]       # convert to hiragana (the whole composition, also after a conversion). Enter commits
 commit           = ["Enter"]        # commit what is shown (the keys as typed, or the conversion)
-convert_english  = ["Ctrl+E"]       # turn the word back into the raw letters (later: spelling candidates, raw first). Enter commits
+convert_english  = ["Ctrl+E"]       # the word as typed (then spelling candidates). Enter commits
+convert_japanese_all = ["Ctrl+Shift+J"]  # the whole input as Japanese, also while converting
+convert_chinese_all  = ["Ctrl+Shift+K"]  # the whole input as Chinese, also while converting
+convert_english_all  = ["Ctrl+Shift+E"]  # the whole input as English, also while converting
 commit_english   = ["Shift+Enter"]  # = convert_english then Enter: commit the raw keys
 backspace        = ["Backspace"]    # delete the last keystroke; while converting: back to the keys
 cancel           = ["Escape"]       # discard the composition; while converting: back to the keys
