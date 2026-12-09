@@ -95,7 +95,7 @@ Register a word on the spot, SKK style: type its reading, press Ctrl+R, type the
 ## Design
 
 - Modeless (once conversion is implemented): every composition will be read as Japanese, pinyin and English at once.
-- The raw keystroke sequence is the only composition state. Each language derives its own view from it with its own key layout. Japanese uses a kana table: gogyo by default, or the bundled standard romaji table (Google IME / MS-IME compatible). Chinese and English default to plain QWERTY.
+- The raw keystroke sequence is the only composition state. Each language derives its own view from it with its own key layout. Japanese uses a kana table: the bundled standard romaji table (Google IME / MS-IME compatible) by default, or gogyo (the author's own layout), chosen in the settings screen or with `[layout.japanese] table` in `config.toml`. Chinese and English default to plain QWERTY.
 - Every key binding and layout lives in a TOML settings file.
 
 See [docs/design.md](docs/design.md) (Japanese) for details.

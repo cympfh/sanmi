@@ -566,11 +566,11 @@ impl App {
         ui.label(RichText::new("かなテーブル").strong());
         let kind = table_kind(&self.model.japanese_table);
         let mut choice = kind;
-        ui.radio_value(&mut choice, TableKind::Gogyo, "gogyo (初期値)");
+        ui.radio_value(&mut choice, TableKind::Gogyo, "gogyo");
         ui.radio_value(
             &mut choice,
             TableKind::Romaji,
-            "標準ローマ字 (Google 日本語入力・MS-IME 互換)",
+            "標準ローマ字 (Google 日本語入力・MS-IME 互換、初期値)",
         );
         ui.horizontal(|ui| {
             ui.radio_value(&mut choice, TableKind::Custom, "自分のファイル");

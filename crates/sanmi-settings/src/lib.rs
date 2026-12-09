@@ -271,7 +271,7 @@ impl Model {
                 .japanese
                 .table
                 .clone()
-                .unwrap_or_else(|| TABLE_GOGYO.to_string()),
+                .unwrap_or_else(|| TABLE_ROMAJI.to_string()),
             remap,
             display_default: file.display_default,
             shift_preview: file
@@ -976,7 +976,7 @@ mod tests {
         assert_eq!(m.bindings("convert_japanese"), ["Ctrl+J"]);
         assert_eq!(m.bindings("commit_english"), ["Shift+Enter"]);
         assert_eq!(m.page_size(), 9);
-        assert_eq!(m.japanese_table, "gogyo.txt");
+        assert_eq!(m.japanese_table, "romaji.txt");
         assert!(m.shift_preview);
         assert_eq!(m.hint, HintMode::JaZh);
         assert!(m.conflicts().is_empty(), "{:?}", m.conflicts());
@@ -999,7 +999,7 @@ mod tests {
             vec!["Ctrl+J".into(), "F7".into()],
         );
         new.display_default = DisplayMode::Kana;
-        new.japanese_table = TABLE_ROMAJI.into();
+        new.japanese_table = TABLE_GOGYO.into();
         new.remap
             .get_mut("english")
             .unwrap()
@@ -1009,7 +1009,7 @@ mod tests {
         assert!(out.contains("# convert the current word as Japanese\n"));
         assert!(out.contains("convert_japanese = [\"Ctrl+J\", \"F7\"]"));
         assert!(out.contains("display_default = \"kana\""));
-        assert!(out.contains("table = \"romaji.txt\""));
+        assert!(out.contains("table = \"gogyo.txt\""));
         // Round trip: reading the result gives the new model.
         assert_eq!(Model::from_toml(&out).unwrap(), new);
         // Other lines are untouched.

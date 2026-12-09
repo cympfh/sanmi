@@ -3,7 +3,7 @@
 //! Input is modeless: the same raw keystrokes are read by every language at
 //! once. Each language therefore has its own [`KeyMap`] that remaps the raw
 //! keys before its interpreter sees them. Japanese additionally has a kana
-//! table (gogyo by default for this user, or the standard romaji table).
+//! table (standard romaji by default, or gogyo).
 
 use std::collections::HashMap;
 
@@ -89,12 +89,12 @@ pub struct Layouts {
 }
 
 impl Default for Layouts {
-    /// gogyo for Japanese, plain QWERTY for Chinese and English.
+    /// Standard romaji for Japanese, plain QWERTY for Chinese and English.
     fn default() -> Self {
         Layouts {
             japanese: LanguageLayout {
                 keymap: KeyMap::qwerty(),
-                table: Some(KanaTable::gogyo()),
+                table: Some(KanaTable::romaji()),
             },
             chinese: LanguageLayout::default(),
             english: LanguageLayout::default(),

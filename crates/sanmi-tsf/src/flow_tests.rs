@@ -481,9 +481,12 @@ fn ime_with(toml: &str) -> Ime {
     Ime::new(e)
 }
 
+/// gogyo for Japanese: these scenarios type gogyo keys.
 fn ime() -> Ime {
-    ime_with("")
+    ime_with(GOGYO)
 }
+
+const GOGYO: &str = "[layout.japanese]\ntable = \"builtin:gogyo\"\n";
 
 /// こんにちわ in gogyo.
 const KONNICHIWA: &str = "hgnlsksma";
@@ -525,7 +528,7 @@ fn raw_typing_is_one_composition() {
 #[test]
 fn hints_never_reach_the_document() {
     for hint in ["ja+zh", "ja", "zh", "kana"] {
-        let mut i = ime_with(&format!("[display]\nhint = \"{hint}\"\n"));
+        let mut i = ime_with(&format!("{GOGYO}[display]\nhint = \"{hint}\"\n"));
         i.app.strict_caret = true;
         for (n, c) in "ahao".chars().enumerate() {
             i.typ(&c.to_string());
@@ -1232,7 +1235,9 @@ fn punctuation_preset_is_applied_in_the_document() {
     i.key(Key::Enter);
     i.assert_doc("漢字，", None);
 
-    let mut i = ime_with("[punctuation.zh]\npreset = \"halfwidth\"\n");
+    let mut i = ime_with(&format!(
+        "{GOGYO}[punctuation.zh]\npreset = \"halfwidth\"\n"
+    ));
     i.typ("nihao,").ctrl('k');
     i.assert_doc("", Some("你好,"));
     i.key(Key::Enter);
@@ -1389,7 +1394,7 @@ fn external_toggles_are_honoured() {
 
 #[test]
 fn the_toggle_key_is_configurable_and_empty_disables_it() {
-    let mut i = ime_with("[keys]\ntoggle_ime = [\"F13\"]\n");
+    let mut i = ime_with(&format!("{GOGYO}[keys]\ntoggle_ime = [\"F13\"]\n"));
     // The default no longer toggles: it goes to the application.
     i.press(ctrl_space());
     assert!(i.open);
@@ -1398,7 +1403,7 @@ fn the_toggle_key_is_configurable_and_empty_disables_it() {
     assert!(!i.open);
     i.key(Key::F(13));
     assert!(i.open);
-    let mut i = ime_with("[keys]\ntoggle_ime = []\n");
+    let mut i = ime_with(&format!("{GOGYO}[keys]\ntoggle_ime = []\n"));
     i.press(ctrl_space());
     assert!(i.open);
 }
