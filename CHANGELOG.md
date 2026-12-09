@@ -6,6 +6,13 @@
 
 ## [未リリース]
 
+## [0.15.0] - 2026-12-09
+
+### 変更
+
+- 初期値の日本語のかなテーブル（ローマ字かな変換表）を、gogyo から標準ローマ字（`romaji.txt`、Google 日本語入力・MS-IME 互換）にした。`default.toml` の `[layout.japanese] table` は `romaji.txt` になり、`table` を書いていない設定ファイルも標準ローマ字で読む。gogyo のテーブルは同梱したままで、設定画面の「かなテーブル」か `table = "gogyo.txt"` で選べる。
+- このため、`table` を書いていない人は、日本語の読みが標準ローマ字になる（gogyo の `ha` は「か」、標準ローマ字の `ha` は「は」）。`table = "gogyo.txt"` と書いてある設定ファイルは、インストーラが上書きしないので、そのまま gogyo で打てる。
+
 ## [0.14.0] - 2026-12-09
 
 ### 追加
@@ -224,7 +231,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.14.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/cympfh/sanmi/releases/tag/v0.15.0
 [0.14.0]: https://github.com/cympfh/sanmi/releases/tag/v0.14.0
 [0.11.0]: https://github.com/cympfh/sanmi/releases/tag/v0.11.0
 [0.10.0]: https://github.com/cympfh/sanmi/releases/tag/v0.10.0

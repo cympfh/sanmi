@@ -2791,8 +2791,28 @@ mod tests {
     use std::path::Path;
 
     /// An engine that shows the kana reading while typing.
+    /// Kana display with the gogyo table (the tests below type gogyo keys).
     fn kana() -> Engine {
-        Engine::new(Config::from_toml_str("display_default = \"kana\"\n", Path::new(".")).unwrap())
+        Engine::new(
+            Config::from_toml_str(
+                "display_default = \"kana\"\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+                Path::new("."),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// The default engine (standard romaji) with the gogyo table.
+    fn gogyo_default() -> Engine {
+        let mut e = Engine::default();
+        e.set_config(
+            Config::from_toml_str(
+                "[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+                Path::new("."),
+            )
+            .unwrap(),
+        );
+        e
     }
 
     fn typed(e: &mut Engine, s: &str) -> Response {
@@ -2888,7 +2908,7 @@ mod tests {
     #[test]
     fn shift_preview_is_display_only() {
         // Default: raw keys; Shift held shows the kana reading.
-        let mut e = Engine::default();
+        let mut e = gogyo_default();
         typed(&mut e, "ha");
         assert_eq!(e.display(), "ha");
         assert_eq!(e.preview_text(false), "ha");
@@ -2903,21 +2923,29 @@ mod tests {
             }
         );
         // display_default = "kana" inverts it.
-        let cfg = Config::from_toml_str("display_default = \"kana\"\n", Path::new(".")).unwrap();
+        let cfg = Config::from_toml_str(
+            "display_default = \"kana\"\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+            Path::new("."),
+        )
+        .unwrap();
         let mut k = Engine::new(cfg);
         typed(&mut k, "ha");
         assert_eq!(k.display(), "か");
         assert_eq!(k.preview_text(true), "ha");
         typed(&mut e, "ha");
 
-        let cfg = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
+        let cfg = Config::from_toml_str(
+            "shift_preview_raw = false\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+            Path::new("."),
+        )
+        .unwrap();
         e.set_config(cfg);
         assert_eq!(e.preview_text(true), "ha");
     }
 
     #[test]
     fn raw_keys_survive_for_all_languages() {
-        let mut e = Engine::default();
+        let mut e = gogyo_default();
         typed(&mut e, "nihao");
         let v = e.views();
         assert_eq!(e.composition().raw_string(), "nihao");
@@ -2986,7 +3014,7 @@ mod tests {
     }
 
     fn with_fixture() -> Engine {
-        let mut e = Engine::default();
+        let mut e = gogyo_default();
         e.set_dictionary(Some(Arc::new(crate::convert::tests::fixture())));
         e
     }
@@ -3071,7 +3099,7 @@ mod tests {
 
     #[test]
     fn conversion_without_dictionary_offers_kana() {
-        let mut e = Engine::default();
+        let mut e = gogyo_default();
         typed(&mut e, "hala");
         assert_eq!(e.handle_key(&ctrl('j')), converted("かな"));
         assert_eq!(e.handle_key(&KeyEvent::plain(Key::Down)), converted("カナ"));
@@ -3274,7 +3302,7 @@ mod tests {
             assert_eq!(e.handle_key(&ctrl(c)), Response::NotHandled);
         }
         // gogyo pending tail is resolved first; typing commits it.
-        let mut g = Engine::default();
+        let mut g = gogyo_default();
         typed(&mut g, "hq");
         assert_eq!(g.handle_key(&ctrl('i')), converted("キャ"));
         assert_eq!(
@@ -3874,7 +3902,9 @@ commit_hiragana = ["F8"]
 
     #[test]
     fn kana_mode_shows_reading_below() {
-        let mut e = engine_with_hint("[display]\nhint = \"kana\"\n");
+        let mut e = engine_with_hint(
+            "[display]\nhint = \"kana\"\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+        );
         typed(&mut e, "ha");
         assert_eq!(e.display(), "ha");
         assert_eq!(
@@ -3896,7 +3926,7 @@ commit_hiragana = ["F8"]
         typed(&mut e, "ha");
         assert!(e.hints(false).is_empty());
         // No Chinese dictionary: Ctrl+K would give the typed letters; omitted.
-        let mut e = Engine::default();
+        let mut e = gogyo_default();
         typed(&mut e, "ha");
         let h = e.hints(false);
         assert!(h.above.is_none(), "{h:?}");

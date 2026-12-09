@@ -85,14 +85,14 @@ mode_bias = 2.0
 #   table = "..."             Japanese only: kana table in Google IME romaji
 #                             TSV format (input<TAB>output[<TAB>next]).
 #                             A path relative to this file, or
-#                             "builtin:gogyo" / "builtin:romaji".
+#                             "builtin:romaji" / "builtin:gogyo".
 #                             If gogyo.txt / romaji.txt is missing, the
 #                             bundled copy is used.
 # ---------------------------------------------------------------------------
 
 [layout.japanese]
 base = "qwerty"
-table = "gogyo.txt"        # standard romaji: table = "romaji.txt"
+table = "romaji.txt"        # gogyo: table = "gogyo.txt"
 
 [layout.japanese.remap]
 

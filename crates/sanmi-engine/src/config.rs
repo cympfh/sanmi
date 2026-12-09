@@ -892,7 +892,7 @@ fn build_layout(
         keymap.insert(f, t);
     }
     let table = match (lang, sec.table.as_deref()) {
-        (Language::Japanese, spec) => Some(load_table(spec.unwrap_or("builtin:gogyo"), base_dir)?),
+        (Language::Japanese, spec) => Some(load_table(spec.unwrap_or("builtin:romaji"), base_dir)?),
         (_, None) => None,
         (_, Some(_)) => {
             return Err(ConfigError::Remap(format!(
@@ -1152,9 +1152,10 @@ mod tests {
             c.bindings.lookup(&KeyEvent::plain(Key::Tab)),
             Some(Action::NextCandidate)
         );
-        // Japanese defaults to gogyo.
+        // Japanese defaults to standard romaji.
         let t = c.layouts.japanese.table.unwrap();
-        assert_eq!(t.convert("ha").to_string(), "か");
+        assert_eq!(t.convert("ha").to_string(), "は");
+        assert_eq!(t.convert("ka").to_string(), "か");
     }
 
     #[test]
@@ -1412,8 +1413,8 @@ mod tests {
         assert_eq!(c.punct.ja.map_char(']'), "]");
         // The preset still gives , . for 、。.
         let table = c.layouts.japanese.table.unwrap();
-        assert_eq!(table.convert("ha,.").to_string(), "か,.");
-        assert_eq!(table.convert("[ha]").to_string(), "[か]");
+        assert_eq!(table.convert("ka,.").to_string(), "か,.");
+        assert_eq!(table.convert("[ka]").to_string(), "[か]");
 
         // Other keys too; punctuation keys stay.
         let c = Config::from_toml_str(
@@ -1442,8 +1443,8 @@ mod tests {
         assert_eq!(c.punct.zh_preset, ZhPreset::Fullwidth);
         assert!(c.punct.is_default());
         let table = c.layouts.japanese.table.unwrap();
-        assert_eq!(table.convert("ha,.").to_string(), "か、。");
-        assert_eq!(table.convert("[ha]").to_string(), "[か]");
+        assert_eq!(table.convert("ka,.").to_string(), "か、。");
+        assert_eq!(table.convert("[ka]").to_string(), "[か]");
 
         let c = Config::from_toml_str(
             "[punctuation.ja]\npreset = \"halfwidth\"\n[punctuation.zh]\npreset = \"quotes\"\n",
@@ -1455,7 +1456,7 @@ mod tests {
         assert_eq!(c.punct.zh_preset, ZhPreset::Fullwidth);
         assert_eq!(c.punct.warnings.len(), 1, "{:?}", c.punct.warnings);
         let table = c.layouts.japanese.table.unwrap();
-        assert_eq!(table.convert("ha,.").to_string(), "か,.");
+        assert_eq!(table.convert("ka,.").to_string(), "か,.");
         assert_eq!(c.punct.zh.map_char('['), "[");
 
         let c = Config::from_toml_str(
@@ -1470,7 +1471,7 @@ mod tests {
                 .japanese
                 .table
                 .unwrap()
-                .convert("ha,.")
+                .convert("ka,.")
                 .to_string(),
             "か，。"
         );
