@@ -6,6 +6,7 @@
 //! conflicts. The window itself is in `main.rs` (Windows only).
 
 pub mod keyboard;
+pub mod selfupdate;
 
 use std::collections::BTreeMap;
 use std::fmt;

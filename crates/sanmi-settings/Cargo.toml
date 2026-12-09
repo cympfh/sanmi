@@ -12,8 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 sanmi-engine = { path = "../sanmi-engine" }
+serde_json = "1"
+sha2 = "0.10"
 toml = "1"
 toml_edit = "0.25"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 # default-features is off so a Windows-only crate does not pull wayland,

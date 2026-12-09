@@ -6,6 +6,13 @@
 
 ## [未リリース]
 
+## [0.14.0] - 2026-12-09
+
+### 追加
+
+- 設定画面の「このアプリについて」に、最新版の確認とアップデートを足した。今の版（`現在 0.14.0`）の下の「確認」で、GitHub の最新のリリースを調べ、新しければ「最新 x.y.z」と「アップデート」、そうでなければ「最新です」と出す。ネットワークやAPIのエラー（上限を含む）は短い文で出す。調べるのは「確認」を押したときだけで、IME は何も調べない。同じ版、古い版、ドラフト、プレリリースは「最新です」にする。版は数として比べる（`0.10.0` は `0.9.0` より新しい）。
+- 「アップデート」は、`sanmi-<版>-windows-x64.zip` と `.sha256` をダウンロードし、SHA-256 を確かめ（合わなければ「ハッシュが一致しません」で止める）、`%TEMP%\sanmi-update` に展開して、その `launch-install.cmd` を起動する。手でのインストールと同じで、UAC の確認が一回出る。`%USERPROFILE%\Downloads\Tools\sanmi` が以前に手でインストールしたフォルダなら、リリースの中身をそこにコピーして、そこからインストールする（`previous\` や `installed.txt` は残る）。`SOURCE.txt` にリリースを書く。インストールの結果は `install.exit` から読んで、「インストールしました」か「インストールに失敗しました」と出す。`config.toml`、履歴、ユーザー辞書には触れない。
+
 ## [0.13.1] - 2026-12-08
 
 ### 変更
@@ -217,7 +224,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.11.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/cympfh/sanmi/releases/tag/v0.14.0
 [0.11.0]: https://github.com/cympfh/sanmi/releases/tag/v0.11.0
 [0.10.0]: https://github.com/cympfh/sanmi/releases/tag/v0.10.0
 [0.9.1]: https://github.com/cympfh/sanmi/releases/tag/v0.9.1

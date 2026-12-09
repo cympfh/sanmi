@@ -132,6 +132,10 @@ TSF のテキストサービスの登録には、最初の一回だけ管理者�
    UAC の確認が一回出ます。DLL は `%ProgramFiles%\sanmi` に、設定は `%APPDATA%\sanmi\config.toml` に置かれます。使用中のファイルは `*.old-<日時>` に改名します。ファイルごとに一つ前の世代は残し、それより古いものは消します（使用中なら再起動のときに消します）。
 3. Win+Space で sanmi（日本語の下にあります）を選びます。すでに開いていたアプリは再起動してください。
 
+### 設定画面からのアップデート
+
+設定画面の「このアプリについて」に、今の版が出ます。「確認」を押すと、GitHub の最新のリリース（`https://api.github.com/repos/cympfh/sanmi/releases/latest`）を調べ、新しければ「最新 x.y.z」と「アップデート」、新しくなければ「最新です」と出ます。調べるのはボタンを押したときだけで、自動では調べません。同じ版や古い版は「最新です」とみなし、ドラフトとプレリリースは無視します。「アップデート」を押すと、`sanmi-<版>-windows-x64.zip` と `.sha256` をダウンロードして SHA-256 を確かめ（合わなければ「ハッシュが一致しません」で止まります）、`%TEMP%\sanmi-update` に展開して、手でインストールするときと同じく `launch-install.cmd` を起動します（UAC の確認が一回出ます）。`%USERPROFILE%\Downloads\Tools\sanmi` が以前に手でインストールしたフォルダなら、リリースの中身をそこへコピーして、そこからインストールします（`previous\` と `installed.txt` は残るので、`rollback.cmd` も使えます）。`SOURCE.txt` には、そのリリースを書きます。`config.toml`、履歴、ユーザー辞書には触れません。すでに開いていたアプリは、再起動すると新しい版になります。
+
 アンインストールは `.\uninstall.ps1` です。`-Purge`（`-p`）を付けると `%APPDATA%\sanmi` も消します。
 
 テスト用の PC では、成果物の `launch-install.cmd` が今のビルドを `previous\` に残してからインストールします（UAC が一回）。ウィンドウへの打ち込みはしません。あとから確かめるときは `smoke.cmd`（管理者権限は不要、`smoke.json` を書きます）を、元に戻すときは `rollback.cmd` を実行します。詳しくは [docs/testing.md](docs/testing.md) を読んでください。

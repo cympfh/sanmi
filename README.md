@@ -142,6 +142,10 @@ Registering a TSF text service needs administrator rights once; there is no full
    One UAC prompt appears. The DLL goes to `%ProgramFiles%\sanmi`, settings to `%APPDATA%\sanmi\config.toml`. A loaded file is renamed to `*.old-<timestamp>`; the newest previous copy of each file is kept, and older copies are deleted (or on the next reboot if they are still in use).
 3. Press Win+Space and pick sanmi (listed under Japanese). Restart apps that were already open.
 
+### Updating from the settings screen
+
+「このアプリについて」 in the settings screen shows the running version. 「確認」 asks GitHub for the latest release (`https://api.github.com/repos/cympfh/sanmi/releases/latest`; only when you press it, never in the background) and shows 「最新 x.y.z」 with 「アップデート」, or 「最新です」. A release that is not newer (the same one, an older one) counts as up to date, and drafts and pre-releases are ignored. 「アップデート」 downloads `sanmi-<version>-windows-x64.zip` and its `.sha256`, checks the hash (a mismatch stops with 「ハッシュが一致しません」), unpacks it under `%TEMP%\sanmi-update`, and starts its `launch-install.cmd`, the same as a manual install (one UAC prompt). If `%USERPROFILE%\Downloads\Tools\sanmi` is an earlier manual install folder, the release is copied into it (`previous\` and `installed.txt` stay, so `rollback.cmd` keeps working) and installed from there; `SOURCE.txt` records the release. `config.toml`, the history and the user dictionary are never touched. Apps that were already open pick up the new version after a restart.
+
 Uninstall with `.\uninstall.ps1` (add `-Purge` / `-p` to delete `%APPDATA%\sanmi`).
 
 On a test machine, `launch-install.cmd` (in the artifact) saves the current build to `previous\` and installs (one UAC prompt). It does not type into a window. To smoke-test later, run `smoke.cmd` (no admin; writes `smoke.json`). To restore the saved build, run `rollback.cmd`. See [docs/testing.md](docs/testing.md).
