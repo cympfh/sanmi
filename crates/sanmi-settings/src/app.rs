@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::kbd_ui::KeyboardEditor;
 use eframe::egui::{self, Color32, RichText};
 use sanmi_engine::{DisplayMode, HintMode, JaPreset, ZhPreset};
+use sanmi_settings::selfupdate::{self, Check, Latest};
 use sanmi_settings::{
     action_label, default_bindings, spec_from_capture, table_kind, Model, Mods, TableKind, ACTIONS,
     LANGS, TABLE_GOGYO, TABLE_ROMAJI,
@@ -37,6 +38,21 @@ enum UpdateJob {
     Running,
     /// Message, error?
     Done(String, bool),
+}
+
+/// 最新版の確認とアップデート, run on worker threads.
+#[derive(Clone, Default)]
+enum SelfUpdate {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Newer(Latest),
+    /// A step of the update (shown as is).
+    Updating(&'static str),
+    Installed,
+    /// Short reason.
+    Failed(String),
 }
 
 /// A key being recorded for `action` (replacing binding `index`, or a new one).
@@ -81,6 +97,7 @@ struct App {
     /// sanmi-dict's Chinese and English parts (`sanmi-dict-zh.dict`, `-en`).
     words_more: Option<[sanmi_settings::ExtraStatus; 2]>,
     update: Arc<Mutex<UpdateJob>>,
+    self_update: Arc<Mutex<SelfUpdate>>,
 }
 
 fn usage() -> ! {
@@ -258,6 +275,7 @@ impl App {
             words: None,
             words_more: None,
             update: Arc::new(Mutex::new(UpdateJob::Idle)),
+            self_update: Arc::new(Mutex::new(SelfUpdate::Idle)),
         }
     }
 
@@ -1431,11 +1449,164 @@ impl App {
                 .size(18.0)
                 .strong(),
         );
+        self.self_update_ui(ui);
+        ui.add_space(8.0);
         ui.label("日本語・中国語・英語をモードを切り替えずに混ぜて書くための IME です.");
         ui.add_space(8.0);
         ui.label("ライセンス: MIT");
         ui.label("https://github.com/cympfh/sanmi");
     }
+}
+
+impl App {
+    fn set_self_update(state: &Arc<Mutex<SelfUpdate>>, ctx: &egui::Context, v: SelfUpdate) {
+        if let Ok(mut g) = state.lock() {
+            *g = v;
+        }
+        ctx.request_repaint();
+    }
+
+    fn self_update_ui(&self, ui: &mut egui::Ui) {
+        let state = self
+            .self_update
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        ui.add_space(4.0);
+        ui.label(format!("現在 {}", current_version()));
+        let busy = matches!(state, SelfUpdate::Checking | SelfUpdate::Updating(_));
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new("確認")).clicked() {
+                self.start_check(ui.ctx().clone());
+            }
+            match &state {
+                SelfUpdate::Idle => {}
+                SelfUpdate::Checking => {
+                    ui.spinner();
+                    ui.label("確認中");
+                }
+                SelfUpdate::UpToDate => {
+                    ui.colored_label(OK, "最新です");
+                }
+                SelfUpdate::Newer(l) => {
+                    ui.label(format!("最新 {}", l.version));
+                    if ui.button(RichText::new("アップデート").strong()).clicked() {
+                        self.start_self_update(ui.ctx().clone(), l.clone());
+                    }
+                }
+                SelfUpdate::Updating(step) => {
+                    ui.spinner();
+                    ui.label(*step);
+                }
+                SelfUpdate::Installed => {
+                    ui.colored_label(OK, "インストールしました");
+                }
+                SelfUpdate::Failed(msg) => {
+                    ui.colored_label(WARN, msg);
+                }
+            }
+        });
+    }
+
+    fn start_check(&self, ctx: egui::Context) {
+        let state = self.self_update.clone();
+        Self::set_self_update(&state, &ctx, SelfUpdate::Checking);
+        std::thread::spawn(move || {
+            let next = match check_latest() {
+                Ok(Check::Newer(l)) => SelfUpdate::Newer(l),
+                Ok(Check::UpToDate(_)) => SelfUpdate::UpToDate,
+                Err(e) => SelfUpdate::Failed(e),
+            };
+            Self::set_self_update(&state, &ctx, next);
+        });
+    }
+
+    fn start_self_update(&self, ctx: egui::Context, latest: Latest) {
+        let state = self.self_update.clone();
+        Self::set_self_update(&state, &ctx, SelfUpdate::Updating("ダウンロード中"));
+        std::thread::spawn(move || {
+            let step =
+                |s: &'static str| Self::set_self_update(&state, &ctx, SelfUpdate::Updating(s));
+            let next = match run_self_update(&latest, &step) {
+                Ok(()) => SelfUpdate::Installed,
+                Err(e) => SelfUpdate::Failed(e),
+            };
+            Self::set_self_update(&state, &ctx, next);
+        });
+    }
+}
+
+/// The running version without the commit (`0.14.0`).
+fn current_version() -> String {
+    selfupdate::Version::parse(VERSION).map_or_else(|| VERSION.to_string(), |v| v.to_string())
+}
+
+fn update_dir() -> PathBuf {
+    std::env::temp_dir().join("sanmi-update")
+}
+
+/// Asks GitHub for the newest release.
+fn check_latest() -> Result<Check, String> {
+    let dir = update_dir();
+    std::fs::create_dir_all(&dir).map_err(|_| "確認できません".to_string())?;
+    let file = dir.join("latest.json");
+    let _ = std::fs::remove_file(&file);
+    download(selfupdate::LATEST_URL, &file).map_err(|_| "確認できません".to_string())?;
+    let json = std::fs::read_to_string(&file).map_err(|_| "確認できません".to_string())?;
+    let _ = std::fs::remove_file(&file);
+    selfupdate::check_from_json(VERSION, &json)
+}
+
+/// Downloads the release, checks it, unpacks it and starts its
+/// `launch-install.cmd` (one UAC prompt, like a manual install). Returns
+/// when the installer has written `install.exit`.
+fn run_self_update(latest: &Latest, step: &dyn Fn(&'static str)) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let work = update_dir().join(latest.version.to_string());
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|_| "準備できません".to_string())?;
+    let zip = work.join(latest.zip_name());
+    let sum = work.join(format!("{}.sha256", latest.zip_name()));
+    download(&latest.sha256_url, &sum).map_err(|_| "ダウンロードできません".to_string())?;
+    download(&latest.zip_url, &zip).map_err(|_| "ダウンロードできません".to_string())?;
+    step("検証中");
+    let text = std::fs::read_to_string(&sum).map_err(|_| "ハッシュを読めません".to_string())?;
+    selfupdate::verify_zip(&zip, &text)?;
+    step("展開中");
+    let unpacked = selfupdate::extract_release(&zip, &work.join("stage"), &latest.version)?;
+    let _ = std::fs::remove_file(&zip);
+    let manual = std::env::var_os("USERPROFILE").map(|h| {
+        PathBuf::from(h)
+            .join("Downloads")
+            .join("Tools")
+            .join("sanmi")
+    });
+    let source = format!(
+        "release v{} {} sha256 {}",
+        latest.version,
+        latest.zip_url,
+        selfupdate::parse_sha256(&text).unwrap_or_default()
+    );
+    let folder = selfupdate::prepare_install_folder(&unpacked, manual.as_deref(), &source)
+        .map_err(|_| "準備できません".to_string())?;
+    step("インストール中");
+    std::process::Command::new("cmd.exe")
+        .args(["/C", "launch-install.cmd"])
+        .current_dir(&folder)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|_| "起動できません".to_string())?;
+    // The installer runs in its own window; its result is install.exit.
+    for _ in 0..900 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        match selfupdate::install_exit(&folder) {
+            Some(true) => return Ok(()),
+            Some(false) => return Err("インストールに失敗しました".into()),
+            None => {}
+        }
+    }
+    Err("インストールが終わりません".into())
 }
 
 /// Downloads `url` to `dest` (system proxy and certificates). A query
