@@ -22,10 +22,33 @@ const CLASS: PCWSTR = w!("sanmi.toggle");
 static CLASS_USERS: Mutex<usize> = Mutex::new(0);
 /// The timer that hides the balloon.
 const TIMER: usize = 1;
+/// Polls the keyboard while a balloon stays "until the next key".
+const KEY_TIMER: usize = 2;
+/// How often the keyboard is polled, in milliseconds.
+const KEY_POLL_MS: u32 = 30;
 
 pub struct ToggleWindow {
     hwnd: HWND,
     _dll: DllRef,
+}
+
+/// Per-window state (in `GWLP_USERDATA`).
+struct Data {
+    text: Vec<u16>,
+    /// Set while the balloon stays until the next key.
+    watch: Option<indicator::KeyWatch>,
+}
+
+/// Which keys are down now (mouse buttons are read too but ignored by
+/// [`indicator::KeyWatch`]).
+fn key_state() -> indicator::KeyState {
+    let mut s = [false; 256];
+    for (vk, slot) in s.iter_mut().enumerate().skip(1) {
+        let state =
+            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) };
+        *slot = state as u16 & 0x8000 != 0;
+    }
+    s
 }
 
 fn hinstance() -> HINSTANCE {
@@ -92,18 +115,22 @@ impl ToggleWindow {
     /// Shows `text` at `target` and (re)starts the hide timer (`None`: no
     /// timer, it stays until [`Self::hide`]), so showing again while it is
     /// up only updates the text and the time.
-    pub fn show(&self, text: &str, target: Target, hide_after: Option<u32>) {
+    pub fn show(&self, text: &str, target: Target, stay: indicator::Stay) {
         let ws = wide(text);
         let (w, h) = measure(self.hwnd, &ws);
         let (x, y) = indicator::place(target, w, h, work_area(target), scale(self.hwnd, 4));
         unsafe {
-            let old = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut Vec<u16>;
+            let old = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut Data;
             if old.is_null() {
-                let data = Box::into_raw(Box::new(ws));
+                let data = Box::into_raw(Box::new(Data {
+                    text: ws,
+                    watch: None,
+                }));
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, data as isize);
             } else {
-                *old = ws;
+                (*old).text = ws;
             }
+            let data = &mut *(GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut Data);
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
@@ -117,8 +144,18 @@ impl ToggleWindow {
             // Same id: this replaces the running timer. Without a time, an
             // earlier timer must not hide this one.
             let _ = KillTimer(Some(self.hwnd), TIMER);
-            if let Some(ms) = hide_after {
-                SetTimer(Some(self.hwnd), TIMER, ms, None);
+            let _ = KillTimer(Some(self.hwnd), KEY_TIMER);
+            data.watch = None;
+            match stay {
+                indicator::Stay::Timed(ms) => {
+                    SetTimer(Some(self.hwnd), TIMER, ms, None);
+                }
+                // TSF does not always tell the IME about keys (for one,
+                // while the keyboard is closed), so the keyboard is polled.
+                indicator::Stay::UntilKey => {
+                    data.watch = Some(indicator::KeyWatch::start(&key_state()));
+                    SetTimer(Some(self.hwnd), KEY_TIMER, KEY_POLL_MS, None);
+                }
             }
         }
     }
@@ -128,6 +165,7 @@ impl ToggleWindow {
         unsafe {
             if IsWindowVisible(self.hwnd).as_bool() {
                 let _ = KillTimer(Some(self.hwnd), TIMER);
+                let _ = KillTimer(Some(self.hwnd), KEY_TIMER);
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
@@ -270,7 +308,7 @@ fn sys_color(i: SYS_COLOR_INDEX) -> COLORREF {
     COLORREF(unsafe { GetSysColor(i) })
 }
 
-fn paint(hwnd: HWND, text: &[u16]) {
+fn paint(hwnd: HWND, data: &Data) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -287,10 +325,10 @@ fn paint(hwnd: HWND, text: &[u16]) {
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, sys_color(COLOR_WINDOWTEXT));
         let mut size = SIZE::default();
-        let _ = GetTextExtentPoint32W(hdc, text, &mut size);
+        let _ = GetTextExtentPoint32W(hdc, &data.text, &mut size);
         let x = (rc.right - rc.left - size.cx) / 2;
         let y = (rc.bottom - rc.top - size.cy) / 2;
-        let _ = TextOutW(hdc, x, y, text);
+        let _ = TextOutW(hdc, x, y, &data.text);
         SelectObject(hdc, old);
         let _ = DeleteObject(f.into());
         let _ = EndPaint(hwnd, &ps);
@@ -307,8 +345,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 LRESULT(0)
             }
+            WM_TIMER if wparam.0 == KEY_TIMER => {
+                let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Data;
+                let pressed =
+                    !data.is_null() && (*data).watch.as_mut().is_some_and(|w| w.poll(&key_state()));
+                if pressed || data.is_null() {
+                    let _ = KillTimer(Some(hwnd), KEY_TIMER);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                LRESULT(0)
+            }
             WM_PAINT => {
-                let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Vec<u16>;
+                let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Data;
                 if data.is_null() {
                     let mut ps = PAINTSTRUCT::default();
                     BeginPaint(hwnd, &mut ps);
@@ -319,7 +367,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_NCDESTROY => {
-                let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Vec<u16>;
+                let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Data;
                 if !data.is_null() {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     drop(Box::from_raw(data));

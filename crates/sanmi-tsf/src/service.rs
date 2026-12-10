@@ -493,10 +493,6 @@ impl TextService_Impl {
                 crate::indicator::Show::Show(stay) => stay,
             }
         };
-        let hide_after = match stay {
-            crate::indicator::Stay::Timed(ms) => Some(ms),
-            crate::indicator::Stay::UntilKey => None,
-        };
         let tsf = self.selection_rect();
         let gui = crate::candwin::caret_rect().map(area);
         let target = crate::indicator::pick_target(tsf, gui, togglewin::foreground_client());
@@ -509,7 +505,7 @@ impl TextService_Impl {
             st.toggle_win = ToggleWindow::new();
         }
         if let Some(w) = st.toggle_win.as_ref() {
-            w.show(crate::indicator::text(open), target, hide_after);
+            w.show(crate::indicator::text(open), target, stay);
         }
     }
 

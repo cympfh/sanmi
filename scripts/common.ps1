@@ -151,3 +151,29 @@ function Remove-SanmiStaleOldFiles {
     }
     return $results
 }
+
+# Per-user settings in %APPDATA%\sanmi. An existing config.toml is never
+# replaced unless -Force: an update or reinstall must leave the user's
+# settings (kana table, key bindings, comments, line endings) byte-for-byte
+# as they were. Bundled kana tables are copied only when missing (or -Force).
+# tools/smoke/test-user-config-kept.ps1 checks this.
+function Install-SanmiUserSettings {
+    param(
+        [Parameter(Mandatory)][string]$ConfigDir,
+        [Parameter(Mandatory)][string]$DefaultConfig,
+        [string[]]$Tables = @(),
+        [switch]$Force
+    )
+    New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+    $userConfig = Join-Path $ConfigDir 'config.toml'
+    if ($Force -or -not (Test-Path -LiteralPath $userConfig)) {
+        Copy-Item -LiteralPath $DefaultConfig -Destination $userConfig -Force
+        Write-Ok 'config.toml written'
+    } else {
+        Write-Note 'config.toml exists; kept (use -Force to overwrite)'
+    }
+    foreach ($t in $Tables) {
+        $dest = Join-Path $ConfigDir (Split-Path -Leaf $t)
+        if ($Force -or -not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $t -Destination $dest -Force }
+    }
+}

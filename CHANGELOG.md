@@ -6,6 +6,13 @@
 
 ## [未リリース]
 
+## [0.17.1] - 2026-12-10
+
+### 修正
+
+- 切り替えの吹き出しを「次のキーまで出す」（`toggle_indicator_ms` が 0 か負）にしたとき、次のキーを押しても消えないことがあったのを直した。TSF は、IME がオフのあいだ（「A」を出しているとき）など、キーを IME に知らせないことがある。そこで、吹き出しを出しているあいだは、吹き出しの窓のタイマーで 30 ms ごとにキーボードの状態を見て、新しく押されたキーがあれば隠す。切り替えたときの Ctrl+Space など、出したときに押されていたキーと、それを離すことは数えない。これまでどおり、TSF がキーを知らせたとき（`OnTestKeyDown`）とフォーカスが移ったとき（`OnSetFocus`）にも隠す。
+- アップデートで `%APPDATA%\sanmi\config.toml` が初期値に戻ることがないよう、インストーラのユーザー設定の部分（`install.ps1`）を `common.ps1` の `Install-SanmiUserSettings` にまとめ、既存の `config.toml` と かなテーブルを `-Force` なしでは書き換えないことを CI のテスト（`tools/smoke/test-user-config-kept.ps1`）で確かめるようにした。
+
 ## [0.17.0] - 2026-12-10
 
 ### 追加
@@ -245,7 +252,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.17.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/cympfh/sanmi/releases/tag/v0.17.1
 [0.17.0]: https://github.com/cympfh/sanmi/releases/tag/v0.17.0
 [0.16.0]: https://github.com/cympfh/sanmi/releases/tag/v0.16.0
 [0.15.0]: https://github.com/cympfh/sanmi/releases/tag/v0.15.0

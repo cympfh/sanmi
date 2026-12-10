@@ -79,6 +79,9 @@ jobs:
       - name: Check old-file cleanup
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke/test-old-cleanup.ps1
+      - name: Check that an update keeps the user's config.toml
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke/test-user-config-kept.ps1
       - name: Package
         shell: pwsh
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/package_windows.ps1 -OutDir dist/sanmi

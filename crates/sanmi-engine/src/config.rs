@@ -1424,6 +1424,26 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_gogyo_table_is_gogyo_even_though_the_default_is_romaji() {
+        let dir = std::env::temp_dir();
+        let gogyo =
+            Config::from_toml_str("[layout.japanese]\ntable = \"gogyo.txt\"\n", &dir).unwrap();
+        let t = gogyo.layouts.japanese.table.unwrap();
+        // gogyo: `ha` is か; standard romaji: `ha` is は.
+        assert_eq!(t.convert("ha").to_string(), "か");
+        let none = Config::from_toml_str("", &dir).unwrap();
+        assert_eq!(
+            none.layouts
+                .japanese
+                .table
+                .unwrap()
+                .convert("ha")
+                .to_string(),
+            "は"
+        );
+    }
+
+    #[test]
     fn ui_toggle_indicator_ms_defaults_to_500_and_is_read_as_written() {
         assert_eq!(Config::default().toggle_indicator_ms, 500);
         for text in [
