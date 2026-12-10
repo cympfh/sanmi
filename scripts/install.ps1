@@ -195,18 +195,7 @@ if (Test-Admin) {
 
 # --- per-user part (no elevation) -------------------------------------------
 Write-Step "Settings in $ConfigDir"
-New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
-$userConfig = Join-Path $ConfigDir 'config.toml'
-if ($Force -or -not (Test-Path -LiteralPath $userConfig)) {
-    Copy-Item -LiteralPath $config -Destination $userConfig -Force
-    Write-Ok 'config.toml written'
-} else {
-    Write-Note 'config.toml exists; kept (use -Force to overwrite)'
-}
-foreach ($t in $tables) {
-    $dest = Join-Path $ConfigDir (Split-Path -Leaf $t)
-    if ($Force -or -not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $t -Destination $dest -Force }
-}
+Install-SanmiUserSettings -ConfigDir $ConfigDir -DefaultConfig $config -Tables $tables -Force:$Force
 # The IME runs inside every app, including sandboxed ones; let them read the settings.
 foreach ($sid in $AppContainerSids) {
     & icacls.exe $ConfigDir /grant "${sid}:(OI)(CI)RX" /Q | Out-Null
