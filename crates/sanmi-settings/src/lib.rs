@@ -1279,6 +1279,27 @@ mod tests {
     }
 
     #[test]
+    fn saving_another_setting_keeps_the_gogyo_table_choice() {
+        // A config.toml from before 0.15.0 (default was gogyo) that names
+        // gogyo, saved by a newer settings screen for an unrelated change:
+        // the table line stays as it was.
+        let text = "# my settings\n[layout.japanese]\nbase = \"qwerty\"\ntable = \"gogyo.txt\"        # keep me\n\n[ui]\ntoggle_indicator = true\n";
+        let old = Model::from_toml(text).unwrap();
+        assert_eq!(old.japanese_table, "gogyo.txt");
+        let mut new = old.clone();
+        new.toggle_indicator_ms = 0;
+        let out = apply(text, &old, &new).unwrap();
+        assert!(
+            out.contains("table = \"gogyo.txt\"        # keep me"),
+            "{out}"
+        );
+        assert!(!out.contains("romaji.txt"), "{out}");
+        assert_eq!(Model::from_toml(&out).unwrap().japanese_table, "gogyo.txt");
+        // Saving with no change at all writes nothing.
+        assert_eq!(apply(text, &old, &old).unwrap(), text);
+    }
+
+    #[test]
     fn writes_toggle_indicator_ms() {
         let old = Model::defaults();
         assert_eq!(old.toggle_indicator_ms, 500);
