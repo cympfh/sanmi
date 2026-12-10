@@ -213,6 +213,8 @@ pub struct Model {
     pub learning: bool,
     /// `[dict] sanmi_dict`.
     pub sanmi_dict: bool,
+    /// `[ui] toggle_indicator`.
+    pub toggle_indicator: bool,
     /// `[punctuation.ja] preset`.
     pub ja_punct_preset: String,
     /// `[punctuation.ja.custom]`.
@@ -282,6 +284,7 @@ impl Model {
             syllable_separator: file.syllable_separator,
             learning: file.learning.enabled,
             sanmi_dict: file.dict.sanmi_dict,
+            toggle_indicator: file.ui.toggle_indicator,
             ja_punct_preset: file
                 .punctuation
                 .ja
@@ -548,6 +551,10 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     if old.sanmi_dict != new.sanmi_dict {
         let t = table_at(&mut doc, &["dict"])?;
         set_value(t, "sanmi_dict", Value::from(new.sanmi_dict));
+    }
+    if old.toggle_indicator != new.toggle_indicator {
+        let t = table_at(&mut doc, &["ui"])?;
+        set_value(t, "toggle_indicator", Value::from(new.toggle_indicator));
     }
     if old.ja_punct_preset != new.ja_punct_preset {
         let t = table_at(&mut doc, &["punctuation", "ja"])?;
@@ -1236,6 +1243,28 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().learning);
         let back = apply(&out, &loaded, &old).unwrap();
         assert!(Model::from_toml(&back).unwrap().learning);
+    }
+
+    #[test]
+    fn writes_toggle_indicator() {
+        let old = Model::defaults();
+        assert!(old.toggle_indicator);
+        // A file without the key reads as on.
+        assert!(Model::from_toml("").unwrap().toggle_indicator);
+        let mut new = old.clone();
+        new.toggle_indicator = false;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(!Model::from_toml(&out).unwrap().toggle_indicator);
+        assert!(out.contains("toggle_indicator = false"), "{out}");
+        assert!(
+            !Config::from_toml_str(&out, Path::new("."))
+                .unwrap()
+                .toggle_indicator
+        );
+        let out = apply("", &old, &new).unwrap();
+        assert!(!Model::from_toml(&out).unwrap().toggle_indicator);
+        let back = apply(&out, &new, &old).unwrap();
+        assert!(Model::from_toml(&back).unwrap().toggle_indicator);
     }
 
     #[test]

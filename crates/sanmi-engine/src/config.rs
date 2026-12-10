@@ -69,6 +69,9 @@ pub struct ConfigFile {
     /// The taskbar indicator. See [`TaskbarSection`].
     #[serde(default)]
     pub taskbar: TaskbarSection,
+    /// Small things drawn by the IME itself. See [`UiSection`].
+    #[serde(default)]
+    pub ui: UiSection,
     /// Dictionaries. See [`DictSection`].
     #[serde(default)]
     pub dict: DictSection,
@@ -213,6 +216,24 @@ impl Default for TaskbarSection {
     }
 }
 
+/// `[ui]`: what the IME itself draws.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiSection {
+    /// Show a small balloon (三 / A) by the caret for 0.5 s when the IME
+    /// is turned on or off.
+    #[serde(default = "default_true")]
+    pub toggle_indicator: bool,
+}
+
+impl Default for UiSection {
+    fn default() -> Self {
+        UiSection {
+            toggle_indicator: true,
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -232,6 +253,7 @@ impl Default for ConfigFile {
             display: DisplaySection::default(),
             syllable_separator: default_syllable_separator(),
             taskbar: TaskbarSection::default(),
+            ui: UiSection::default(),
             dict: DictSection::default(),
             learning: LearningSection::default(),
             layout: LayoutSection::default(),
@@ -825,6 +847,8 @@ pub struct Config {
     pub punct: PunctSettings,
     /// The taskbar mode icon follows the last conversion language.
     pub mode_indicator: bool,
+    /// The balloon shown by the caret when the IME is turned on or off.
+    pub toggle_indicator: bool,
     /// Use `sanmi-dict.dict` (`[dict] sanmi_dict`).
     pub sanmi_dict: bool,
     /// `[smart_convert] mode_bias`.
@@ -1035,6 +1059,7 @@ impl Config {
             learning: file.learning.enabled,
             punct,
             mode_indicator: file.taskbar.mode_indicator,
+            toggle_indicator: file.ui.toggle_indicator,
             sanmi_dict: file.dict.sanmi_dict,
             smart_mode_bias: if file.smart_convert.mode_bias.is_finite() {
                 file.smart_convert.mode_bias
@@ -1361,6 +1386,28 @@ mod tests {
         assert!(Config::default().sanmi_dict);
         let c = Config::from_toml_str("[dict]\nsanmi_dict = false\n", Path::new(".")).unwrap();
         assert!(!c.sanmi_dict);
+    }
+
+    #[test]
+    fn ui_toggle_indicator_defaults_on_and_can_be_turned_off() {
+        assert!(Config::default().toggle_indicator);
+        // A file from before the key (or the section) existed: on.
+        for text in ["", "[ui]\n", "[taskbar]\nmode_indicator = false\n"] {
+            let c = Config::from_toml_str(text, Path::new(".")).unwrap();
+            assert!(c.toggle_indicator, "{text:?}");
+        }
+        let c = Config::from_toml_str("[ui]\ntoggle_indicator = false\n", Path::new(".")).unwrap();
+        assert!(!c.toggle_indicator);
+        let c = Config::from_toml_str("[ui]\ntoggle_indicator = true\n", Path::new(".")).unwrap();
+        assert!(c.toggle_indicator);
+        // Only a boolean is accepted.
+        assert!(Config::from_toml_str("[ui]\ntoggle_indicator = 3\n", Path::new(".")).is_err());
+        // The bundled file says on.
+        assert!(
+            Config::from_toml_str(DEFAULT_TOML, Path::new("."))
+                .unwrap()
+                .toggle_indicator
+        );
     }
 
     #[test]

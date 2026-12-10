@@ -23,6 +23,7 @@ mod flow_tests;
 mod globals;
 #[cfg(windows)]
 mod hintwin;
+pub mod indicator;
 #[cfg(windows)]
 mod keyconv;
 #[cfg(windows)]
@@ -37,6 +38,8 @@ mod service;
 mod settings;
 #[cfg(windows)]
 mod sta;
+#[cfg(windows)]
+mod togglewin;
 // The menu is built into the language-bar button (Windows). On Linux only the tests use it.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tray_menu;

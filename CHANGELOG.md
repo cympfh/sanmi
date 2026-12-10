@@ -6,6 +6,13 @@
 
 ## [未リリース]
 
+## [0.16.0] - 2026-12-10
+
+### 追加
+
+- IME をオン・オフしたときに、テキストカーソルのそばに小さな吹き出しを 0.5 秒だけ出す。オンは「三」、オフは「A」。Ctrl+Space（`[keys] toggle_ime`）とモードアイコンのクリックで切り替えたときに出る。位置はカーソルの右下で、画面の下にはみ出すときはカーソルの上。アプリがカーソルの位置を答えないときは、前面ウィンドウの左下に出る。フォーカスを取らず、クリックも通す。表示中にもう一度切り替えると、文字が替わって 0.5 秒が数え直される。
+- 設定画面の「表示」に「切り替え時に表示」を足した。`config.toml` の `[ui] toggle_indicator`（初期値 true）で、キーのない設定ファイルはオンとして読む。
+
 ## [0.15.0] - 2026-12-09
 
 ### 変更
@@ -231,7 +238,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.15.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/cympfh/sanmi/releases/tag/v0.16.0
 [0.15.0]: https://github.com/cympfh/sanmi/releases/tag/v0.15.0
 [0.14.0]: https://github.com/cympfh/sanmi/releases/tag/v0.14.0
 [0.11.0]: https://github.com/cympfh/sanmi/releases/tag/v0.11.0

@@ -144,6 +144,7 @@ pub struct Engine {
     syllable_separator: Option<char>,
     punct: PunctSettings,
     mode_indicator: bool,
+    toggle_indicator: bool,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
@@ -425,6 +426,7 @@ impl Engine {
             syllable_separator: config.syllable_separator,
             punct: config.punct,
             mode_indicator: config.mode_indicator,
+            toggle_indicator: config.toggle_indicator,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
@@ -723,6 +725,7 @@ impl Engine {
         self.learning = config.learning;
         self.punct = config.punct;
         self.mode_indicator = config.mode_indicator;
+        self.toggle_indicator = config.toggle_indicator;
         self.use_sanmi_dict = config.sanmi_dict;
         self.smart_mode_bias = config.smart_mode_bias;
         self.hint_cache.borrow_mut().take();
@@ -752,6 +755,12 @@ impl Engine {
     /// (`[taskbar] mode_indicator`).
     pub fn mode_indicator(&self) -> bool {
         self.mode_indicator
+    }
+
+    /// Whether turning the IME on or off shows the balloon by the caret
+    /// (`[ui] toggle_indicator`).
+    pub fn toggle_indicator(&self) -> bool {
+        self.toggle_indicator
     }
 
     /// The language of the conversion in progress (none unless converting).

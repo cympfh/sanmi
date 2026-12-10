@@ -51,6 +51,11 @@ enabled = true
 [taskbar]
 mode_indicator = true
 
+# A small balloon by the text caret for 0.5 s when the IME is turned on or
+# off (Ctrl+Space): 三 for on, A for off. false: no balloon.
+[ui]
+toggle_indicator = true
+
 # The sanmi-dict word list (your own words, https://github.com/cympfh/sanmi-dict):
 # 辞書を更新 in the settings screen downloads it into
 # %APPDATA%\sanmi\sanmi-dict.dict. Each word has its own cost and is
