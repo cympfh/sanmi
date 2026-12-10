@@ -671,6 +671,8 @@ impl App {
             self.model.bindings("select_candidate").join(" ")
         ));
         ui.add_space(10.0);
+        ui.checkbox(&mut self.model.toggle_indicator, "切り替え時に表示");
+        ui.add_space(10.0);
         self.learning_ui(ui);
     }
 

@@ -1,8 +1,10 @@
 //! The text service: receives keys from TSF, drives the engine and edits the
 //! document through a TSF composition.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,7 @@ use crate::hintwin::HintWindow;
 use crate::langbar::LangBarButton;
 use crate::mode::Mode;
 use crate::sta::StaCell;
+use crate::togglewin::{self, ToggleWindow};
 use crate::{keyconv, settings};
 
 #[derive(Default)]
@@ -44,6 +47,8 @@ struct State {
     /// Floating hints: Chinese first candidate above, Japanese below.
     hint_above: Option<HintWindow>,
     hint_below: Option<HintWindow>,
+    /// The balloon of the on/off toggle (created on first use).
+    toggle_win: Option<ToggleWindow>,
     /// Last good positions of the composition (hints) and of the focused
     /// phrase (candidates); see [`crate::anchor`].
     hint_anchor: Anchor,
@@ -270,7 +275,7 @@ impl TextService_Impl {
             (
                 st.thread_mgr.take(),
                 st.client_id,
-                (st.candidates.take(), hints),
+                (st.candidates.take(), hints, st.toggle_win.take()),
             )
         };
         drop(window);
@@ -469,6 +474,70 @@ impl TextService_Impl {
         // OnChange has normally applied it already (idempotent); this also
         // covers a compartment that could not be set.
         self.apply_open_state(open);
+        self.show_toggle_indicator(open);
+    }
+
+    /// The balloon by the caret (三 / A) for half a second. Display only:
+    /// any failure just means no balloon.
+    fn show_toggle_indicator(&self, open: bool) {
+        let wanted = self
+            .state
+            .borrow()
+            .engine
+            .as_ref()
+            .is_none_or(|e| e.toggle_indicator());
+        if !wanted {
+            return;
+        }
+        let tsf = self.selection_rect();
+        let gui = crate::candwin::caret_rect().map(area);
+        let target = crate::indicator::pick_target(tsf, gui, togglewin::foreground_client());
+        settings::trace(&format!("toggle balloon: {tsf:?} {gui:?} -> {target:?}"));
+        let Some(target) = target else {
+            return;
+        };
+        let mut st = self.state.borrow_mut();
+        if st.toggle_win.is_none() {
+            st.toggle_win = ToggleWindow::new();
+        }
+        if let Some(w) = st.toggle_win.as_ref() {
+            w.show(crate::indicator::text(open), target);
+        }
+    }
+
+    /// Where the application says the text caret (the selection) is, from
+    /// `ITfContextView::GetTextExt`, in a synchronous read-only session.
+    /// `None` when there is no focused context or the application cannot
+    /// say (it refuses a synchronous session, or has no layout yet).
+    fn selection_rect(&self) -> Option<Area> {
+        let ctx = self.focus_context()?;
+        let tid = self.state.borrow().client_id;
+        let found: Rc<Cell<Option<Area>>> = Rc::new(Cell::new(None));
+        let out = found.clone();
+        let session_ctx = ctx.clone();
+        let session = EditSession::create(move |ec| {
+            let mut sel = [TF_SELECTION {
+                range: ManuallyDrop::new(None),
+                style: TF_SELECTIONSTYLE::default(),
+            }];
+            let mut fetched = 0u32;
+            unsafe { session_ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            let range = ManuallyDrop::into_inner(std::mem::replace(
+                &mut sel[0].range,
+                ManuallyDrop::new(None),
+            ));
+            if fetched > 0 {
+                if let Some(range) = range {
+                    out.set(text_ext(ec, &session_ctx, &range));
+                }
+            }
+            Ok(())
+        });
+        let asked = unsafe { ctx.RequestEditSession(tid, &session, TF_ES_SYNC | TF_ES_READ) };
+        if let Err(e) = asked {
+            settings::trace(&format!("toggle balloon: session failed {:#x}", e.code().0));
+        }
+        found.get()
     }
 
     /// The keyboard is now open or closed. Closing commits the composition
