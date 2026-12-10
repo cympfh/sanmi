@@ -145,6 +145,7 @@ pub struct Engine {
     punct: PunctSettings,
     mode_indicator: bool,
     toggle_indicator: bool,
+    toggle_indicator_ms: i64,
     comp: Composition,
     dict: Option<Arc<Dictionary>>,
     zh_dict: Option<Arc<ZhDictionary>>,
@@ -427,6 +428,7 @@ impl Engine {
             punct: config.punct,
             mode_indicator: config.mode_indicator,
             toggle_indicator: config.toggle_indicator,
+            toggle_indicator_ms: config.toggle_indicator_ms,
             comp: Composition::default(),
             dict: None,
             zh_dict: None,
@@ -726,6 +728,7 @@ impl Engine {
         self.punct = config.punct;
         self.mode_indicator = config.mode_indicator;
         self.toggle_indicator = config.toggle_indicator;
+        self.toggle_indicator_ms = config.toggle_indicator_ms;
         self.use_sanmi_dict = config.sanmi_dict;
         self.smart_mode_bias = config.smart_mode_bias;
         self.hint_cache.borrow_mut().take();
@@ -761,6 +764,13 @@ impl Engine {
     /// (`[ui] toggle_indicator`).
     pub fn toggle_indicator(&self) -> bool {
         self.toggle_indicator
+    }
+
+    /// How long the balloon of the on/off toggle stays (`[ui]
+    /// toggle_indicator_ms`): milliseconds, or 0 or less for "until the
+    /// next key".
+    pub fn toggle_indicator_ms(&self) -> i64 {
+        self.toggle_indicator_ms
     }
 
     /// The language of the conversion in progress (none unless converting).

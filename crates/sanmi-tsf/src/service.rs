@@ -480,15 +480,23 @@ impl TextService_Impl {
     /// The balloon by the caret (三 / A) for half a second. Display only:
     /// any failure just means no balloon.
     fn show_toggle_indicator(&self, open: bool) {
-        let wanted = self
-            .state
-            .borrow()
-            .engine
-            .as_ref()
-            .is_none_or(|e| e.toggle_indicator());
-        if !wanted {
-            return;
-        }
+        let stay = {
+            let st = self.state.borrow();
+            let (enabled, ms) = st
+                .engine
+                .as_ref()
+                .map_or((true, crate::indicator::DEFAULT_MS), |e| {
+                    (e.toggle_indicator(), e.toggle_indicator_ms())
+                });
+            match crate::indicator::show(enabled, ms) {
+                crate::indicator::Show::Never => return,
+                crate::indicator::Show::Show(stay) => stay,
+            }
+        };
+        let hide_after = match stay {
+            crate::indicator::Stay::Timed(ms) => Some(ms),
+            crate::indicator::Stay::UntilKey => None,
+        };
         let tsf = self.selection_rect();
         let gui = crate::candwin::caret_rect().map(area);
         let target = crate::indicator::pick_target(tsf, gui, togglewin::foreground_client());
@@ -501,7 +509,15 @@ impl TextService_Impl {
             st.toggle_win = ToggleWindow::new();
         }
         if let Some(w) = st.toggle_win.as_ref() {
-            w.show(crate::indicator::text(open), target);
+            w.show(crate::indicator::text(open), target, hide_after);
+        }
+    }
+
+    /// A key or a focus change: hides a balloon that was to stay until the
+    /// next key (and a timed one, which does no harm).
+    fn hide_toggle_indicator(&self) {
+        if let Some(w) = self.state.borrow().toggle_win.as_ref() {
+            w.hide();
         }
     }
 
@@ -1094,6 +1110,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, _foreground: BOOL) -> Result<()> {
+        self.hide_toggle_indicator();
         self.state.borrow_mut().eaten.clear();
         self.finish_composition();
         // Leaving a window is a good moment to save new history.
@@ -1102,6 +1119,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnTestKeyDown(&self, _pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        // Every key-down passes here, eaten or not. The toggle key itself
+        // shows the balloon again in `OnKeyDown`, after this.
+        self.hide_toggle_indicator();
         Ok(self.test_key(wparam, lparam).into())
     }
 

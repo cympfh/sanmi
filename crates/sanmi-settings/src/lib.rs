@@ -215,6 +215,8 @@ pub struct Model {
     pub sanmi_dict: bool,
     /// `[ui] toggle_indicator`.
     pub toggle_indicator: bool,
+    /// `[ui] toggle_indicator_ms`.
+    pub toggle_indicator_ms: i64,
     /// `[punctuation.ja] preset`.
     pub ja_punct_preset: String,
     /// `[punctuation.ja.custom]`.
@@ -285,6 +287,7 @@ impl Model {
             learning: file.learning.enabled,
             sanmi_dict: file.dict.sanmi_dict,
             toggle_indicator: file.ui.toggle_indicator,
+            toggle_indicator_ms: file.ui.toggle_indicator_ms,
             ja_punct_preset: file
                 .punctuation
                 .ja
@@ -555,6 +558,14 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     if old.toggle_indicator != new.toggle_indicator {
         let t = table_at(&mut doc, &["ui"])?;
         set_value(t, "toggle_indicator", Value::from(new.toggle_indicator));
+    }
+    if old.toggle_indicator_ms != new.toggle_indicator_ms {
+        let t = table_at(&mut doc, &["ui"])?;
+        set_value(
+            t,
+            "toggle_indicator_ms",
+            Value::from(new.toggle_indicator_ms),
+        );
     }
     if old.ja_punct_preset != new.ja_punct_preset {
         let t = table_at(&mut doc, &["punctuation", "ja"])?;
@@ -1265,6 +1276,32 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().toggle_indicator);
         let back = apply(&out, &new, &old).unwrap();
         assert!(Model::from_toml(&back).unwrap().toggle_indicator);
+    }
+
+    #[test]
+    fn writes_toggle_indicator_ms() {
+        let old = Model::defaults();
+        assert_eq!(old.toggle_indicator_ms, 500);
+        assert_eq!(Model::from_toml("").unwrap().toggle_indicator_ms, 500);
+        let mut new = old.clone();
+        new.toggle_indicator_ms = -1;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert_eq!(Model::from_toml(&out).unwrap().toggle_indicator_ms, -1);
+        assert!(out.contains("toggle_indicator_ms = -1"), "{out}");
+        // The boolean is untouched.
+        assert!(Model::from_toml(&out).unwrap().toggle_indicator);
+        new.toggle_indicator_ms = 1500;
+        new.toggle_indicator = false;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        let back = Model::from_toml(&out).unwrap();
+        assert_eq!(back.toggle_indicator_ms, 1500);
+        assert!(!back.toggle_indicator);
+        assert_eq!(
+            Config::from_toml_str(&out, Path::new("."))
+                .unwrap()
+                .toggle_indicator_ms,
+            1500
+        );
     }
 
     #[test]

@@ -224,12 +224,21 @@ pub struct UiSection {
     /// is turned on or off.
     #[serde(default = "default_true")]
     pub toggle_indicator: bool,
+    /// How long the balloon stays, in milliseconds. 0 or less: until the
+    /// next key.
+    #[serde(default = "default_toggle_indicator_ms")]
+    pub toggle_indicator_ms: i64,
+}
+
+fn default_toggle_indicator_ms() -> i64 {
+    500
 }
 
 impl Default for UiSection {
     fn default() -> Self {
         UiSection {
             toggle_indicator: true,
+            toggle_indicator_ms: default_toggle_indicator_ms(),
         }
     }
 }
@@ -849,6 +858,9 @@ pub struct Config {
     pub mode_indicator: bool,
     /// The balloon shown by the caret when the IME is turned on or off.
     pub toggle_indicator: bool,
+    /// How long that balloon stays, in milliseconds; 0 or less: until the
+    /// next key (`[ui] toggle_indicator_ms`).
+    pub toggle_indicator_ms: i64,
     /// Use `sanmi-dict.dict` (`[dict] sanmi_dict`).
     pub sanmi_dict: bool,
     /// `[smart_convert] mode_bias`.
@@ -1060,6 +1072,7 @@ impl Config {
             punct,
             mode_indicator: file.taskbar.mode_indicator,
             toggle_indicator: file.ui.toggle_indicator,
+            toggle_indicator_ms: file.ui.toggle_indicator_ms,
             sanmi_dict: file.dict.sanmi_dict,
             smart_mode_bias: if file.smart_convert.mode_bias.is_finite() {
                 file.smart_convert.mode_bias
@@ -1408,6 +1421,48 @@ mod tests {
                 .unwrap()
                 .toggle_indicator
         );
+    }
+
+    #[test]
+    fn ui_toggle_indicator_ms_defaults_to_500_and_is_read_as_written() {
+        assert_eq!(Config::default().toggle_indicator_ms, 500);
+        for text in [
+            "",
+            "[ui]\n",
+            "[ui]\ntoggle_indicator = false\n",
+            "[ui]\ntoggle_indicator = true\n",
+            DEFAULT_TOML,
+        ] {
+            let c = Config::from_toml_str(text, Path::new(".")).unwrap();
+            assert_eq!(c.toggle_indicator_ms, 500, "{text:?}");
+        }
+        for (v, want) in [("1200", 1200), ("1", 1), ("0", 0), ("-1", -1), ("-50", -50)] {
+            let c = Config::from_toml_str(
+                &format!("[ui]\ntoggle_indicator_ms = {v}\n"),
+                Path::new("."),
+            )
+            .unwrap();
+            assert_eq!(c.toggle_indicator_ms, want);
+        }
+        // The two settings are independent.
+        let c = Config::from_toml_str(
+            "[ui]\ntoggle_indicator = false\ntoggle_indicator_ms = 300\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert!(!c.toggle_indicator);
+        assert_eq!(c.toggle_indicator_ms, 300);
+        // Only an integer is accepted.
+        for bad in ["true", "1.5", "\"500\""] {
+            assert!(
+                Config::from_toml_str(
+                    &format!("[ui]\ntoggle_indicator_ms = {bad}\n"),
+                    Path::new(".")
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
