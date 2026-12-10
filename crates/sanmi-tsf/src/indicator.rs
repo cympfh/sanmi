@@ -8,8 +8,39 @@
 
 use crate::anchor::Area;
 
-/// How long the balloon stays, in milliseconds.
-pub const SHOW_MS: u32 = 500;
+/// The default display time, in milliseconds (`[ui] toggle_indicator_ms`).
+pub const DEFAULT_MS: i64 = 500;
+
+/// How long a shown balloon stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stay {
+    /// Hide after this many milliseconds.
+    Timed(u32),
+    /// Hide on the next key the IME sees.
+    UntilKey,
+}
+
+/// What the settings ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// `toggle_indicator = false`: no balloon.
+    Never,
+    Show(Stay),
+}
+
+/// Combines `[ui] toggle_indicator` and `[ui] toggle_indicator_ms`. The
+/// balloon is off only when the boolean is false. A positive `ms` is the
+/// display time; 0 or any negative value means "until the next key". A time
+/// too large for the window timer is cut to its maximum.
+pub fn show(enabled: bool, ms: i64) -> Show {
+    if !enabled {
+        return Show::Never;
+    }
+    if ms <= 0 {
+        return Show::Show(Stay::UntilKey);
+    }
+    Show::Show(Stay::Timed(u32::try_from(ms).unwrap_or(u32::MAX)))
+}
 
 /// The balloon's text for the new state.
 pub fn text(open: bool) -> &'static str {
@@ -95,7 +126,30 @@ mod tests {
     fn text_follows_the_new_state() {
         assert_eq!(text(true), "三");
         assert_eq!(text(false), "A");
-        assert_eq!(SHOW_MS, 500);
+        assert_eq!(DEFAULT_MS, 500);
+    }
+
+    #[test]
+    fn the_boolean_alone_decides_whether_it_is_shown() {
+        for ms in [-100, -1, 0, 1, 500, 100_000] {
+            assert_eq!(show(false, ms), Show::Never, "{ms}");
+        }
+    }
+
+    #[test]
+    fn positive_ms_is_the_display_time() {
+        assert_eq!(show(true, 500), Show::Show(Stay::Timed(500)));
+        assert_eq!(show(true, 1), Show::Show(Stay::Timed(1)));
+        assert_eq!(show(true, 2500), Show::Show(Stay::Timed(2500)));
+        // Larger than the timer can take.
+        assert_eq!(show(true, i64::MAX), Show::Show(Stay::Timed(u32::MAX)));
+    }
+
+    #[test]
+    fn zero_and_negative_ms_stay_until_the_next_key() {
+        for ms in [0, -1, -2, i64::MIN] {
+            assert_eq!(show(true, ms), Show::Show(Stay::UntilKey), "{ms}");
+        }
     }
 
     #[test]

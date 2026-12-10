@@ -1,6 +1,6 @@
 //! The balloon shown by the caret when the IME is turned on or off: a small
-//! framed box with one character (三 / A) that disappears by itself after
-//! [`indicator::SHOW_MS`]. A top-level popup in the style of the candidate
+//! framed box with one character (三 / A) that disappears after the
+//! configured time, or on the next key. A top-level popup in the style of the candidate
 //! window (system colors, thin border) that never takes focus and lets
 //! clicks through. Display only: nothing here touches the document.
 
@@ -89,9 +89,10 @@ impl ToggleWindow {
         })
     }
 
-    /// Shows `text` at `target` and (re)starts the hide timer, so showing
-    /// again while it is up only updates the text and the time.
-    pub fn show(&self, text: &str, target: Target) {
+    /// Shows `text` at `target` and (re)starts the hide timer (`None`: no
+    /// timer, it stays until [`Self::hide`]), so showing again while it is
+    /// up only updates the text and the time.
+    pub fn show(&self, text: &str, target: Target, hide_after: Option<u32>) {
         let ws = wide(text);
         let (w, h) = measure(self.hwnd, &ws);
         let (x, y) = indicator::place(target, w, h, work_area(target), scale(self.hwnd, 4));
@@ -113,8 +114,22 @@ impl ToggleWindow {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             let _ = InvalidateRect(Some(self.hwnd), None, true);
-            // Same id: this replaces the running timer.
-            SetTimer(Some(self.hwnd), TIMER, indicator::SHOW_MS, None);
+            // Same id: this replaces the running timer. Without a time, an
+            // earlier timer must not hide this one.
+            let _ = KillTimer(Some(self.hwnd), TIMER);
+            if let Some(ms) = hide_after {
+                SetTimer(Some(self.hwnd), TIMER, ms, None);
+            }
+        }
+    }
+
+    /// Hides the balloon if it is shown (cheap when it is not).
+    pub fn hide(&self) {
+        unsafe {
+            if IsWindowVisible(self.hwnd).as_bool() {
+                let _ = KillTimer(Some(self.hwnd), TIMER);
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
         }
     }
 }

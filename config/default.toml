@@ -53,8 +53,11 @@ mode_indicator = true
 
 # A small balloon by the text caret for 0.5 s when the IME is turned on or
 # off (Ctrl+Space): 三 for on, A for off. false: no balloon.
+# toggle_indicator_ms: how long it stays, in milliseconds. 0 or less: until
+# the next key is pressed.
 [ui]
 toggle_indicator = true
+toggle_indicator_ms = 500
 
 # The sanmi-dict word list (your own words, https://github.com/cympfh/sanmi-dict):
 # 辞書を更新 in the settings screen downloads it into

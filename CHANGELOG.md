@@ -6,6 +6,13 @@
 
 ## [未リリース]
 
+## [0.17.0] - 2026-12-10
+
+### 追加
+
+- IME のオン・オフで出る吹き出しの表示時間を、`[ui] toggle_indicator_ms`（初期値 500）で決められるようにした。正の数なら、そのミリ秒だけ出す。0 か負の数なら、次にキーを押すまで出したままにする（フォーカスが移ったときも隠れる）。吹き出しを出さないのは、`[ui] toggle_indicator = false` のときだけ。
+- 設定画面の「表示」の「切り替え時に表示」の下に、数値欄「表示時間 (ms)」を足した。チェックが外れているときは、数値欄は無効になる。
+
 ## [0.16.0] - 2026-12-10
 
 ### 追加
@@ -238,7 +245,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.16.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/cympfh/sanmi/releases/tag/v0.17.0
 [0.16.0]: https://github.com/cympfh/sanmi/releases/tag/v0.16.0
 [0.15.0]: https://github.com/cympfh/sanmi/releases/tag/v0.15.0
 [0.14.0]: https://github.com/cympfh/sanmi/releases/tag/v0.14.0

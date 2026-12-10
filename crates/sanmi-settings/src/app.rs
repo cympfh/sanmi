@@ -672,6 +672,12 @@ impl App {
         ));
         ui.add_space(10.0);
         ui.checkbox(&mut self.model.toggle_indicator, "切り替え時に表示");
+        ui.add_enabled_ui(self.model.toggle_indicator, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("表示時間 (ms)");
+                ui.add(egui::DragValue::new(&mut self.model.toggle_indicator_ms));
+            });
+        });
         ui.add_space(10.0);
         self.learning_ui(ui);
     }
