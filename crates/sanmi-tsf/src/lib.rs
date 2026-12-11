@@ -7,6 +7,9 @@
 
 pub mod anchor;
 #[cfg(windows)]
+mod candgfx;
+pub mod candtext;
+#[cfg(windows)]
 mod candwin;
 #[cfg(windows)]
 mod display_attr;

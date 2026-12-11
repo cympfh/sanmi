@@ -6,6 +6,15 @@
 
 ## [未リリース]
 
+## [0.18.1] - 2026-12-11
+
+### 修正
+
+- 変換候補の窓で、絵文字が黒く（色なしで）出たり、文字化けしたりしていたのを直した。窓の文字の描画を GDI の `TextOutW` から DirectWrite（Direct2D の DC レンダーターゲットを、窓の `HDC` に結びつけて使う）に替え、`D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT` を付けて、絵文字を Segoe UI Emoji のカラーで出す（フォントのフォールバック）。
+  - 文字のフォント（Yu Gothic UI）、大きさ、色、選択中の行の強調、窓の位置と行の高さは変えない。窓の背景・枠・強調は GDI のまま。列の幅は DirectWrite で測り、GDI で測った幅より狭くはしない（絵文字で幅が要るときだけ広がる）。
+  - DirectWrite / Direct2D の準備か描画に失敗したら、その窓は GDI の描き方に戻る（そのあとはもう DirectWrite を使わない）。
+  - 読みのヒント窓と、切り替えの吹き出しは変えていない（GDI のまま）。
+
 ## [0.18.0] - 2026-12-11
 
 ### 追加
@@ -262,7 +271,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.18.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/cympfh/sanmi/releases/tag/v0.18.1
 [0.18.0]: https://github.com/cympfh/sanmi/releases/tag/v0.18.0
 [0.17.1]: https://github.com/cympfh/sanmi/releases/tag/v0.17.1
 [0.17.0]: https://github.com/cympfh/sanmi/releases/tag/v0.17.0
