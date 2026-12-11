@@ -1420,3 +1420,91 @@ fn route_prefers_the_toggle_in_both_states() {
         Application
     );
 }
+
+// ---------------------------------------------------------------------------
+// Emoji (`:name:`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_shortcode_is_listed_in_the_candidate_window_and_picked() {
+    let mut i = ime();
+    i.typ("ab:hea");
+    // The text before the colon stays; the name is the focused phrase.
+    i.assert_doc("", Some("ab:hea"));
+    assert!(i.app.candidates_shown);
+    let seg = i.app.segments.clone().unwrap();
+    assert_eq!(
+        seg.last().map(|s| (s.text.as_str(), s.focused)),
+        Some((":hea", true))
+    );
+    // Down picks the first: the composition shows the emoji.
+    i.key(Key::Down);
+    i.assert_doc("", Some("ab❤️"));
+    i.key(Key::Enter);
+    i.assert_doc("ab❤️", None);
+    assert!(!i.app.candidates_shown);
+    assert!(!i.app.hints_shown);
+}
+
+#[test]
+fn a_closing_colon_commits_the_emoji_and_the_window_goes() {
+    let mut i = ime();
+    i.typ(":hear");
+    assert!(i.app.candidates_shown);
+    i.typ("t:");
+    i.assert_doc("❤️", None);
+    assert!(!i.app.candidates_shown);
+    // Again, after something typed.
+    i.typ("a:+1:");
+    i.assert_doc("❤️a👍", None);
+}
+
+#[test]
+fn escape_leaves_the_pick_then_the_composition() {
+    let mut i = ime();
+    i.typ(":hea").key(Key::Down);
+    i.assert_doc("", Some("❤️"));
+    i.key(Key::Escape);
+    i.assert_doc("", Some(":hea"));
+    assert!(i.app.candidates_shown);
+    i.key(Key::Escape);
+    i.assert_doc("", None);
+    assert!(!i.app.candidates_shown);
+}
+
+#[test]
+fn a_colon_that_starts_no_name_is_plain_text() {
+    let mut i = ime();
+    i.typ(":) 10:30 :");
+    i.key(Key::Enter);
+    i.assert_doc(":) 10:30 :", None);
+    assert!(!i.app.candidates_shown);
+    // Not listed, not eaten: Down and the application's keys are as before.
+    i.typ("a").key(Key::Down);
+    i.assert_ok();
+}
+
+#[test]
+fn emoji_shortcodes_can_be_turned_off() {
+    let mut i = ime_with(&format!("{GOGYO}[emoji]\nshortcode = false\n"));
+    i.typ(":hea");
+    assert!(!i.app.candidates_shown);
+    i.typ("rt:");
+    i.key(Key::Enter);
+    i.assert_doc(":heart:", None);
+}
+
+#[test]
+fn a_reading_lists_emoji_among_the_conversion_candidates() {
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    // はーと is not in the test dictionary: the kana stay first and the emoji
+    // follow them.
+    i.typ("ha-to").ctrl('j');
+    i.assert_ok();
+    let page = i.engine.candidate_page().unwrap();
+    assert!(page.items.len() > 1, "{page:?}");
+    assert!(!sanmi_engine::emoji::data().offers("はーと", &page.items[0].1));
+    assert!(page.items.iter().any(|(_, t)| t == "❤️"), "{page:?}");
+    i.key(Key::Escape);
+    i.assert_ok();
+}

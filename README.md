@@ -58,6 +58,15 @@ To switch the whole input, press Escape (back to the keys as typed) and then Ctr
 
 All bindings are configurable in `config.toml`. Space is bound to `smart_convert` by default; Shift+Space has no binding.
 
+### Emoji
+
+Two ways, each with a switch in `[emoji]` (and in the settings screen):
+
+- `kana = true` (default): a Japanese conversion (Ctrl+J, Space) also lists emoji for the reading, so `はーと` gives ❤️ 💕 💖 ... The readings are Mozc's emoji data. Emoji never come first: they are mixed in from the 5th candidate on (after all candidates when there are fewer), at most 12 per reading, only for readings of two or more kana, and a picked emoji is not learned. Skin-tone variants are not offered.
+- `shortcode = true` (default): GitHub-style `:heart:`, in Japanese and English alike. `:` followed by two name characters (`:he`) lists the emoji whose name starts with it, shortest name first; the candidate window shows the emoji and `:name:`. Nothing is picked at first, so Enter and Space still commit what you typed. Tab / Down / Ctrl+N (`next_candidate`) pick the first, Shift+Tab / Up / Ctrl+P the previous, Page Down / Page Up change the page (the number keys stay part of the name: `:100:`). A closing `:` commits the picked emoji, or the emoji of a complete name typed out (`:heart:`, also one-character names such as `:x:`); after a name that is none, `:` is just a colon. Typing any other character after a pick commits the emoji and goes on; Escape / Backspace first drop the pick. A `:` right after a digit (`10:30`) or another `:` starts no name. Names are those of [gemoji](https://github.com/github/gemoji).
+
+The data comes from `crates/sanmi-engine/data/emoji.tsv` (built into the DLL; regenerate with `tools/build_emoji.sh`); the licenses are in `THIRD_PARTY_NOTICES.md`.
+
 ### Learning
 
 What you commit from a conversion is remembered per phrase, reading and language (Japanese and Chinese; English stays raw). The chosen surface becomes the first candidate next time (more uses and more recent use rank higher), and a phrase you chose also acts as a dictionary entry, so it shapes whole sentences and their segmentation. The history (at most 10,000 entries, least recently used dropped first) is `%APPDATA%\sanmi\history`, a plain TSV file. Every app shares it: saves merge under a lock file and other processes reload it when it changes. Nothing is learned in password fields. `[learning] enabled = false` turns learning off (the history is kept); the settings screen has the toggle and a button that erases the history.

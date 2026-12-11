@@ -265,7 +265,7 @@ fn paint(hwnd: HWND, data: &Data) {
         let (m, _, _) = layout(hwnd, hdc, page);
         let mut y = m.pad / 2;
         for (i, (label, cand)) in page.items.iter().enumerate() {
-            let selected = i == page.selected;
+            let selected = Some(i) == page.selected;
             if selected {
                 let hl = CreateSolidBrush(sys_color(COLOR_HIGHLIGHT));
                 let r = RECT {

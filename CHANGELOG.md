@@ -6,6 +6,16 @@
 
 ## [未リリース]
 
+## [0.18.0] - 2026-12-11
+
+### 追加
+
+- 絵文字変換を足した。
+  - 日本語の変換の候補に、読みに合う絵文字も並ぶ（`はーと` → ❤️ 💕 💖 ...）。絵文字は先頭に来ず、5 番目の候補から混ぜる。1 つの読みに最大 12 個、読みが 2 文字以上のときだけ。選んだ絵文字は学習しない。読みは Mozc の絵文字データ。
+  - GitHub 形式の `:heart:`。日本語でも英語でも、`:` のあとに名前を 2 文字打つと、その名前で始まる絵文字が候補窓に出る。Tab / ↓ / Ctrl+N で選び、閉じの `:` か Enter で確定する。最後まで打って `:` を閉じても確定する。選ぶまでは Enter も Space も打った文字をそのまま確定し、`10:30` や `:)` のような `:` はこれまでどおり。名前は gemoji のもの。
+  - 設定 `[emoji]` の `kana` と `shortcode`（どちらも初期値は true）と、設定画面の「絵文字」。肌の色の違いは出さない。
+  - データは `crates/sanmi-engine/data/emoji.tsv`（`tools/build_emoji.sh` で作り直せる。DLL に埋め込む）。Mozc（BSD-3-Clause）と gemoji（MIT）のライセンスを `THIRD_PARTY_NOTICES.md` に足した。
+
 ## [0.17.1] - 2026-12-10
 
 ### 修正
@@ -252,7 +262,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.17.1...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/cympfh/sanmi/releases/tag/v0.18.0
 [0.17.1]: https://github.com/cympfh/sanmi/releases/tag/v0.17.1
 [0.17.0]: https://github.com/cympfh/sanmi/releases/tag/v0.17.0
 [0.16.0]: https://github.com/cympfh/sanmi/releases/tag/v0.16.0

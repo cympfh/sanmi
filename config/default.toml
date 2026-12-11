@@ -43,6 +43,16 @@ hint = "ja+zh"
 [learning]
 enabled = true
 
+# Emoji.
+#   kana:      a Japanese reading also lists emoji after the first few
+#              candidates (はーと: ❤️ 💕 ...). Never the first candidate.
+#   shortcode: `:name` lists the emoji of that name (`:hea`), a closing `:`
+#              or a picked candidate confirms (`:heart:`). Japanese and
+#              English alike.
+[emoji]
+kana = true
+shortcode = true
+
 # The taskbar indicator has two icons: the sanmi mark, and a mode icon
 # to its left. sanmi converts on demand (Ctrl+J / Ctrl+K / Ctrl+E), so the
 # mode icon shows the language of the last conversion (あ / 中 / A; あ

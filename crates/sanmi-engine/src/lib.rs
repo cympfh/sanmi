@@ -6,6 +6,7 @@
 pub mod config;
 pub mod convert;
 pub mod dict;
+pub mod emoji;
 pub mod en;
 pub mod engine;
 pub mod jaextra;
@@ -22,6 +23,8 @@ pub mod userdict_io;
 pub mod words_en;
 pub mod zh;
 
+#[cfg(test)]
+mod emoji_tests;
 #[cfg(test)]
 mod hint_agreement_tests;
 #[cfg(test)]

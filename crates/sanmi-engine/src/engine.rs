@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::config::{Action, Bindings, Config, DisplayMode, HintMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
+use crate::emoji::{self, is_name_char};
 use crate::en::EnDictionary;
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{to_halfwidth_katakana, to_katakana, KanaView};
@@ -158,6 +159,13 @@ pub struct Engine {
     /// The English words of sanmi-dict (`sanmi-dict-en.dict`) and their index.
     sanmi_en: Option<(Arc<ExtraDictionary>, Arc<SanmiEnglish>)>,
     use_sanmi_dict: bool,
+    /// `[emoji] kana` / `[emoji] shortcode`.
+    emoji_kana: bool,
+    emoji_shortcode: bool,
+    /// The emoji picked (arrow keys) from the `:name` list, an index into
+    /// [`Engine::sc_matches`]. `None`: nothing picked, Enter commits the
+    /// keys as typed.
+    sc_sel: Option<usize>,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
     learner: Option<SharedLearner>,
@@ -265,6 +273,8 @@ pub struct Conversion {
     /// to another language reads its own share of them again (see
     /// [`Engine::segment_raw`]), so `shi` and `si` stay apart.
     raw: Vec<char>,
+    /// Japanese: offer emoji among the candidates (`[emoji] kana`).
+    emoji: bool,
 }
 
 impl Conversion {
@@ -398,8 +408,9 @@ pub struct SegmentView {
 pub struct CandidatePage {
     /// (label, candidate) pairs of this page.
     pub items: Vec<(String, String)>,
-    /// Index of the selected item within `items`.
-    pub selected: usize,
+    /// Index of the selected item within `items`; `None` while nothing is
+    /// picked yet (a `:name` list).
+    pub selected: Option<usize>,
     /// 0-based page number and page count.
     pub page: usize,
     pub pages: usize,
@@ -438,6 +449,9 @@ impl Engine {
             sanmi_zh: None,
             sanmi_en: None,
             use_sanmi_dict: config.sanmi_dict,
+            emoji_kana: config.emoji_kana,
+            emoji_shortcode: config.emoji_shortcode,
+            sc_sel: None,
             conv: None,
             hint_cache: RefCell::new(None),
             learner: None,
@@ -592,6 +606,11 @@ impl Engine {
                 continue;
             };
             let surface = seg.current();
+            // Emoji stay where they are offered; picking one is not learned
+            // (it would come first next time).
+            if c.emoji && emoji::data().offers(&reading, surface) {
+                continue;
+            }
             // Taking the default unchanged as plain text says nothing.
             if surface == reading && (seg.index == 0 || c.language == Language::Chinese) {
                 continue;
@@ -730,6 +749,9 @@ impl Engine {
         self.toggle_indicator = config.toggle_indicator;
         self.toggle_indicator_ms = config.toggle_indicator_ms;
         self.use_sanmi_dict = config.sanmi_dict;
+        self.emoji_kana = config.emoji_kana;
+        self.emoji_shortcode = config.emoji_shortcode;
+        self.sc_sel = None;
         self.smart_mode_bias = config.smart_mode_bias;
         self.hint_cache.borrow_mut().take();
     }
@@ -817,6 +839,7 @@ impl Engine {
     /// only the word's current piece).
     fn clear_input(&mut self) {
         self.comp.clear();
+        self.sc_sel = None;
         self.conv = None;
         self.last_lang = None;
     }
@@ -920,6 +943,27 @@ impl Engine {
                     .collect(),
             );
         }
+        // A `:name` listed: what comes before it, then the name (or the
+        // emoji picked) as the focused phrase.
+        if let Some((colon, _)) = self.sc_tail().filter(|_| self.sc_active()) {
+            let prefix = self.sc_prefix(colon);
+            let focused = match self.sc_selected() {
+                Some(e) => e.to_string(),
+                None => self.views_of(&self.comp.raw()[colon..]).english,
+            };
+            let mut out = Vec::new();
+            if !prefix.is_empty() {
+                out.push(SegmentView {
+                    text: prefix,
+                    focused: false,
+                });
+            }
+            out.push(SegmentView {
+                text: focused,
+                focused: true,
+            });
+            return Some(out);
+        }
         // Registration with an inner composition: the word after `：` is
         // the buffer; the part still being typed is underlined.
         if !self.reg.is_empty() && !self.comp.is_empty() {
@@ -938,6 +982,174 @@ impl Engine {
         None
     }
 
+    /// The `:name` being typed, if the keys end in one (see
+    /// [`emoji::tail_of`]): the position of its colon and the name so far.
+    /// Not while converting or registering, nor with `[emoji] shortcode`
+    /// off.
+    fn sc_tail(&self) -> Option<(usize, String)> {
+        if !self.emoji_shortcode || self.conv.is_some() || !self.reg.is_empty() {
+            return None;
+        }
+        emoji::tail_of(self.comp.raw())
+    }
+
+    /// The emoji listed for the `:name` being typed (none until the name has
+    /// [`emoji::SHORTCODE_MIN_CHARS`] characters).
+    fn sc_matches(&self) -> Vec<emoji::NameMatch<'static>> {
+        match self.sc_tail() {
+            Some((_, name)) if name.chars().count() >= emoji::SHORTCODE_MIN_CHARS => {
+                emoji::data().by_prefix(&name)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a `:name` list is shown.
+    fn sc_active(&self) -> bool {
+        !self.sc_matches().is_empty()
+    }
+
+    /// The emoji picked from the list, if any.
+    fn sc_selected(&self) -> Option<&'static str> {
+        let i = self.sc_sel?;
+        self.sc_matches().get(i).map(|m| m.emoji)
+    }
+
+    /// The picked emoji with the position of its colon.
+    fn sc_pick(&self) -> Option<(usize, &'static str)> {
+        if self.conv.is_some() {
+            return None;
+        }
+        let emoji = self.sc_selected()?;
+        let (colon, _) = self.sc_tail()?;
+        Some((colon, emoji))
+    }
+
+    /// What was typed before the colon, as the composition shows it.
+    fn sc_prefix(&self, colon: usize) -> String {
+        let before = &self.comp.raw()[..colon];
+        match self.mode(false) {
+            DisplayMode::Raw => self.views_of(before).english,
+            DisplayMode::Kana => self.views_of(before).japanese.to_string(),
+        }
+    }
+
+    /// What a `:name` replaced by `emoji` commits: the text before the
+    /// colon (finished, like Enter would) and the emoji.
+    fn sc_text(&self, colon: usize, emoji: &str) -> String {
+        let before = &self.comp.raw()[..colon];
+        let head = match self.mode(false) {
+            DisplayMode::Raw => self.views_of(before).english,
+            DisplayMode::Kana => self.kana_text_of(before),
+        };
+        head + emoji
+    }
+
+    /// The composition text while a `:name` is listed: the text before it,
+    /// then the name as typed or the emoji picked.
+    fn sc_display(&self) -> Option<String> {
+        let (colon, _) = self.sc_tail().filter(|_| self.sc_active())?;
+        let tail = match self.sc_selected() {
+            Some(e) => e.to_string(),
+            None => self.views_of(&self.comp.raw()[colon..]).english,
+        };
+        Some(self.sc_prefix(colon) + &tail)
+    }
+
+    /// The candidate window of the `:name` list: the emoji as the label, the
+    /// name as the candidate.
+    fn sc_page(&self) -> Option<CandidatePage> {
+        let all = self.sc_matches();
+        if all.is_empty() {
+            return None;
+        }
+        let size = self.page_size();
+        let page = self.sc_sel.map_or(0, |i| i / size);
+        let items = all
+            .iter()
+            .skip(page * size)
+            .take(size)
+            .map(|m| (m.emoji.to_string(), format!(":{}:", m.name)))
+            .collect();
+        Some(CandidatePage {
+            items,
+            selected: self.sc_sel.map(|i| i - page * size),
+            page,
+            pages: all.len().div_ceil(size),
+        })
+    }
+
+    /// A character typed while a `:name` is being typed. `Some`: it was
+    /// dealt with here.
+    ///
+    /// - With an emoji picked: `:` confirms it, a name character goes on
+    ///   with the name (the pick is dropped), anything else commits it and
+    ///   starts a new composition with that character.
+    /// - Otherwise a closing `:` after a complete name (`:heart:`) commits
+    ///   that emoji; any other character, or a `:` after a name that is not
+    ///   one, is typed as usual.
+    fn shortcode_key(&mut self, c: char) -> Option<Response> {
+        let (colon, name) = self.sc_tail()?;
+        if let Some(emoji) = self.sc_selected() {
+            if is_name_char(c) {
+                self.sc_sel = None;
+                return None;
+            }
+            let text = self.sc_text(colon, emoji);
+            self.clear_input();
+            if c == ':' {
+                return Some(Response::Commit { text });
+            }
+            self.comp.push(c);
+            return Some(Response::CommitAndUpdate {
+                text,
+                display: self.display(),
+            });
+        }
+        if c == ':' {
+            if let Some(emoji) = emoji::data().exact(&name) {
+                let text = self.sc_text(colon, emoji);
+                self.clear_input();
+                return Some(Response::Commit { text });
+            }
+        }
+        None
+    }
+
+    /// The keys that move through (or leave) the `:name` list; `None` for
+    /// everything else, and when no list is shown.
+    fn shortcode_action(&mut self, action: Action) -> Option<Response> {
+        let n = self.sc_matches().len();
+        if n == 0 {
+            return None;
+        }
+        let size = self.page_size();
+        match action {
+            Action::NextCandidate => {
+                self.sc_sel = Some(self.sc_sel.map_or(0, |i| (i + 1) % n));
+            }
+            Action::PrevCandidate => {
+                self.sc_sel = Some(self.sc_sel.map_or(n - 1, |i| (i + n - 1) % n));
+            }
+            Action::NextPage | Action::PrevPage => {
+                let pages = n.div_ceil(size);
+                let page = self.sc_sel.map_or(0, |i| i / size);
+                let page = if action == Action::NextPage {
+                    (page + 1) % pages
+                } else {
+                    (page + pages - 1) % pages
+                };
+                self.sc_sel = Some(page * size);
+            }
+            // Back to the typed name first, like leaving a conversion.
+            Action::Backspace | Action::Cancel if self.sc_sel.is_some() => {
+                self.sc_sel = None;
+            }
+            _ => return None,
+        }
+        Some(self.update())
+    }
+
     /// Candidates per page (the number of `select_candidate` keys).
     fn page_size(&self) -> usize {
         self.bindings.select_labels().len().max(1)
@@ -945,7 +1157,9 @@ impl Engine {
 
     /// The candidate window contents while converting.
     pub fn candidate_page(&self) -> Option<CandidatePage> {
-        let c = self.conv.as_ref()?;
+        let Some(c) = self.conv.as_ref() else {
+            return self.sc_page();
+        };
         let seg = c.focused();
         let size = self.page_size();
         let labels = self.bindings.select_labels();
@@ -964,7 +1178,7 @@ impl Engine {
             .collect();
         Some(CandidatePage {
             items,
-            selected: seg.index - page * size,
+            selected: Some(seg.index - page * size),
             page,
             pages,
         })
@@ -991,7 +1205,9 @@ impl Engine {
     pub fn preview_text(&self, shift_held: bool) -> String {
         let inner = match &self.conv {
             Some(c) => c.text(),
-            None => self.view_text(self.mode(shift_held)),
+            None => self
+                .sc_display()
+                .unwrap_or_else(|| self.view_text(self.mode(shift_held))),
         };
         match self.registration_prefix() {
             Some(p) => p + &inner,
@@ -1008,6 +1224,9 @@ impl Engine {
         }
         if self.conv.is_some() {
             return self.registration_hint();
+        }
+        if self.sc_active() {
+            return Hints::default();
         }
         let shown = self.preview_text(shift_held);
         let parts = self.hint_parts();
@@ -1159,6 +1378,9 @@ impl Engine {
     /// finished as shown (Enter, Space, focus loss): the conversion, the raw
     /// keys, or the kana reading with its pending tail resolved.
     pub fn finish_text(&self, shift_held: bool) -> String {
+        if let Some((colon, emoji)) = self.sc_pick() {
+            return self.sc_text(colon, emoji);
+        }
         match &self.conv {
             Some(c) => c.text(),
             None => match self.mode(shift_held) {
@@ -1195,9 +1417,13 @@ impl Engine {
     fn classify(&self, ev: &KeyEvent) -> Option<Step> {
         if self.is_composing() {
             let converting = self.conv.is_some();
+            // While a `:name` is listed, only the keys that move through
+            // the list work as in a conversion; the others (the number
+            // keys especially: `:100:`) keep typing.
+            let listing = !converting && self.sc_active();
             let mut bound = false;
             for a in self.bindings.lookup_all(ev) {
-                if converting || !a.needs_conversion() {
+                if converting || !a.needs_conversion() || (listing && a.moves_selection()) {
                     return Some(Step::Action(a));
                 }
                 bound = true;
@@ -1273,7 +1499,11 @@ impl Engine {
                         display: self.display(),
                     };
                 }
+                if let Some(r) = self.shortcode_key(c) {
+                    return r;
+                }
                 self.comp.push(c);
+                self.sc_sel = None;
                 self.update()
             }
             Step::Space(shift) => self.space(shift),
@@ -1295,7 +1525,7 @@ impl Engine {
     /// followed by a space. While converting: next candidate, the same
     /// as [`Action::NextCandidate`] (wraps around at the end).
     fn smart_convert(&mut self) -> Response {
-        if self.comp.is_empty() {
+        if self.comp.is_empty() || self.sc_selected().is_some() {
             return self.space(false);
         }
         if self.conv.is_some() {
@@ -1403,7 +1633,9 @@ impl Engine {
     fn update(&self) -> Response {
         Response::Update {
             display: self.display(),
-            converted: self.conv.is_some(),
+            // The `:name` list is shown like a conversion (a focused phrase
+            // and the candidate window).
+            converted: self.conv.is_some() || self.sc_active(),
         }
     }
 
@@ -1472,6 +1704,7 @@ impl Engine {
             finished,
             punct: self.punct.clone(),
             raw: raw.to_vec(),
+            emoji: self.emoji_kana,
         };
         let n = conv.graph.len();
         conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
@@ -1516,6 +1749,7 @@ impl Engine {
             finished: Vec::new(),
             punct: self.punct.clone(),
             raw: raw.to_vec(),
+            emoji: false,
         };
         conv.segments = zh_segments(&conv, 0, conv.zh.as_ref().map_or(0, |z| z.len()));
         (!conv.segments.is_empty()).then_some(conv)
@@ -1547,6 +1781,7 @@ impl Engine {
             finished: Vec::new(),
             punct: self.punct.clone(),
             raw: self.comp.raw().to_vec(),
+            emoji: false,
         });
     }
 
@@ -1773,7 +2008,10 @@ impl Engine {
                 .for_each(&mut push);
             }
         }
-        out.truncate(CANDIDATE_LIMIT);
+        if lang == Language::Japanese && self.emoji_kana {
+            mix_in_emoji(&mut out, &self.kana_text_of(raw));
+        }
+        out.truncate(CANDIDATE_LIMIT + emoji::READING_MAX);
         out
     }
 
@@ -2094,6 +2332,7 @@ impl Engine {
             &mut focused.candidates,
         );
         c.promote(&mut focused);
+        add_emoji(c, &mut focused);
         let rest = segment_range(dict.as_deref(), c, new_end, n);
         c.segments.truncate(c.focus);
         c.segments.push(focused);
@@ -2124,6 +2363,11 @@ impl Engine {
 
     fn act(&mut self, action: Action) -> Response {
         let converting = self.conv.is_some();
+        if !converting {
+            if let Some(r) = self.shortcode_action(action) {
+                return r;
+            }
+        }
         match action {
             Action::ConvertJapanese | Action::ConvertChinese | Action::ConvertEnglish
                 if converting =>
@@ -2227,6 +2471,7 @@ impl Engine {
             }
             Action::Backspace => {
                 self.comp.pop();
+                self.sc_sel = None;
                 if self.comp.is_empty() {
                     Response::Cancel
                 } else {
@@ -2675,7 +2920,40 @@ fn base_candidates(
         .collect::<Vec<_>>();
     decorate_punct_candidates(c, start, end, &surface, &before, &mut seg.candidates);
     c.promote(&mut seg);
+    add_emoji(c, &mut seg);
     seg.candidates
+}
+
+/// Where the emoji of a reading start among its candidates (0-based): after
+/// the first four, so the usual conversion keeps the first page's top and
+/// an emoji is never the first candidate. With fewer candidates, they
+/// follow all of them.
+const EMOJI_AT: usize = 4;
+
+/// Mixes the emoji read `reading` into `candidates` (see [`EMOJI_AT`]).
+/// Nothing is added to an empty list: the first candidate is never an emoji.
+fn mix_in_emoji(candidates: &mut Vec<String>, reading: &str) {
+    if candidates.is_empty() {
+        return;
+    }
+    let found: Vec<String> = emoji::data()
+        .for_reading(reading)
+        .into_iter()
+        .filter(|e| !candidates.iter().any(|c| c == e))
+        .map(str::to_string)
+        .collect();
+    let at = EMOJI_AT.min(candidates.len());
+    candidates.splice(at..at, found);
+}
+
+/// [`mix_in_emoji`] for a Japanese phrase `seg` of `c` (`[emoji] kana`).
+fn add_emoji(c: &Conversion, seg: &mut Segment) {
+    if !c.emoji || c.language != Language::Japanese {
+        return;
+    }
+    if let Some(reading) = c.learn_reading(seg.start, seg.end) {
+        mix_in_emoji(&mut seg.candidates, &reading);
+    }
 }
 
 /// Splits units `start..end` into phrases with their candidates. Without a
@@ -2727,6 +3005,7 @@ fn segment_range(
             ..Default::default()
         };
         c.promote(&mut seg);
+        add_emoji(c, &mut seg);
         if !seg.candidates.is_empty() {
             out.push(seg);
         }
@@ -3262,7 +3541,7 @@ mod tests {
         e.handle_key(&ctrl('j'));
         let page = e.candidate_page().unwrap();
         assert_eq!(page.items[0], ("1".to_string(), "漢字に".to_string()));
-        assert_eq!(page.selected, 0);
+        assert_eq!(page.selected, Some(0));
         let i = page.items.iter().position(|(_, c)| c == "感じに").unwrap();
         let key = page.items[i].0.chars().next().unwrap();
         e.handle_key(&KeyEvent::ch(key));
@@ -3302,7 +3581,7 @@ mod tests {
         assert_eq!(p.pages, n.div_ceil(2));
         e.handle_key(&KeyEvent::plain(Key::PageDown));
         let p = e.candidate_page().unwrap();
-        assert_eq!((p.page, p.selected), (1, 0));
+        assert_eq!((p.page, p.selected), (1, Some(0)));
         e.handle_key(&KeyEvent::plain(Key::PageUp));
         assert_eq!(e.candidate_page().unwrap().page, 0);
     }

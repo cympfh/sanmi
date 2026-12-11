@@ -75,6 +75,9 @@ pub struct ConfigFile {
     /// Dictionaries. See [`DictSection`].
     #[serde(default)]
     pub dict: DictSection,
+    /// Emoji. See [`EmojiSection`].
+    #[serde(default)]
+    pub emoji: EmojiSection,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -198,6 +201,30 @@ impl Default for DictSection {
     }
 }
 
+/// `[emoji]`: emoji conversion.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmojiSection {
+    /// Offer emoji among the candidates of a Japanese conversion (the
+    /// reading はーと offers ❤️ 💕 💖 ...), after the first few ordinary
+    /// candidates.
+    #[serde(default = "default_true")]
+    pub kana: bool,
+    /// `:name:` (GitHub style): typing `:` and the start of a name lists
+    /// the emoji with such a name.
+    #[serde(default = "default_true")]
+    pub shortcode: bool,
+}
+
+impl Default for EmojiSection {
+    fn default() -> Self {
+        EmojiSection {
+            kana: true,
+            shortcode: true,
+        }
+    }
+}
+
 /// `[taskbar]`: the input indicator in the taskbar.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -264,6 +291,7 @@ impl Default for ConfigFile {
             taskbar: TaskbarSection::default(),
             ui: UiSection::default(),
             dict: DictSection::default(),
+            emoji: EmojiSection::default(),
             learning: LearningSection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
@@ -723,6 +751,15 @@ pub enum Action {
 }
 
 impl Action {
+    /// The keys that move through the `:name` emoji list (the rest of the
+    /// conversion keys do nothing there).
+    pub fn moves_selection(self) -> bool {
+        matches!(
+            self,
+            Action::NextCandidate | Action::PrevCandidate | Action::NextPage | Action::PrevPage
+        )
+    }
+
     /// Actions that only mean something while converting. Otherwise the key
     /// falls through (other bindings, then normal input).
     pub fn needs_conversion(self) -> bool {
@@ -863,6 +900,10 @@ pub struct Config {
     pub toggle_indicator_ms: i64,
     /// Use `sanmi-dict.dict` (`[dict] sanmi_dict`).
     pub sanmi_dict: bool,
+    /// `[emoji] kana`: emoji among the candidates of a Japanese conversion.
+    pub emoji_kana: bool,
+    /// `[emoji] shortcode`: `:name:` emoji.
+    pub emoji_shortcode: bool,
     /// `[smart_convert] mode_bias`.
     pub smart_mode_bias: f32,
     /// `[keys] toggle_ime`: the keys that turn the IME on and off. Not part
@@ -1074,6 +1115,8 @@ impl Config {
             toggle_indicator: file.ui.toggle_indicator,
             toggle_indicator_ms: file.ui.toggle_indicator_ms,
             sanmi_dict: file.dict.sanmi_dict,
+            emoji_kana: file.emoji.kana,
+            emoji_shortcode: file.emoji.shortcode,
             smart_mode_bias: if file.smart_convert.mode_bias.is_finite() {
                 file.smart_convert.mode_bias
             } else {
@@ -1138,6 +1181,33 @@ mod tests {
             Config::from_toml_str("[keys]\ntoggle_ime = [\"Ctrl+Nope\"]\n", Path::new("."))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn emoji_section_defaults_on_and_can_be_turned_off() {
+        let c = Config::default();
+        assert!(c.emoji_kana && c.emoji_shortcode);
+        let c = Config::from_toml_str("[emoji]\nkana = false\n", Path::new(".")).unwrap();
+        assert!(!c.emoji_kana && c.emoji_shortcode);
+        let c = Config::from_toml_str("[emoji]\nshortcode = false\n", Path::new(".")).unwrap();
+        assert!(c.emoji_kana && !c.emoji_shortcode);
+        // Unknown names in the section are caught like everywhere else.
+        assert!(Config::from_toml_str("[emoji]\nskin_tone = true\n", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn only_the_list_keys_move_through_the_emoji_list() {
+        for a in [
+            Action::NextCandidate,
+            Action::PrevCandidate,
+            Action::NextPage,
+            Action::PrevPage,
+        ] {
+            assert!(a.moves_selection() && a.needs_conversion(), "{a:?}");
+        }
+        assert!(!Action::SelectCandidate(0).moves_selection());
+        assert!(!Action::ExtendSegment.moves_selection());
+        assert!(!Action::Commit.moves_selection());
     }
 
     #[test]
