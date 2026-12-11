@@ -5,6 +5,7 @@
 //! more than one page. Colors come from the system (window / highlight), so
 //! it is readable in light and dark themes.
 
+use std::cell::RefCell;
 use std::sync::Mutex;
 
 use sanmi_engine::CandidatePage;
@@ -16,6 +17,8 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::candgfx::{Gfx, Run};
+use crate::candtext::{column_width, Backend, Renderer, FONT_PX};
 use crate::globals::{module, wide, DllRef};
 
 const CLASS: PCWSTR = w!("sanmi.candidates");
@@ -24,6 +27,8 @@ static CLASS_USERS: Mutex<usize> = Mutex::new(0);
 
 struct Data {
     page: CandidatePage,
+    /// DirectWrite (color emoji) while it works, else GDI.
+    renderer: RefCell<Renderer<Gfx>>,
 }
 
 pub struct CandidateWindow {
@@ -77,6 +82,19 @@ impl CandidateWindow {
                 return None;
             }
         };
+        // The window's data exists from the start: the renderer is set up
+        // once here (any failure means GDI) and the page is replaced by
+        // `show`.
+        let data = Box::new(Data {
+            page: CandidatePage {
+                items: Vec::new(),
+                selected: None,
+                page: 0,
+                pages: 0,
+            },
+            renderer: RefCell::new(Renderer::new(Gfx::new())),
+        });
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(data) as isize) };
         *users += 1;
         Some(CandidateWindow {
             hwnd,
@@ -90,15 +108,13 @@ impl CandidateWindow {
             self.hide();
             return;
         }
-        let (w, h) = measure(self.hwnd, &page);
         unsafe {
-            let old = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut Data;
-            if old.is_null() {
-                let data = Box::into_raw(Box::new(Data { page }));
-                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, data as isize);
-            } else {
-                (*old).page = page;
+            let data = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut Data;
+            if data.is_null() {
+                return;
             }
+            (*data).page = page;
+            let (w, h) = measure(self.hwnd, &*data);
             let (x, y) = place(anchor, w, h);
             let _ = SetWindowPos(
                 self.hwnd,
@@ -174,7 +190,7 @@ fn scale(hwnd: HWND, v: i32) -> i32 {
 fn font(hwnd: HWND) -> HFONT {
     unsafe {
         CreateFontW(
-            -scale(hwnd, 16),
+            -scale(hwnd, FONT_PX),
             0,
             0,
             0,
@@ -205,21 +221,31 @@ fn footer(page: &CandidatePage) -> Option<String> {
     (page.pages > 1).then(|| format!("{}/{}", page.page + 1, page.pages))
 }
 
-/// Computes the layout with the window's font in `hdc`.
-fn layout(hwnd: HWND, hdc: HDC, page: &CandidatePage) -> (Metrics, i32, i32) {
+/// The font size in pixels at the window's DPI.
+fn font_px(hwnd: HWND) -> i32 {
+    scale(hwnd, FONT_PX)
+}
+
+/// Computes the layout with the window's font in `hdc`. With DirectWrite
+/// the columns are as wide as it needs (emoji come from another font) but
+/// never narrower than GDI made them; the heights are GDI's, so the rows and
+/// the window are the size they have always been.
+fn layout(hwnd: HWND, hdc: HDC, page: &CandidatePage, gfx: Option<&Gfx>) -> (Metrics, i32, i32) {
     let pad = scale(hwnd, 6);
+    let px = font_px(hwnd);
     let mut label_w = 0;
     let mut text_w = 0;
     let mut text_h = scale(hwnd, 16);
+    let dw = |s: &str| gfx.and_then(|g| g.width(px, s).ok());
     for (label, cand) in &page.items {
         let l = text_size(hdc, label);
         let c = text_size(hdc, cand);
-        label_w = label_w.max(l.cx);
-        text_w = text_w.max(c.cx);
+        label_w = label_w.max(column_width(l.cx, dw(label)));
+        text_w = text_w.max(column_width(c.cx, dw(cand)));
         text_h = text_h.max(l.cy).max(c.cy);
     }
     if let Some(f) = footer(page) {
-        text_w = text_w.max(text_size(hdc, &f).cx);
+        text_w = text_w.max(column_width(text_size(hdc, &f).cx, dw(&f)));
     }
     let row = text_h + scale(hwnd, 4);
     let rows = page.items.len() as i32 + footer(page).is_some() as i32;
@@ -228,12 +254,13 @@ fn layout(hwnd: HWND, hdc: HDC, page: &CandidatePage) -> (Metrics, i32, i32) {
     (Metrics { pad, row, label_w }, w.max(scale(hwnd, 80)), h)
 }
 
-fn measure(hwnd: HWND, page: &CandidatePage) -> (i32, i32) {
+fn measure(hwnd: HWND, data: &Data) -> (i32, i32) {
     unsafe {
         let hdc = GetDC(Some(hwnd));
         let f = font(hwnd);
         let old = SelectObject(hdc, f.into());
-        let (_, w, h) = layout(hwnd, hdc, page);
+        let renderer = data.renderer.borrow();
+        let (_, w, h) = layout(hwnd, hdc, &data.page, renderer.gfx());
         SelectObject(hdc, old);
         let _ = DeleteObject(f.into());
         ReleaseDC(Some(hwnd), hdc);
@@ -262,11 +289,13 @@ fn paint(hwnd: HWND, data: &Data) {
         let old = SelectObject(hdc, f.into());
         SetBkMode(hdc, TRANSPARENT);
         let page = &data.page;
-        let (m, _, _) = layout(hwnd, hdc, page);
+        let (m, _, _) = layout(hwnd, hdc, page, data.renderer.borrow().gfx());
+        // Backgrounds first (GDI), then every piece of text at once.
         let mut y = m.pad / 2;
+        let mut texts: Vec<(i32, i32, String, COLORREF)> = Vec::new();
         for (i, (label, cand)) in page.items.iter().enumerate() {
             let selected = Some(i) == page.selected;
-            if selected {
+            let color = if selected {
                 let hl = CreateSolidBrush(sys_color(COLOR_HIGHLIGHT));
                 let r = RECT {
                     left: 1,
@@ -276,23 +305,62 @@ fn paint(hwnd: HWND, data: &Data) {
                 };
                 FillRect(hdc, &r, hl);
                 let _ = DeleteObject(hl.into());
-                SetTextColor(hdc, sys_color(COLOR_HIGHLIGHTTEXT));
+                sys_color(COLOR_HIGHLIGHTTEXT)
             } else {
-                SetTextColor(hdc, sys_color(COLOR_WINDOWTEXT));
-            }
+                sys_color(COLOR_WINDOWTEXT)
+            };
             let ty = y + scale(hwnd, 2);
-            let _ = TextOutW(hdc, m.pad, ty, &wide(label));
-            let _ = TextOutW(hdc, m.pad * 2 + m.label_w, ty, &wide(cand));
+            texts.push((m.pad, ty, label.clone(), color));
+            texts.push((m.pad * 2 + m.label_w, ty, cand.clone(), color));
             y += m.row;
         }
         if let Some(fo) = footer(page) {
-            SetTextColor(hdc, sys_color(COLOR_WINDOWTEXT));
-            let _ = TextOutW(hdc, m.pad * 2 + m.label_w, y + scale(hwnd, 2), &wide(&fo));
+            let ty = y + scale(hwnd, 2);
+            texts.push((m.pad * 2 + m.label_w, ty, fo, sys_color(COLOR_WINDOWTEXT)));
+        }
+        let drawn = draw_directwrite(hwnd, hdc, &rc, data, &texts);
+        if !drawn {
+            for (x, ty, text, color) in &texts {
+                SetTextColor(hdc, *color);
+                let _ = TextOutW(hdc, *x, *ty, &wide(text));
+            }
         }
         SelectObject(hdc, old);
         let _ = DeleteObject(f.into());
         let _ = EndPaint(hwnd, &ps);
     }
+}
+
+/// Draws `texts` with DirectWrite (color emoji). `false`: it is not in use
+/// or failed (then it is not used again by this window); the caller draws
+/// them with GDI.
+fn draw_directwrite(
+    hwnd: HWND,
+    hdc: HDC,
+    rc: &RECT,
+    data: &Data,
+    texts: &[(i32, i32, String, COLORREF)],
+) -> bool {
+    let mut renderer = data.renderer.borrow_mut();
+    if renderer.backend() != Backend::DirectWrite {
+        return false;
+    }
+    let ok = renderer.gfx().is_some_and(|g| {
+        let runs: Vec<Run> = texts
+            .iter()
+            .map(|(x, y, text, color)| Run {
+                x: *x,
+                y: *y,
+                text,
+                color: color.0,
+            })
+            .collect();
+        g.draw(hdc, rc, font_px(hwnd), &runs).is_ok()
+    });
+    if !ok {
+        renderer.lose();
+    }
+    ok
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
