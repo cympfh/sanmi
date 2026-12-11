@@ -211,6 +211,10 @@ pub struct Model {
     pub syllable_separator: String,
     /// `[learning] enabled`.
     pub learning: bool,
+    /// `[emoji] kana`.
+    pub emoji_kana: bool,
+    /// `[emoji] shortcode`.
+    pub emoji_shortcode: bool,
     /// `[dict] sanmi_dict`.
     pub sanmi_dict: bool,
     /// `[ui] toggle_indicator`.
@@ -285,6 +289,8 @@ impl Model {
             hint: file.display.hint,
             syllable_separator: file.syllable_separator,
             learning: file.learning.enabled,
+            emoji_kana: file.emoji.kana,
+            emoji_shortcode: file.emoji.shortcode,
             sanmi_dict: file.dict.sanmi_dict,
             toggle_indicator: file.ui.toggle_indicator,
             toggle_indicator_ms: file.ui.toggle_indicator_ms,
@@ -550,6 +556,14 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     if old.learning != new.learning {
         let t = table_at(&mut doc, &["learning"])?;
         set_value(t, "enabled", Value::from(new.learning));
+    }
+    if old.emoji_kana != new.emoji_kana {
+        let t = table_at(&mut doc, &["emoji"])?;
+        set_value(t, "kana", Value::from(new.emoji_kana));
+    }
+    if old.emoji_shortcode != new.emoji_shortcode {
+        let t = table_at(&mut doc, &["emoji"])?;
+        set_value(t, "shortcode", Value::from(new.emoji_shortcode));
     }
     if old.sanmi_dict != new.sanmi_dict {
         let t = table_at(&mut doc, &["dict"])?;
@@ -1254,6 +1268,32 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().learning);
         let back = apply(&out, &loaded, &old).unwrap();
         assert!(Model::from_toml(&back).unwrap().learning);
+    }
+
+    #[test]
+    fn writes_emoji_toggles() {
+        let old = Model::defaults();
+        assert!(old.emoji_kana && old.emoji_shortcode);
+        let mut new = old.clone();
+        new.emoji_kana = false;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        let loaded = Model::from_toml(&out).unwrap();
+        assert!(!loaded.emoji_kana && loaded.emoji_shortcode);
+        assert!(out.contains("kana = false"), "{out}");
+        // From an empty file: only the changed key is written.
+        let mut new = old.clone();
+        new.emoji_shortcode = false;
+        let out = apply("", &old, &new).unwrap();
+        assert!(
+            out.contains("shortcode = false") && !out.contains("kana"),
+            "{out}"
+        );
+        let loaded = Model::from_toml(&out).unwrap();
+        assert!(loaded.emoji_kana && !loaded.emoji_shortcode);
+        let back = apply(&out, &loaded, &old).unwrap();
+        assert!(Model::from_toml(&back).unwrap().emoji_shortcode);
+        // Nothing changed, nothing written.
+        assert_eq!(apply("# mine\n", &old, &old).unwrap(), "# mine\n");
     }
 
     #[test]

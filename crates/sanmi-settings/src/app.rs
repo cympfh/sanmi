@@ -679,6 +679,8 @@ impl App {
             });
         });
         ui.add_space(10.0);
+        self.emoji_ui(ui);
+        ui.add_space(10.0);
         self.learning_ui(ui);
     }
 
@@ -900,6 +902,12 @@ impl App {
             .is_file()
             .then(|| sanmi_engine::Learner::open(&path).len())
             .or(Some(0));
+    }
+
+    fn emoji_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("絵文字").strong());
+        ui.checkbox(&mut self.model.emoji_kana, "読みから変換");
+        ui.checkbox(&mut self.model.emoji_shortcode, "ショートコード (:heart:)");
     }
 
     fn learning_ui(&mut self, ui: &mut egui::Ui) {
