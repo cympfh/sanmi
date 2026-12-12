@@ -6,6 +6,17 @@
 
 ## [未リリース]
 
+## [0.19.0] - 2026-12-12
+
+### 追加
+
+- 英単語の補完（予測変換）を足した。英単語を 3 文字打つと、その文字で始まる単語を、よく使う順に最大 9 個、候補窓に出す。活用形（過去形・過去分詞、-ing、複数形、三単現。went や written のような不規則な形も）も出る。単語は Ctrl+E と同じ英語の単語表（`sanmi-en.dict`）から出す。
+  - 最初は何も選ばない。Enter と Space は打ったとおりに確定する。キーは絵文字の `:name` の一覧と同じ。選んでいるときは Enter で単語だけ、Space で単語と空白を確定する。
+  - `Prog` → `Program`、`PROG` → `PROGRAM`。sanmi-dict の大文字の単語はそのまま。
+  - 選んだ単語は次から上に来る（履歴に英語の行として残る。Ctrl+E の変換は今までどおり学習しない）。
+  - そのとき使っている日本語のテーブルでかなとして読めるとき（`kaisha`）、中国語モード、パスワード欄、変換中・登録中、`:name` を打っているときは出さない。一覧が出ているあいだは読みのヒントを隠す。
+  - 設定 `[english] completion`（初期値 true）と、設定画面の「表示」の「英語」の「単語の補完」。
+
 ## [0.18.1] - 2026-12-11
 
 ### 修正
@@ -271,7 +282,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.18.1...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/cympfh/sanmi/releases/tag/v0.19.0
 [0.18.1]: https://github.com/cympfh/sanmi/releases/tag/v0.18.1
 [0.18.0]: https://github.com/cympfh/sanmi/releases/tag/v0.18.0
 [0.17.1]: https://github.com/cympfh/sanmi/releases/tag/v0.17.1

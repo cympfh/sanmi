@@ -1508,3 +1508,34 @@ fn a_reading_lists_emoji_among_the_conversion_candidates() {
     i.key(Key::Escape);
     i.assert_ok();
 }
+
+// ---------------------------------------------------------------------------
+// English word completion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn english_completion_lists_in_the_candidate_window_and_commits() {
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    i.typ("hel");
+    i.assert_doc("", Some("hel"));
+    assert!(i.app.candidates_shown);
+    assert!(!i.app.hints_shown);
+    // Enter keeps what was typed.
+    i.key(Key::Enter);
+    i.assert_doc("hel", None);
+    assert!(!i.app.candidates_shown);
+    i.typ(" hel").key(Key::Tab);
+    i.assert_doc("hel ", Some("hello"));
+    i.key(Key::Space);
+    i.assert_doc("hel hello ", None);
+}
+
+#[test]
+fn english_completion_can_be_turned_off() {
+    let mut i =
+        ime_with("[english]\ncompletion = false\n[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    i.typ("hel");
+    assert!(!i.app.candidates_shown);
+    i.key(Key::Enter);
+    i.assert_doc("hel", None);
+}

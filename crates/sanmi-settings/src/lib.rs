@@ -215,6 +215,8 @@ pub struct Model {
     pub emoji_kana: bool,
     /// `[emoji] shortcode`.
     pub emoji_shortcode: bool,
+    /// `[english] completion`.
+    pub en_completion: bool,
     /// `[dict] sanmi_dict`.
     pub sanmi_dict: bool,
     /// `[ui] toggle_indicator`.
@@ -291,6 +293,7 @@ impl Model {
             learning: file.learning.enabled,
             emoji_kana: file.emoji.kana,
             emoji_shortcode: file.emoji.shortcode,
+            en_completion: file.english.completion,
             sanmi_dict: file.dict.sanmi_dict,
             toggle_indicator: file.ui.toggle_indicator,
             toggle_indicator_ms: file.ui.toggle_indicator_ms,
@@ -564,6 +567,10 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     if old.emoji_shortcode != new.emoji_shortcode {
         let t = table_at(&mut doc, &["emoji"])?;
         set_value(t, "shortcode", Value::from(new.emoji_shortcode));
+    }
+    if old.en_completion != new.en_completion {
+        let t = table_at(&mut doc, &["english"])?;
+        set_value(t, "completion", Value::from(new.en_completion));
     }
     if old.sanmi_dict != new.sanmi_dict {
         let t = table_at(&mut doc, &["dict"])?;
@@ -1268,6 +1275,22 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().learning);
         let back = apply(&out, &loaded, &old).unwrap();
         assert!(Model::from_toml(&back).unwrap().learning);
+    }
+
+    #[test]
+    fn writes_english_completion_toggle() {
+        let old = Model::defaults();
+        assert!(old.en_completion);
+        let mut new = old.clone();
+        new.en_completion = false;
+        let out = apply("", &old, &new).unwrap();
+        assert!(
+            out.contains("[english]") && out.contains("completion = false"),
+            "{out}"
+        );
+        assert!(!Model::from_toml(&out).unwrap().en_completion);
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        assert!(!Model::from_toml(&out).unwrap().en_completion);
     }
 
     #[test]

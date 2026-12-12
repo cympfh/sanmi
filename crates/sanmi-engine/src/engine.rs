@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use crate::completion;
 use crate::config::{Action, Bindings, Config, DisplayMode, HintMode};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
@@ -166,6 +167,10 @@ pub struct Engine {
     /// [`Engine::sc_matches`]. `None`: nothing picked, Enter commits the
     /// keys as typed.
     sc_sel: Option<usize>,
+    /// `[english] completion`.
+    en_completion: bool,
+    /// The list last computed (see [`Engine::popup`]), by what it depends on.
+    popup_cache: RefCell<Option<(PopupKey, Option<Arc<Popup>>)>>,
     conv: Option<Conversion>,
     hint_cache: RefCell<Option<HintCache>>,
     learner: Option<SharedLearner>,
@@ -218,6 +223,48 @@ struct Registration {
     /// What stays in the document if the composition is ended from
     /// outside (focus loss): the text shown before the outermost Ctrl+R.
     fallback: String,
+}
+
+/// What the list shown while typing is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PopupKind {
+    /// The emoji of a `:name`.
+    Emoji,
+    /// English words that start with the word being typed.
+    Words,
+}
+
+/// A list shown in the candidate window while typing (no conversion).
+#[derive(Debug, Clone)]
+struct Popup {
+    kind: PopupKind,
+    /// Where the word (the `:` of a `:name`) starts in the keys.
+    start: usize,
+    items: Vec<PopupItem>,
+}
+
+#[derive(Debug, Clone)]
+struct PopupItem {
+    /// What picking it commits.
+    text: String,
+    /// The left column (the emoji; empty for words).
+    label: String,
+    /// The right column.
+    shown: String,
+    /// The word to learn when it is committed (words only).
+    learn: Option<String>,
+}
+
+/// What [`Engine::popup`] depends on besides the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PopupKey {
+    raw: Vec<char>,
+    learned: usize,
+    user: u64,
+    en: usize,
+    sanmi: usize,
+    private: bool,
+    mode: Language,
 }
 
 /// One phrase (文節) of an active conversion: input units `start..end`.
@@ -452,6 +499,8 @@ impl Engine {
             emoji_kana: config.emoji_kana,
             emoji_shortcode: config.emoji_shortcode,
             sc_sel: None,
+            en_completion: config.en_completion,
+            popup_cache: RefCell::new(None),
             conv: None,
             hint_cache: RefCell::new(None),
             learner: None,
@@ -579,6 +628,10 @@ impl Engine {
         if !self.learning || self.private {
             return;
         }
+        if self.conv.is_none() {
+            self.learn_completion();
+            return;
+        }
         let (Some(learner), Some(c)) = (self.learner.as_ref(), self.conv.as_ref()) else {
             return;
         };
@@ -634,6 +687,23 @@ impl Engine {
             l.learn_segmentation(&p);
         }
         drop(l);
+        self.hint_cache.borrow_mut().take();
+    }
+
+    /// Remembers the English word picked from the completion list (it is
+    /// listed first next time). Emoji picks are not learned.
+    fn learn_completion(&mut self) {
+        let Some(word) = self
+            .popup()
+            .and_then(|p| p.items.get(self.sc_sel?).and_then(|m| m.learn.clone()))
+        else {
+            return;
+        };
+        if let Some(l) = self.learner.as_ref() {
+            l.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .learn_completion(&word);
+        }
         self.hint_cache.borrow_mut().take();
     }
 
@@ -751,6 +821,8 @@ impl Engine {
         self.use_sanmi_dict = config.sanmi_dict;
         self.emoji_kana = config.emoji_kana;
         self.emoji_shortcode = config.emoji_shortcode;
+        self.en_completion = config.en_completion;
+        self.popup_cache.borrow_mut().take();
         self.sc_sel = None;
         self.smart_mode_bias = config.smart_mode_bias;
         self.hint_cache.borrow_mut().take();
@@ -945,10 +1017,10 @@ impl Engine {
         }
         // A `:name` listed: what comes before it, then the name (or the
         // emoji picked) as the focused phrase.
-        if let Some((colon, _)) = self.sc_tail().filter(|_| self.sc_active()) {
+        if let Some(colon) = self.popup().map(|p| p.start) {
             let prefix = self.sc_prefix(colon);
             let focused = match self.sc_selected() {
-                Some(e) => e.to_string(),
+                Some(e) => e,
                 None => self.views_of(&self.comp.raw()[colon..]).english,
             };
             let mut out = Vec::new();
@@ -993,39 +1065,136 @@ impl Engine {
         emoji::tail_of(self.comp.raw())
     }
 
-    /// The emoji listed for the `:name` being typed (none until the name has
-    /// [`emoji::SHORTCODE_MIN_CHARS`] characters).
-    fn sc_matches(&self) -> Vec<emoji::NameMatch<'static>> {
-        match self.sc_tail() {
-            Some((_, name)) if name.chars().count() >= emoji::SHORTCODE_MIN_CHARS => {
-                emoji::data().by_prefix(&name)
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// Whether a `:name` list is shown.
-    fn sc_active(&self) -> bool {
-        !self.sc_matches().is_empty()
-    }
-
-    /// The emoji picked from the list, if any.
-    fn sc_selected(&self) -> Option<&'static str> {
-        let i = self.sc_sel?;
-        self.sc_matches().get(i).map(|m| m.emoji)
-    }
-
-    /// The picked emoji with the position of its colon.
-    fn sc_pick(&self) -> Option<(usize, &'static str)> {
-        if self.conv.is_some() {
+    /// The list shown in the candidate window while typing, if any: the
+    /// emoji of a `:name` (first), or the English words that start with the
+    /// word being typed ([`completion`]).
+    fn popup(&self) -> Option<Arc<Popup>> {
+        if self.conv.is_some() || !self.reg.is_empty() || self.comp.is_empty() {
             return None;
         }
-        let emoji = self.sc_selected()?;
-        let (colon, _) = self.sc_tail()?;
-        Some((colon, emoji))
+        let key = PopupKey {
+            raw: self.comp.raw().to_vec(),
+            learned: self.learned_stamp(),
+            user: self.user_dict_generation(),
+            en: self.en_dict.as_ref().map_or(0, |d| Arc::as_ptr(d) as usize),
+            sanmi: self
+                .sanmi_en
+                .as_ref()
+                .map_or(0, |(_, e)| Arc::as_ptr(e) as usize),
+            private: self.private,
+            mode: self.mode,
+        };
+        if let Some((k, p)) = self.popup_cache.borrow().as_ref() {
+            if *k == key {
+                return p.clone();
+            }
+        }
+        let p = self.compute_popup().map(Arc::new);
+        *self.popup_cache.borrow_mut() = Some((key, p.clone()));
+        p
     }
 
-    /// What was typed before the colon, as the composition shows it.
+    fn compute_popup(&self) -> Option<Popup> {
+        // A `:name` being typed is the emoji's, listed or not.
+        if let Some((colon, name)) = self.sc_tail() {
+            if name.chars().count() < emoji::SHORTCODE_MIN_CHARS {
+                return None;
+            }
+            let items: Vec<PopupItem> = emoji::data()
+                .by_prefix(&name)
+                .into_iter()
+                .map(|m| PopupItem {
+                    text: m.emoji.to_string(),
+                    label: m.emoji.to_string(),
+                    shown: format!(":{}:", m.name),
+                    learn: None,
+                })
+                .collect();
+            return (!items.is_empty()).then_some(Popup {
+                kind: PopupKind::Emoji,
+                start: colon,
+                items,
+            });
+        }
+        self.completion_popup()
+    }
+
+    /// The English word completion list (see [`completion`]). Not in
+    /// password fields, nor while the taskbar mode is Chinese (pinyin is
+    /// typed there), nor for keys that read as kana under the Japanese
+    /// table in use.
+    fn completion_popup(&self) -> Option<Popup> {
+        if !self.en_completion || self.private || self.mode == Language::Chinese {
+            return None;
+        }
+        let raw = self.comp.raw();
+        let english: Vec<char> = self.views_of(raw).english.chars().collect();
+        if english.len() != raw.len() {
+            return None;
+        }
+        // The word: the letters (and `'`) at the end of the keys, after
+        // anything that is not a letter or digit.
+        let mut start = english.len();
+        while start > 0 && (english[start - 1].is_ascii_alphabetic() || english[start - 1] == '\'')
+        {
+            start -= 1;
+        }
+        while start < english.len() && english[start] == '\'' {
+            start += 1;
+        }
+        if start > 0 && english[start - 1].is_ascii_digit() {
+            return None;
+        }
+        let word: String = english[start..].iter().collect();
+        if !completion::is_word_prefix(&word) {
+            return None;
+        }
+        // Romaji (or gogyo, ...) that becomes kana is Japanese being typed.
+        let kana = self.kana_text_of(&raw[start..]);
+        if !kana.chars().any(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let snap = self.user_snapshot();
+        let items: Vec<PopupItem> = completion::matches(
+            &word,
+            self.en_dict.as_deref(),
+            snap.as_deref().map(|s| &s.completion),
+            self.sanmi_english(),
+        )
+        .into_iter()
+        .map(|m| PopupItem {
+            text: m.shown.clone(),
+            label: String::new(),
+            shown: m.shown.clone(),
+            learn: Some(m.surface),
+        })
+        .collect();
+        (!items.is_empty()).then_some(Popup {
+            kind: PopupKind::Words,
+            start,
+            items,
+        })
+    }
+
+    /// Whether a list (`:name` emoji or English words) is shown.
+    fn sc_active(&self) -> bool {
+        self.popup().is_some()
+    }
+
+    /// The text of the item picked from the list, if any.
+    fn sc_selected(&self) -> Option<String> {
+        let i = self.sc_sel?;
+        self.popup()?.items.get(i).map(|m| m.text.clone())
+    }
+
+    /// The picked item with the position where its word starts.
+    fn sc_pick(&self) -> Option<(usize, String)> {
+        let p = self.popup()?;
+        let text = p.items.get(self.sc_sel?)?.text.clone();
+        Some((p.start, text))
+    }
+
+    /// What was typed before the word, as the composition shows it.
     fn sc_prefix(&self, colon: usize) -> String {
         let before = &self.comp.raw()[..colon];
         match self.mode(false) {
@@ -1034,48 +1203,45 @@ impl Engine {
         }
     }
 
-    /// What a `:name` replaced by `emoji` commits: the text before the
-    /// colon (finished, like Enter would) and the emoji.
-    fn sc_text(&self, colon: usize, emoji: &str) -> String {
+    /// What replacing the word with `item` commits: the text before it
+    /// (finished, like Enter would) and the item.
+    fn sc_text(&self, colon: usize, item: &str) -> String {
         let before = &self.comp.raw()[..colon];
         let head = match self.mode(false) {
             DisplayMode::Raw => self.views_of(before).english,
             DisplayMode::Kana => self.kana_text_of(before),
         };
-        head + emoji
+        head + item
     }
 
-    /// The composition text while a `:name` is listed: the text before it,
-    /// then the name as typed or the emoji picked.
+    /// The composition text while a list is shown: the text before the
+    /// word, then the word as typed or the item picked.
     fn sc_display(&self) -> Option<String> {
-        let (colon, _) = self.sc_tail().filter(|_| self.sc_active())?;
+        let p = self.popup()?;
         let tail = match self.sc_selected() {
-            Some(e) => e.to_string(),
-            None => self.views_of(&self.comp.raw()[colon..]).english,
+            Some(e) => e,
+            None => self.views_of(&self.comp.raw()[p.start..]).english,
         };
-        Some(self.sc_prefix(colon) + &tail)
+        Some(self.sc_prefix(p.start) + &tail)
     }
 
-    /// The candidate window of the `:name` list: the emoji as the label, the
-    /// name as the candidate.
+    /// The candidate window of the list.
     fn sc_page(&self) -> Option<CandidatePage> {
-        let all = self.sc_matches();
-        if all.is_empty() {
-            return None;
-        }
+        let p = self.popup()?;
         let size = self.page_size();
         let page = self.sc_sel.map_or(0, |i| i / size);
-        let items = all
+        let items = p
+            .items
             .iter()
             .skip(page * size)
             .take(size)
-            .map(|m| (m.emoji.to_string(), format!(":{}:", m.name)))
+            .map(|m| (m.label.clone(), m.shown.clone()))
             .collect();
         Some(CandidatePage {
             items,
             selected: self.sc_sel.map(|i| i - page * size),
             page,
-            pages: all.len().div_ceil(size),
+            pages: p.items.len().div_ceil(size),
         })
     }
 
@@ -1089,23 +1255,30 @@ impl Engine {
     ///   that emoji; any other character, or a `:` after a name that is not
     ///   one, is typed as usual.
     fn shortcode_key(&mut self, c: char) -> Option<Response> {
-        let (colon, name) = self.sc_tail()?;
-        if let Some(emoji) = self.sc_selected() {
-            if is_name_char(c) {
-                self.sc_sel = None;
-                return None;
+        if let (Some(p), Some(i)) = (self.popup(), self.sc_sel) {
+            if let Some(item) = p.items.get(i) {
+                let goes_on = match p.kind {
+                    PopupKind::Emoji => is_name_char(c),
+                    PopupKind::Words => c.is_ascii_alphabetic() || c == '\'',
+                };
+                if goes_on {
+                    self.sc_sel = None;
+                    return None;
+                }
+                self.learn_now();
+                let text = self.sc_text(p.start, &item.text);
+                self.clear_input();
+                if c == ':' && p.kind == PopupKind::Emoji {
+                    return Some(Response::Commit { text });
+                }
+                self.comp.push(c);
+                return Some(Response::CommitAndUpdate {
+                    text,
+                    display: self.display(),
+                });
             }
-            let text = self.sc_text(colon, emoji);
-            self.clear_input();
-            if c == ':' {
-                return Some(Response::Commit { text });
-            }
-            self.comp.push(c);
-            return Some(Response::CommitAndUpdate {
-                text,
-                display: self.display(),
-            });
         }
+        let (colon, name) = self.sc_tail()?;
         if c == ':' {
             if let Some(emoji) = emoji::data().exact(&name) {
                 let text = self.sc_text(colon, emoji);
@@ -1119,7 +1292,7 @@ impl Engine {
     /// The keys that move through (or leave) the `:name` list; `None` for
     /// everything else, and when no list is shown.
     fn shortcode_action(&mut self, action: Action) -> Option<Response> {
-        let n = self.sc_matches().len();
+        let n = self.popup().map_or(0, |p| p.items.len());
         if n == 0 {
             return None;
         }
@@ -1378,8 +1551,8 @@ impl Engine {
     /// finished as shown (Enter, Space, focus loss): the conversion, the raw
     /// keys, or the kana reading with its pending tail resolved.
     pub fn finish_text(&self, shift_held: bool) -> String {
-        if let Some((colon, emoji)) = self.sc_pick() {
-            return self.sc_text(colon, emoji);
+        if let Some((colon, item)) = self.sc_pick() {
+            return self.sc_text(colon, &item);
         }
         match &self.conv {
             Some(c) => c.text(),

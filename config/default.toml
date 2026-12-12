@@ -53,6 +53,12 @@ enabled = true
 kana = true
 shortcode = true
 
+# English word completion: from the third letter of a word, the words that
+# start with it (most used first) are listed in the candidate window. Not
+# for keys that read as kana under the Japanese table, nor in Chinese mode.
+[english]
+completion = true
+
 # The taskbar indicator has two icons: the sanmi mark, and a mode icon
 # to its left. sanmi converts on demand (Ctrl+J / Ctrl+K / Ctrl+E), so the
 # mode icon shows the language of the last conversion (あ / 中 / A; あ

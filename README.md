@@ -67,6 +67,10 @@ Two ways, each with a switch in `[emoji]` (and in the settings screen):
 
 The data comes from `crates/sanmi-engine/data/emoji.tsv` (built into the DLL; regenerate with `tools/build_emoji.sh`); the licenses are in `THIRD_PARTY_NOTICES.md`.
 
+### English word completion
+
+`[english] completion = true` (default; also in the settings screen): from the third letter of an English word, the candidate window lists up to 9 words that start with it, most used first, including inflected forms (`wri` → written, writing, write, ...). The words come from the English word list of Ctrl+E (`sanmi-en.dict`). Nothing is picked at first, so Enter and Space commit what you typed. The keys are those of the `:name` emoji list: Tab / Down / Ctrl+N pick, Shift+Tab / Up / Ctrl+P go back, Page Down / Page Up; with a word picked, Enter commits it and Space commits it with a space; Escape / Backspace first drop the pick; typing a letter goes on with the word, any other character commits the word first. `Prog` lists `Program`, `PROG` lists `PROGRAM`; capitalized words of sanmi-dict keep their capitals. A picked word comes first next time (learning). No list while the keys read as kana under the Japanese table in use (`kaisha`), in Chinese mode (taskbar 中), in password fields, while converting or registering, or while a `:name` is typed.
+
 ### Learning
 
 What you commit from a conversion is remembered per phrase, reading and language (Japanese and Chinese; English stays raw). The chosen surface becomes the first candidate next time (more uses and more recent use rank higher), and a phrase you chose also acts as a dictionary entry, so it shapes whole sentences and their segmentation. The history (at most 10,000 entries, least recently used dropped first) is `%APPDATA%\sanmi\history`, a plain TSV file. Every app shares it: saves merge under a lock file and other processes reload it when it changes. Nothing is learned in password fields. `[learning] enabled = false` turns learning off (the history is kept); the settings screen has the toggle and a button that erases the history.

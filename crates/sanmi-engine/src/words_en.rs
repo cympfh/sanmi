@@ -53,6 +53,23 @@ impl SanmiEnglish {
     }
 
     /// True if `lower` (already lowercase) is a key or a surface.
+    /// Surfaces spelled like their keys (only the case differs, as in
+    /// `nagato` -> `Nagato`) whose keys start with `prefix` (lowercase).
+    pub fn spelled_with_prefix(&self, prefix: &str) -> Vec<&str> {
+        let mut out: Vec<(&str, i16, &str)> = self
+            .by_key
+            .iter()
+            .filter(|(k, _)| k.starts_with(prefix))
+            .flat_map(|(k, v)| {
+                v.iter()
+                    .filter(move |(_, s)| s.to_lowercase() == *k)
+                    .map(move |(c, s)| (k.as_str(), *c, s.as_str()))
+            })
+            .collect();
+        out.sort();
+        out.into_iter().map(|(_, _, s)| s).collect()
+    }
+
     pub fn is_registered(&self, lower: &str) -> bool {
         self.words.contains(lower)
     }
