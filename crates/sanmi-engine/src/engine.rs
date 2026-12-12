@@ -255,16 +255,44 @@ struct PopupItem {
     learn: Option<String>,
 }
 
-/// What [`Engine::popup`] depends on besides the settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What [`Engine::popup`] depends on besides the settings. The shared
+/// parts are held (and compared by identity), so a freed snapshot's address
+/// can never be mistaken for a new one.
+#[derive(Clone)]
 struct PopupKey {
     raw: Vec<char>,
-    learned: usize,
-    user: u64,
-    en: usize,
-    sanmi: usize,
+    snap: Option<Arc<Snapshot>>,
+    en: Option<Arc<EnDictionary>>,
+    sanmi: Option<Arc<SanmiEnglish>>,
     private: bool,
     mode: Language,
+}
+
+fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl std::fmt::Debug for PopupKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PopupKey")
+            .field("raw", &self.raw)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PopupKey {
+    fn eq(&self, o: &Self) -> bool {
+        self.raw == o.raw
+            && same(&self.snap, &o.snap)
+            && same(&self.en, &o.en)
+            && same(&self.sanmi, &o.sanmi)
+            && self.private == o.private
+            && self.mode == o.mode
+    }
 }
 
 /// One phrase (文節) of an active conversion: input units `start..end`.
@@ -699,12 +727,17 @@ impl Engine {
         else {
             return;
         };
+        let shown = self.popup();
         if let Some(l) = self.learner.as_ref() {
             l.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .learn_completion(&word);
         }
         self.hint_cache.borrow_mut().take();
+        // The list being committed stays as it is until the keys change
+        // (the pick must not move under the commit that follows).
+        let key = self.popup_key();
+        *self.popup_cache.borrow_mut() = Some((key, shown));
     }
 
     /// Sets the kana-kanji dictionary. Without one, conversion offers only
@@ -1072,18 +1105,7 @@ impl Engine {
         if self.conv.is_some() || !self.reg.is_empty() || self.comp.is_empty() {
             return None;
         }
-        let key = PopupKey {
-            raw: self.comp.raw().to_vec(),
-            learned: self.learned_stamp(),
-            user: self.user_dict_generation(),
-            en: self.en_dict.as_ref().map_or(0, |d| Arc::as_ptr(d) as usize),
-            sanmi: self
-                .sanmi_en
-                .as_ref()
-                .map_or(0, |(_, e)| Arc::as_ptr(e) as usize),
-            private: self.private,
-            mode: self.mode,
-        };
+        let key = self.popup_key();
         if let Some((k, p)) = self.popup_cache.borrow().as_ref() {
             if *k == key {
                 return p.clone();
@@ -1092,6 +1114,17 @@ impl Engine {
         let p = self.compute_popup().map(Arc::new);
         *self.popup_cache.borrow_mut() = Some((key, p.clone()));
         p
+    }
+
+    fn popup_key(&self) -> PopupKey {
+        PopupKey {
+            raw: self.comp.raw().to_vec(),
+            snap: self.user_snapshot(),
+            en: self.en_dict.clone(),
+            sanmi: self.sanmi_en.as_ref().map(|(_, e)| e.clone()),
+            private: self.private,
+            mode: self.mode,
+        }
     }
 
     fn compute_popup(&self) -> Option<Popup> {
