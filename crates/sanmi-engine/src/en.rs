@@ -202,6 +202,38 @@ impl EnDictionary {
         self.map.get(word.as_bytes())
     }
 
+    /// The `limit` most frequent words that start with `prefix` (lowercase),
+    /// most frequent first (ties alphabetical).
+    pub fn most_frequent_with_prefix(&self, prefix: &str, limit: usize) -> Vec<(String, u64)> {
+        use fst::{Automaton, IntoStreamer, Streamer};
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        if limit == 0 {
+            return Vec::new();
+        }
+        let aut = fst::automaton::Str::new(prefix).starts_with();
+        let mut stream = self.map.search(aut).into_stream();
+        // Min-heap on (freq, Reverse(word)): the worst kept entry on top.
+        let mut heap: BinaryHeap<Reverse<(u64, Reverse<Vec<u8>>)>> = BinaryHeap::new();
+        while let Some((k, v)) = stream.next() {
+            let item = Reverse((v, Reverse(k.to_vec())));
+            if heap.len() < limit {
+                heap.push(item);
+            } else if heap.peek().is_some_and(|top| item < *top) {
+                heap.pop();
+                heap.push(item);
+            }
+        }
+        let mut out: Vec<(u64, Vec<u8>)> = heap
+            .into_iter()
+            .map(|Reverse((f, Reverse(k)))| (f, k))
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        out.into_iter()
+            .filter_map(|(f, k)| String::from_utf8(k).ok().map(|w| (w, f)))
+            .collect()
+    }
+
     pub fn contains(&self, word: &str) -> bool {
         self.freq(word).is_some()
     }

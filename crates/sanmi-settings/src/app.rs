@@ -908,6 +908,9 @@ impl App {
         ui.label(RichText::new("絵文字").strong());
         ui.checkbox(&mut self.model.emoji_kana, "読みから変換");
         ui.checkbox(&mut self.model.emoji_shortcode, "ショートコード (:heart:)");
+        ui.add_space(10.0);
+        ui.label(RichText::new("英語").strong());
+        ui.checkbox(&mut self.model.en_completion, "単語の補完");
     }
 
     fn learning_ui(&mut self, ui: &mut egui::Ui) {

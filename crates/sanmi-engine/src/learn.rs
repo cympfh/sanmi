@@ -83,7 +83,8 @@ fn tag(lang: Language) -> Option<char> {
     match lang {
         Language::Japanese => Some('j'),
         Language::Chinese => Some('z'),
-        Language::English => None,
+        // Only the English words picked from the completion list.
+        Language::English => Some('e'),
     }
 }
 
@@ -91,6 +92,7 @@ fn from_tag(c: &str) -> Option<Language> {
     match c {
         "j" => Some(Language::Japanese),
         "z" => Some(Language::Chinese),
+        "e" => Some(Language::English),
         _ => None,
     }
 }
@@ -148,8 +150,24 @@ impl History {
         count: u32,
         now: u64,
     ) -> bool {
-        if !learns(lang) || !clean(reading, MAX_READING_CHARS) || !clean(surface, MAX_SURFACE_CHARS)
-        {
+        if !learns(lang) {
+            return false;
+        }
+        self.add_any(lang, reading, surface, count, now)
+    }
+
+    /// [`add`](Self::add) for any language: English is stored only for the
+    /// words picked from the completion list (see
+    /// [`Learner::learn_completion`]).
+    pub(crate) fn add_any(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        count: u32,
+        now: u64,
+    ) -> bool {
+        if !clean(reading, MAX_READING_CHARS) || !clean(surface, MAX_SURFACE_CHARS) {
             return false;
         }
         let e = self
@@ -279,7 +297,7 @@ impl History {
             else {
                 continue;
             };
-            h.add(lang, r, s, count.max(1), last);
+            h.add_any(lang, r, s, count.max(1), last);
         }
         Some(h)
     }
@@ -337,6 +355,17 @@ impl WordIndex {
         self.map.get(reading).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// The readings that start with `prefix`, with their words (best first).
+    pub fn with_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a [Word])> {
+        self.map
+            .range(prefix.to_string()..)
+            .take_while(move |(k, _)| k.starts_with(prefix))
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+    }
+
     /// Whether some reading starts with `prefix`.
     pub fn has_prefix(&self, prefix: &str) -> bool {
         self.map
@@ -389,6 +418,8 @@ pub struct Snapshot {
     /// Lowercase spellings that are registered English words (never
     /// offered a spelling correction).
     pub english_words: std::collections::BTreeSet<String>,
+    /// English words picked from the completion list, by lowercase word.
+    pub completion: WordIndex,
 }
 
 impl Snapshot {
@@ -800,6 +831,21 @@ impl Learner {
         true
     }
 
+    /// Records that `word` (as the word list spells it) was picked from the
+    /// English completion list: it is listed first next time.
+    pub fn learn_completion(&mut self, word: &str) -> bool {
+        let now = (self.clock)();
+        let reading = word.to_lowercase();
+        if !self
+            .merged
+            .add_any(Language::English, &reading, word, 1, now)
+        {
+            return false;
+        }
+        self.recorded(Language::English, &reading, word, 1, now);
+        true
+    }
+
     /// Records that the user deliberately picked `surface` over the first
     /// candidate (see [`History::add_chosen`]).
     pub fn learn_chosen(&mut self, lang: Language, reading: &str, surface: &str) -> bool {
@@ -838,7 +884,7 @@ impl Learner {
     }
 
     fn recorded(&mut self, lang: Language, reading: &str, surface: &str, count: u32, now: u64) {
-        self.pending.add(lang, reading, surface, count, now);
+        self.pending.add_any(lang, reading, surface, count, now);
         // The unsaved part never needs to outgrow the file.
         self.pending.trim(MAX_ENTRIES);
         self.merged.trim(MAX_ENTRIES);
@@ -856,6 +902,7 @@ impl Learner {
             japanese: WordIndex::build(&self.merged, Language::Japanese, now),
             chinese: WordIndex::build(&self.merged, Language::Chinese, now),
             segmentation: crate::seg::Segmentation::build(&self.merged, Language::Japanese),
+            completion: WordIndex::build(&self.merged, Language::English, now),
             ..Snapshot::default()
         });
         self.snapshot = Some(s.clone());

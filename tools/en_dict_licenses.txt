@@ -1,7 +1,7 @@
 Licenses of the data in sanmi-en.dict (built by tools/build_en_dict.sh).
 
 sanmi-en.dict (English words and frequency counts, used for the spelling
-candidates of Ctrl+E) is built from:
+candidates of Ctrl+E and the English word completion) is built from:
   - frequency_dictionary_en_82_765.txt from SymSpell,
     https://github.com/wolfgarbe/SymSpell, commit
     91fe939e9c1259813ee817e95239629c5badf8ec: MIT (see below). The list

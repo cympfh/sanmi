@@ -3,6 +3,7 @@
 //! The Windows TSF text service (`sanmi-tsf`) is a thin shell around
 //! [`Engine`]. Everything here builds and is tested on any OS.
 
+pub mod completion;
 pub mod config;
 pub mod convert;
 pub mod dict;
@@ -23,6 +24,8 @@ pub mod userdict_io;
 pub mod words_en;
 pub mod zh;
 
+#[cfg(test)]
+mod completion_tests;
 #[cfg(test)]
 mod emoji_tests;
 #[cfg(test)]

@@ -78,6 +78,9 @@ pub struct ConfigFile {
     /// Emoji. See [`EmojiSection`].
     #[serde(default)]
     pub emoji: EmojiSection,
+    /// English typing. See [`EnglishSection`].
+    #[serde(default)]
+    pub english: EnglishSection,
     #[serde(default)]
     pub layout: LayoutSection,
     #[serde(default)]
@@ -225,6 +228,22 @@ impl Default for EmojiSection {
     }
 }
 
+/// `[english]`: English typing.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnglishSection {
+    /// From the third letter of an English word, list the words that start
+    /// with it (most used first) in the candidate window.
+    #[serde(default = "default_true")]
+    pub completion: bool,
+}
+
+impl Default for EnglishSection {
+    fn default() -> Self {
+        EnglishSection { completion: true }
+    }
+}
+
 /// `[taskbar]`: the input indicator in the taskbar.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -292,6 +311,7 @@ impl Default for ConfigFile {
             ui: UiSection::default(),
             dict: DictSection::default(),
             emoji: EmojiSection::default(),
+            english: EnglishSection::default(),
             learning: LearningSection::default(),
             layout: LayoutSection::default(),
             keys: KeysSection::default(),
@@ -904,6 +924,8 @@ pub struct Config {
     pub emoji_kana: bool,
     /// `[emoji] shortcode`: `:name:` emoji.
     pub emoji_shortcode: bool,
+    /// `[english] completion`: English word completion.
+    pub en_completion: bool,
     /// `[smart_convert] mode_bias`.
     pub smart_mode_bias: f32,
     /// `[keys] toggle_ime`: the keys that turn the IME on and off. Not part
@@ -1117,6 +1139,7 @@ impl Config {
             sanmi_dict: file.dict.sanmi_dict,
             emoji_kana: file.emoji.kana,
             emoji_shortcode: file.emoji.shortcode,
+            en_completion: file.english.completion,
             smart_mode_bias: if file.smart_convert.mode_bias.is_finite() {
                 file.smart_convert.mode_bias
             } else {
@@ -1181,6 +1204,14 @@ mod tests {
             Config::from_toml_str("[keys]\ntoggle_ime = [\"Ctrl+Nope\"]\n", Path::new("."))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn english_completion_defaults_on() {
+        assert!(Config::default().en_completion);
+        let c = Config::from_toml_str("[english]\ncompletion = false\n", Path::new(".")).unwrap();
+        assert!(!c.en_completion);
+        assert!(Config::from_toml_str("[english]\nnope = 1\n", Path::new(".")).is_err());
     }
 
     #[test]
