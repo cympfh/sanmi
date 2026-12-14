@@ -1419,7 +1419,8 @@ impl Engine {
 
     /// The first candidate Space would give for the current keys (smart
     /// conversion, in the current mode), as text, without changing state.
-    /// English is the keys as typed.
+    /// English is the first candidate of the Ctrl+E conversion, which is
+    /// always the keys as typed (spelling corrections follow it).
     fn smart_preview(&self) -> String {
         let converted = match self.smart_language() {
             Language::Japanese => self.japanese_conversion().map(|c| c.text()),
@@ -1772,23 +1773,42 @@ impl Engine {
     }
 
     /// Smart conversion (Space): converts the keys as the language they
-    /// read best as (see [`crate::smart`]); English commits them as typed
-    /// followed by a space. While converting: next candidate, the same
-    /// as [`Action::NextCandidate`] (wraps around at the end).
+    /// read best as (see [`crate::smart`]). English (and symbols only)
+    /// starts the same conversion as Ctrl+E: the typed spelling first, then
+    /// its spelling corrections; nothing is committed and no space typed.
+    /// While converting: next candidate, the same as
+    /// [`Action::NextCandidate`] (wraps around at the end).
+    ///
+    /// With a list (`:name` emoji or English words) shown, nothing picked:
+    /// English commits the keys as typed followed by a space. With an item
+    /// picked: an emoji is committed with a space; an English word moves to
+    /// the next item (Enter commits it).
     fn smart_convert(&mut self) -> Response {
-        if self.comp.is_empty() || self.sc_selected().is_some() {
+        if self.comp.is_empty() {
+            return self.space(false);
+        }
+        if self.sc_selected().is_some() {
+            if self.popup().is_some_and(|p| p.kind == PopupKind::Words) {
+                return self
+                    .shortcode_action(Action::NextCandidate)
+                    .unwrap_or_else(|| self.update());
+            }
             return self.space(false);
         }
         if self.conv.is_some() {
             self.cycle(true);
             return self.update();
         }
+        let listed = self.sc_active();
         match self.smart_language() {
             Language::Japanese => {
                 self.start_conversion();
             }
             Language::Chinese => {
                 self.start_chinese_conversion();
+            }
+            Language::English if !listed => {
+                self.start_english_conversion();
             }
             Language::English => {}
         }
@@ -4171,8 +4191,10 @@ commit_hiragana = ["F8"]
     fn type_text(e: &mut Engine, s: &str) -> String {
         let mut out = String::new();
         for c in s.chars() {
+            // Shift+Space: commit and type a space (plain Space on English
+            // starts the Ctrl+E conversion instead).
             let ev = if c == ' ' {
-                KeyEvent::plain(Key::Space)
+                KeyEvent::new(Key::Space, Modifiers::shift())
             } else {
                 KeyEvent::ch(c)
             };
@@ -4499,11 +4521,11 @@ commit_hiragana = ["F8"]
     }
 
     #[test]
-    fn space_commits_raw_only() {
+    fn shift_space_commits_raw_with_a_space() {
         let mut e = with_fixture();
         typed(&mut e, "hal");
         assert_eq!(
-            e.handle_key(&KeyEvent::plain(Key::Space)),
+            e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
             Response::Commit {
                 text: "hal ".into()
             }
@@ -5006,14 +5028,25 @@ commit_hiragana = ["F8"]
     }
 
     #[test]
-    fn smart_space_on_symbols_in_english_text_just_adds_a_space() {
+    fn smart_space_on_symbols_is_the_english_conversion() {
         let mut e = punct_engine("[layout.japanese]\ntable = \"builtin:romaji\"\n");
         // Only symbols (or digits): nothing to convert.
         for keys in ["(", "[", "!?", "$", ":)", "<>", "1+1"] {
             e.reset();
             typed(&mut e, keys);
+            // Space starts the Ctrl+E conversion (the symbols as typed)...
             assert_eq!(
                 e.handle_key(&KeyEvent::plain(Key::Space)),
+                converted(keys),
+                "{keys}"
+            );
+            assert_eq!(e.conversion_language(), Some(Language::English));
+            // ... and Enter commits them with no space.
+            assert_eq!(enter(&mut e), keys, "{keys}");
+            // Shift+Space commits them with a space.
+            typed(&mut e, keys);
+            assert_eq!(
+                e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
                 Response::Commit {
                     text: format!("{keys} ")
                 },

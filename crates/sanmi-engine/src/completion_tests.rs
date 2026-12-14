@@ -162,7 +162,7 @@ fn enter_and_space_keep_what_was_typed_until_a_word_is_picked() {
 }
 
 #[test]
-fn a_picked_word_commits_alone_with_enter_and_with_a_space_with_space() {
+fn a_picked_word_commits_with_enter_and_space_moves_on() {
     let mut e = engine();
     type_str(&mut e, "prog");
     e.handle_key(&key(Key::Tab));
@@ -171,10 +171,22 @@ fn a_picked_word_commits_alone_with_enter_and_with_a_space_with_space() {
     type_str(&mut e, "prog");
     e.handle_key(&key(Key::Down));
     e.handle_key(&key(Key::Down));
+    assert_eq!(e.display(), "programs");
+    // Space does not commit once a word is picked: it picks the next one.
+    let r = e.handle_key(&key(Key::Space));
+    assert!(matches!(r, Response::Update { .. }), "{r:?}");
+    assert_eq!(e.candidate_page().unwrap().selected, Some(2));
+    let shown = e.display();
+    assert_ne!(shown, "programs");
+    assert!(e.is_composing());
+    // Enter commits the word alone; Shift+Space commits it and a space.
+    assert_eq!(commit(&mut e), shown);
+    type_str(&mut e, "prog");
+    e.handle_key(&key(Key::Tab));
     assert_eq!(
-        e.handle_key(&key(Key::Space)),
+        e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
         Response::Commit {
-            text: "programs ".into()
+            text: "program ".into()
         }
     );
 }

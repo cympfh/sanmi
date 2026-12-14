@@ -6,6 +6,16 @@
 
 ## [未リリース]
 
+## [0.20.1] - 2026-12-14
+
+### 変更
+
+- Space のスマート変換で、英語と判定した入力（記号だけの入力も）は、Ctrl+E と同じ変換を始める。打ったとおりの綴りが先頭で、そのあとに綴りの修正の候補が続く。以前のように確定して空白を入れることはしない。そのあとは、ほかの変換と同じ（Space で次の候補、Enter で確定、Esc で打ったキーに戻る）。タスクバーのモードは、Ctrl+E と同じく A になる。
+  - 英単語のあとに空白を入れるには、Shift+Space（確定して空白）か、Enter のあとに Space を押す。続けて英文を打つときは Shift+Space が使える（変換中に文字を打つと、変換を確定して次の語が始まるが、空白は入らない）。
+  - Shift のプレビュー（`convert`）は、英語と判定した入力では Ctrl+E の変換の先頭（打った綴り）を表示する。
+- 英単語の候補の一覧（0.19.0）で、単語を選んだあとの Space は、確定せず次の単語に移る。単語の確定は Enter（空白つきなら Shift+Space）。何も選んでいないあいだの Space は、これまでどおり打った単語と空白を確定する。
+- 日本語・中国語の Space、絵文字 `:name` の一覧は変えない。
+
 ## [0.20.0] - 2026-12-14
 
 ### 変更
@@ -295,7 +305,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.20.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/cympfh/sanmi/releases/tag/v0.20.1
 [0.20.0]: https://github.com/cympfh/sanmi/releases/tag/v0.20.0
 [0.19.0]: https://github.com/cympfh/sanmi/releases/tag/v0.19.0
 [0.18.1]: https://github.com/cympfh/sanmi/releases/tag/v0.18.1

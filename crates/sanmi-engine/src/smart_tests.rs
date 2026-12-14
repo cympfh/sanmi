@@ -314,41 +314,107 @@ fn space_converts_as_the_language_the_keys_read_as() {
 }
 
 #[test]
-fn space_commits_english_with_a_space() {
+fn space_starts_the_english_conversion() {
     let mut e = engine("");
     for mode in [Language::Japanese, Language::Chinese, Language::English] {
         e.set_last_mode(mode);
         typed(&mut e, "hello");
-        assert_eq!(
-            e.handle_key(&space()),
-            Response::Commit {
-                text: "hello ".into()
-            },
-            "{mode:?}"
+        // Like Ctrl+E: nothing is committed and no space is typed.
+        let r = e.handle_key(&space());
+        assert!(
+            matches!(
+                r,
+                Response::Update {
+                    converted: true,
+                    ..
+                }
+            ),
+            "{r:?}"
         );
+        assert_eq!(e.display(), "hello", "{mode:?}");
+        assert_eq!(e.conversion_language(), Some(Language::English));
         // The taskbar mode follows (A).
         assert_eq!(e.language_used(), Some(Language::English));
         assert_eq!(e.last_mode(), Language::English);
-        assert!(!e.is_composing());
+        assert!(e.is_composing());
+        // Enter commits the word alone.
+        assert_eq!(
+            e.handle_key(&KeyEvent::plain(Key::Enter)),
+            Response::Commit {
+                text: "hello".into()
+            },
+            "{mode:?}"
+        );
     }
     // Capitals and digits stay as typed.
-    typed(&mut e, "GitHub");
-    assert_eq!(
-        e.handle_key(&space()),
-        Response::Commit {
-            text: "GitHub ".into()
-        }
-    );
-    typed(&mut e, "123");
-    assert_eq!(
-        e.handle_key(&space()),
-        Response::Commit {
-            text: "123 ".into()
-        }
-    );
+    for keys in ["GitHub", "123"] {
+        typed(&mut e, keys);
+        let r = e.handle_key(&space());
+        assert!(
+            matches!(
+                r,
+                Response::Update {
+                    converted: true,
+                    ..
+                }
+            ),
+            "{r:?}"
+        );
+        assert_eq!(e.display(), keys);
+        assert_eq!(
+            e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift())),
+            Response::Commit {
+                text: format!("{keys} ")
+            }
+        );
+    }
     // The next key clears the one-shot "English was used".
     typed(&mut e, "a");
     assert_eq!(e.language_used(), None);
+}
+
+/// From there it behaves like any conversion: Escape returns to the typed
+/// keys, and the candidates after the typed spelling are spelling
+/// corrections.
+#[test]
+fn the_english_conversion_of_space_is_ctrl_e() {
+    let mut e = engine("");
+    typed(&mut e, "hello");
+    let mut ctrl_e = e.clone();
+    ctrl_e.handle_key(&ctrl('e'));
+    let want = e.handle_key(&space());
+    assert_eq!(
+        e.conversion().unwrap().candidates(),
+        ctrl_e.conversion().unwrap().candidates()
+    );
+    assert_eq!(e.conversion().unwrap().text(), "hello");
+    assert!(matches!(
+        want,
+        Response::Update {
+            converted: true,
+            ..
+        }
+    ));
+    // Escape: back to the typed keys, still composing.
+    e.handle_key(&KeyEvent::plain(Key::Escape));
+    assert!(e.conversion().is_none());
+    assert_eq!(e.display(), "hello");
+    // Space again is the same conversion; Space in it is the next candidate
+    // (when there is one), and nothing is ever committed by Space.
+    for _ in 0..3 {
+        let r = e.handle_key(&space());
+        assert!(!matches!(r, Response::Commit { .. }), "{r:?}");
+        assert!(e.is_composing());
+    }
+    // Typing on commits the conversion as shown, without a space.
+    let first = e.conversion().unwrap().text();
+    assert_eq!(
+        e.handle_key(&KeyEvent::ch('x')),
+        Response::CommitAndUpdate {
+            text: first,
+            display: "x".into()
+        }
+    );
 }
 
 #[test]
@@ -461,7 +527,7 @@ fn space_in_a_registration_types_a_space_into_the_word() {
     e.handle_key(&ctrl('r'));
     assert!(e.is_registering());
     typed(&mut e, "hello");
-    e.handle_key(&space());
+    e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift()));
     typed(&mut e, "hello");
     e.handle_key(&KeyEvent::plain(Key::Enter));
     // Nothing typed: Space is a space in the word.

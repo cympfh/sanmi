@@ -307,10 +307,12 @@ impl Ime {
         }
     }
 
+    /// Types the text. A space is Shift+Space (commit and type a space);
+    /// plain Space on English starts the Ctrl+E conversion.
     fn typ(&mut self, s: &str) -> &mut Self {
         for c in s.chars() {
             let ev = match c {
-                ' ' => KeyEvent::plain(Key::Space),
+                ' ' => KeyEvent::new(Key::Space, Modifiers::shift()),
                 c if c.is_ascii_uppercase() => KeyEvent::new(Key::Char(c), Modifiers::shift()),
                 c => KeyEvent::ch(c),
             };
@@ -699,11 +701,7 @@ fn ctrl_e_offers_corrections_raw_first() {
 #[test]
 fn english_correction_only_covers_the_last_word_and_does_not_commit() {
     let mut i = ime();
-    i.typ("hello")
-        .key(Key::Space)
-        .typ("wrold")
-        .ctrl('e')
-        .key(Key::Down);
+    i.typ("hello ").typ("wrold").ctrl('e').key(Key::Down);
     i.assert_doc("hello ", Some("world"));
     // Typing on commits the selected word, like any conversion.
     i.typ("x");
@@ -1580,8 +1578,39 @@ fn english_completion_lists_in_the_candidate_window_and_commits() {
     assert!(!i.app.candidates_shown);
     i.typ(" hel").key(Key::Tab);
     i.assert_doc("hel ", Some("hello"));
+    // Space moves to the next word (here the only one) and does not
+    // commit; Enter commits.
     i.key(Key::Space);
-    i.assert_doc("hel hello ", None);
+    i.assert_doc("hel ", Some("hello"));
+    i.key(Key::Enter);
+    i.assert_doc("hel hello", None);
+    // Shift+Space commits the word and a space.
+    i.typ("hel").key(Key::Tab).shift_key(Key::Space);
+    i.assert_doc("hel hellohello ", None);
+}
+
+/// Space on English is Ctrl+E: the typed word stays, nothing is committed
+/// and no space is typed; Enter commits it, Shift+Space adds a space.
+#[test]
+fn space_on_english_starts_the_ctrl_e_conversion() {
+    let mut i = ime();
+    i.typ("hello").key(Key::Space);
+    i.assert_doc("", Some("hello"));
+    assert_eq!(
+        i.engine.conversion_language(),
+        Some(sanmi_engine::Language::English)
+    );
+    i.key(Key::Enter);
+    i.assert_doc("hello", None);
+    // A space after the word: Enter, then Space; or Shift+Space.
+    i.key(Key::Space);
+    i.typ("wrold").key(Key::Space).shift_key(Key::Space);
+    i.assert_doc("hello wrold ", None);
+    // Symbols only: the same.
+    i.typ(":)").key(Key::Space);
+    i.assert_doc("hello wrold ", Some(":)"));
+    i.key(Key::Enter);
+    i.assert_doc("hello wrold :)", None);
 }
 
 #[test]

@@ -189,3 +189,23 @@ fn commit_english_can_still_be_bound_to_another_key() {
     type_str(&mut e, "kana");
     assert_eq!(shift_enter(&mut e), text("仮名"));
 }
+
+#[test]
+fn convert_shows_the_english_conversion_for_english_keys() {
+    let mut e = engine("");
+    type_str(&mut e, "Hello");
+    assert_eq!(e.smart_language(), Language::English);
+    let shown = e.preview_text(true);
+    // The first candidate of the Ctrl+E conversion, which Space now starts.
+    let mut ctrl_e = e.clone();
+    ctrl_e.handle_key(&ctrl('e'));
+    assert_eq!(shown, ctrl_e.conversion().unwrap().text());
+    e.handle_key(&KeyEvent::plain(Key::Space));
+    assert_eq!(e.display(), shown);
+    // Symbols only, too.
+    let mut e = engine("");
+    type_str(&mut e, ":)");
+    assert_eq!(e.preview_text(true), ":)");
+    e.handle_key(&KeyEvent::plain(Key::Space));
+    assert_eq!(e.display(), ":)");
+}
