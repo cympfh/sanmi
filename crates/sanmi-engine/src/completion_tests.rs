@@ -152,11 +152,26 @@ fn enter_and_space_keep_what_was_typed_until_a_word_is_picked() {
     let mut e = engine();
     type_str(&mut e, "prog");
     assert_eq!(commit(&mut e), "prog");
+    // Space starts the English conversion with the space owed: nothing is
+    // committed yet, the next word's first key commits `prog` and the space.
     type_str(&mut e, "prog");
+    let r = e.handle_key(&key(Key::Space));
+    assert!(
+        matches!(
+            r,
+            Response::Update {
+                converted: true,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+    assert_eq!(e.display(), "prog");
     assert_eq!(
-        e.handle_key(&key(Key::Space)),
-        Response::Commit {
-            text: "prog ".into()
+        e.handle_key(&KeyEvent::ch('x')),
+        Response::CommitAndUpdate {
+            text: "prog ".into(),
+            display: "x".into()
         }
     );
 }

@@ -375,7 +375,8 @@ fn space_starts_the_english_conversion() {
 
 /// From there it behaves like any conversion: Escape returns to the typed
 /// keys, and the candidates after the typed spelling are spelling
-/// corrections.
+/// corrections. The difference: the space it owes (see
+/// `the_space_after_english_waits_for_the_next_key`).
 #[test]
 fn the_english_conversion_of_space_is_ctrl_e() {
     let mut e = engine("");
@@ -406,12 +407,12 @@ fn the_english_conversion_of_space_is_ctrl_e() {
         assert!(!matches!(r, Response::Commit { .. }), "{r:?}");
         assert!(e.is_composing());
     }
-    // Typing on commits the conversion as shown, without a space.
+    // Typing on commits the conversion as shown, and the space Space owes.
     let first = e.conversion().unwrap().text();
     assert_eq!(
         e.handle_key(&KeyEvent::ch('x')),
         Response::CommitAndUpdate {
-            text: first,
+            text: first + " ",
             display: "x".into()
         }
     );
@@ -563,4 +564,171 @@ fn english_words_of_sanmi_dict_count_as_registered_english() {
     off.set_sanmi_english_dictionary(e.sanmi_english_dictionary().cloned());
     typed(&mut off, "btw");
     assert!(!off.smart_features().en.registered);
+}
+
+/// The result of a key typed right after `hello` + Space.
+fn after_space(keys: &str, ev: KeyEvent) -> (Engine, Response) {
+    let mut e = engine("");
+    typed(&mut e, keys);
+    e.handle_key(&space());
+    assert_eq!(e.conversion_language(), Some(Language::English), "{keys}");
+    let r = e.handle_key(&ev);
+    (e, r)
+}
+
+fn commit_and(text: &str, display: &str) -> Response {
+    Response::CommitAndUpdate {
+        text: text.into(),
+        display: display.into(),
+    }
+}
+
+#[test]
+fn the_space_after_english_waits_for_the_next_key() {
+    // A letter, a digit or an opening bracket starts the next word: the
+    // word and ONE space are committed, the key is typed.
+    for k in ['w', 'W', '1', '9', '(', '[', '{'] {
+        let (e, r) = after_space("hello", KeyEvent::ch(k));
+        assert_eq!(r, commit_and("hello ", &k.to_string()), "{k}");
+        assert!(e.conversion().is_none());
+        assert!(e.is_composing());
+    }
+    // Closing symbols, punctuation and quotes follow the word directly.
+    for k in [
+        '.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '"', '-', '/',
+    ] {
+        let (_, r) = after_space("hello", KeyEvent::ch(k));
+        assert_eq!(r, commit_and("hello", &k.to_string()), "{k}");
+    }
+    // Enter commits the word alone (no newline, no space).
+    let (e, r) = after_space("hello", KeyEvent::plain(Key::Enter));
+    assert_eq!(
+        r,
+        Response::Commit {
+            text: "hello".into()
+        }
+    );
+    assert!(!e.is_composing());
+    // Shift+Space commits it and exactly one space.
+    let (_, r) = after_space("hello", KeyEvent::new(Key::Space, Modifiers::shift()));
+    assert_eq!(
+        r,
+        Response::Commit {
+            text: "hello ".into()
+        }
+    );
+    // Escape: back to the typed keys; Space again is the same conversion.
+    let (mut e, r) = after_space("hello", KeyEvent::plain(Key::Escape));
+    assert!(matches!(r, Response::Update { .. }), "{r:?}");
+    assert!(e.conversion().is_none());
+    assert_eq!(e.display(), "hello");
+    e.handle_key(&space());
+    assert_eq!(e.handle_key(&KeyEvent::ch('.')), commit_and("hello", "."));
+}
+
+#[test]
+fn the_number_keys_end_the_word_instead_of_picking_a_candidate() {
+    let (e, r) = after_space("teh", KeyEvent::ch('2'));
+    assert_eq!(r, commit_and("teh ", "2"));
+    assert!(e.conversion().is_none());
+}
+
+#[test]
+fn space_goes_through_the_candidates_without_a_space() {
+    let mut e = engine("");
+    typed(&mut e, "teh");
+    e.handle_key(&space());
+    let first = e.display();
+    for _ in 0..3 {
+        e.handle_key(&space());
+        assert!(e.conversion().is_some());
+    }
+    // Whatever candidate is shown is committed, plus the owed space.
+    let shown = e.display();
+    assert_eq!(
+        e.handle_key(&KeyEvent::ch('x')),
+        commit_and(&format!("{shown} "), "x")
+    );
+    assert_eq!(first, "teh");
+}
+
+#[test]
+fn a_ctrl_e_conversion_owes_no_space() {
+    let mut e = engine("");
+    typed(&mut e, "hello");
+    e.handle_key(&ctrl('e'));
+    assert_eq!(e.handle_key(&KeyEvent::ch('w')), commit_and("hello", "w"));
+    // Esc, then Ctrl+E is still Ctrl+E (not Space-started).
+    e.reset();
+    typed(&mut e, "hello");
+    e.handle_key(&space());
+    e.handle_key(&KeyEvent::plain(Key::Escape));
+    e.handle_key(&ctrl('e'));
+    assert_eq!(e.handle_key(&KeyEvent::ch('w')), commit_and("hello", "w"));
+}
+
+#[test]
+fn english_then_japanese_or_chinese_gets_a_space() {
+    for (mode, keys) in [(Language::Japanese, "kana"), (Language::Chinese, "nihao")] {
+        let mut e = engine("");
+        e.set_last_mode(mode);
+        typed(&mut e, "hello");
+        e.handle_key(&space());
+        // The first key of the next word is a letter: space, new composition.
+        let r = e.handle_key(&KeyEvent::ch(keys.chars().next().unwrap()));
+        assert_eq!(r, commit_and("hello ", &keys[..1]), "{keys}");
+        typed(&mut e, &keys[1..]);
+        assert_eq!(e.display(), keys);
+        let r = e.handle_key(&space());
+        assert!(
+            matches!(
+                r,
+                Response::Update {
+                    converted: true,
+                    ..
+                }
+            ),
+            "{r:?}"
+        );
+        assert!(matches!(
+            e.conversion_language(),
+            Some(Language::Japanese | Language::Chinese)
+        ));
+    }
+}
+
+#[test]
+fn the_layout_remap_decides_what_a_key_types() {
+    // `q` types `;` in the English layout: no space before it.
+    let mut e = engine("[layout.english.remap]\nq = \";\"\n");
+    typed(&mut e, "hello");
+    e.handle_key(&space());
+    assert_eq!(e.handle_key(&KeyEvent::ch('q')), commit_and("hello", ";"));
+    // `;` types `a`: a letter, so a space.
+    let mut e = engine("[layout.english.remap]\n\";\" = \"a\"\n");
+    typed(&mut e, "hello");
+    e.handle_key(&space());
+    assert_eq!(e.handle_key(&KeyEvent::ch(';')), commit_and("hello ", "a"));
+}
+
+#[test]
+fn inside_a_registration_the_space_goes_into_the_word_when_the_next_word_starts() {
+    let mut e = engine("");
+    typed(&mut e, "kana");
+    e.handle_key(&ctrl('r'));
+    assert!(e.is_registering());
+    typed(&mut e, "hello");
+    e.handle_key(&space());
+    typed(&mut e, "world");
+    e.handle_key(&space());
+    e.handle_key(&KeyEvent::plain(Key::Enter));
+    assert!(e.display().contains("hello world"), "{}", e.display());
+    // Enter with nothing typed registers `hello world` (no trailing space).
+    let r = e.handle_key(&KeyEvent::plain(Key::Enter));
+    assert_eq!(
+        r,
+        Response::Commit {
+            text: "hello world".into()
+        }
+    );
 }

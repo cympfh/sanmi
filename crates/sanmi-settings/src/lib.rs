@@ -34,7 +34,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     ActionInfo {
         name: "smart_convert",
         label: "スマート変換",
-        help: "打ったキーを日本語 / 中国語 / 英語のどれかに. 英語なら Ctrl+E と同じ変換. 変換中は次の候補",
+        help: "打ったキーを日本語 / 中国語 / 英語のどれかに. 英語なら Ctrl+E と同じ変換 (空白は次の語の前に入る). 変換中は次の候補",
     },
     ActionInfo {
         name: "convert_japanese",

@@ -353,6 +353,10 @@ pub struct Conversion {
     raw: Vec<char>,
     /// Japanese: offer emoji among the candidates (`[emoji] kana`).
     emoji: bool,
+    /// An English conversion that Space started (not Ctrl+E): a space is
+    /// owed after the word, typed only when the next key starts another
+    /// word (see [`Engine::continues_after_space`]).
+    by_space: bool,
 }
 
 impl Conversion {
@@ -1666,6 +1670,17 @@ impl Engine {
     }
 
     fn classify(&self, ev: &KeyEvent) -> Option<Step> {
+        if let (Some(c), Key::Char(k)) = (self.conv.as_ref(), ev.key) {
+            // After `hello` + Space the next character ends the word. Even
+            // the number keys: they would pick a candidate otherwise.
+            if c.by_space
+                && c.language == Language::English
+                && !ev.mods.has_command()
+                && is_input_char(k)
+            {
+                return Some(Step::AfterSpaceEnglish(k));
+            }
+        }
         if self.is_composing() {
             let converting = self.conv.is_some();
             // While a `:name` is listed, only the keys that move through
@@ -1759,9 +1774,32 @@ impl Engine {
                 self.update()
             }
             Step::Space(shift) => self.space(shift),
+            Step::AfterSpaceEnglish(c) => {
+                self.learn_now();
+                let conv = self.conv.take().expect("a Space-started conversion");
+                let mut text = conv.text();
+                if self.continues_after_space(c) {
+                    text.push(' ');
+                }
+                self.clear_input();
+                self.comp.push(c);
+                Response::CommitAndUpdate {
+                    text,
+                    display: self.display(),
+                }
+            }
             Step::Ignore => self.update(),
             Step::Action(a) => self.act(a),
         }
+    }
+
+    /// Whether the key `c` starts another word after an English word that
+    /// Space ended: a letter, a digit or an opening bracket (as the English
+    /// layout types it) get the space owed; any other symbol (`. , ! ? ; :`,
+    /// closing brackets, quotes, `-`, `/`, ...) follows the word directly.
+    fn continues_after_space(&self, c: char) -> bool {
+        let typed = self.layouts.english.keymap.get(c);
+        typed.is_alphanumeric() || matches!(typed, '(' | '[' | '{')
     }
 
     /// Space as a plain space: finish what is shown, then type ' '.
@@ -1775,14 +1813,17 @@ impl Engine {
     /// Smart conversion (Space): converts the keys as the language they
     /// read best as (see [`crate::smart`]). English (and symbols only)
     /// starts the same conversion as Ctrl+E: the typed spelling first, then
-    /// its spelling corrections; nothing is committed and no space typed.
-    /// While converting: next candidate, the same as
-    /// [`Action::NextCandidate`] (wraps around at the end).
+    /// its spelling corrections. Nothing is committed and no space typed
+    /// yet: the conversion is marked as started by Space, and the next key
+    /// decides (see [`Engine::continues_after_space`]). While converting:
+    /// next candidate, the same as [`Action::NextCandidate`] (wraps around
+    /// at the end).
     ///
-    /// With a list (`:name` emoji or English words) shown, nothing picked:
-    /// English commits the keys as typed followed by a space. With an item
-    /// picked: an emoji is committed with a space; an English word moves to
-    /// the next item (Enter commits it).
+    /// With a `:name` emoji list shown, nothing picked: English commits the
+    /// keys as typed followed by a space (an emoji picked is committed with
+    /// a space). With an English word list shown: nothing picked is as
+    /// without the list; a word picked moves to the next word (Enter
+    /// commits it).
     fn smart_convert(&mut self) -> Response {
         if self.comp.is_empty() {
             return self.space(false);
@@ -1799,7 +1840,7 @@ impl Engine {
             self.cycle(true);
             return self.update();
         }
-        let listed = self.sc_active();
+        let emoji_listed = self.popup().is_some_and(|p| p.kind == PopupKind::Emoji);
         match self.smart_language() {
             Language::Japanese => {
                 self.start_conversion();
@@ -1807,8 +1848,11 @@ impl Engine {
             Language::Chinese => {
                 self.start_chinese_conversion();
             }
-            Language::English if !listed => {
+            Language::English if !emoji_listed => {
                 self.start_english_conversion();
+                if let Some(c) = self.conv.as_mut() {
+                    c.by_space = true;
+                }
             }
             Language::English => {}
         }
@@ -1976,6 +2020,7 @@ impl Engine {
             punct: self.punct.clone(),
             raw: raw.to_vec(),
             emoji: self.emoji_kana,
+            by_space: false,
         };
         let n = conv.graph.len();
         conv.segments = segment_range(dict.as_deref(), &conv, 0, n);
@@ -2021,6 +2066,7 @@ impl Engine {
             punct: self.punct.clone(),
             raw: raw.to_vec(),
             emoji: false,
+            by_space: false,
         };
         conv.segments = zh_segments(&conv, 0, conv.zh.as_ref().map_or(0, |z| z.len()));
         (!conv.segments.is_empty()).then_some(conv)
@@ -2053,6 +2099,7 @@ impl Engine {
             punct: self.punct.clone(),
             raw: self.comp.raw().to_vec(),
             emoji: false,
+            by_space: false,
         });
     }
 
@@ -3343,6 +3390,10 @@ enum Step {
     Insert(char),
     /// Space; `true` if Shift is held.
     Space(bool),
+    /// The key after a Space-started English conversion: the word is
+    /// committed (with a space if the key starts another word), then the
+    /// key is typed.
+    AfterSpaceEnglish(char),
     Ignore,
     Action(Action),
 }

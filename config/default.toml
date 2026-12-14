@@ -189,8 +189,8 @@ preset = "fullwidth"
 
 [keys]
 # Space is smart conversion: Japanese or Chinese (as if Ctrl+J / Ctrl+K
-# were pressed), or for English the Ctrl+E conversion (nothing is
-# committed, no space). While
+# were pressed), or for English the Ctrl+E conversion (the space after
+# the word is typed when the next word starts). While
 # converting it moves to the next candidate. With nothing
 # typed it is a space. Shift+Space is always a space (finishing what
 # is shown). smart_convert = [] makes Space a plain space again.
