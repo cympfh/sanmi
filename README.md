@@ -17,13 +17,13 @@ sanmi is **x64 (64-bit) only**.
 - Space is smart conversion. It judges whether the keys read as Japanese, Chinese or English: Japanese and Chinese convert as if Ctrl+J / Ctrl+K were pressed; English commits the keys as typed followed by a space. While converting, Space goes to the next candidate in the current list (the same as Down / Tab; it wraps around). Shift+Space commits what is shown and types a space. With nothing typed it is just a space (the application types it).
   - Japanese needs the keys to become kana with nothing left over under the kana table (a final `n` is ん) and is scored by how natural the best conversion is (cost per kana). Chinese needs full toneless pinyin syllables (简拼 is much weaker evidence) and is scored the same way. English is scored by the word's frequency in the English word list; a capital letter means English (`Rust`, `GitHub`). Keys that read as neither (`github`) and keys without letters are English.
   - The language used last (the taskbar mode あ / 中 / A) gets `[smart_convert] mode_bias` (default 2.0) on top, so sanmi stays in it unless the keys clearly read as another language: `nihao` is 你好 after Chinese and にはお after Japanese; `zhongguo` is 中国 even after Japanese, `konnichiha` Japanese even after Chinese, `hello` always English.
-  - Shift+Space is always a space (it finishes what is shown; while Shift is held that is the kana reading).
+  - Shift+Space is always a space (it finishes what is shown; while Shift is held that is the Shift preview).
   - `[keys] smart_convert = []` makes Space a plain space again.
 - Ctrl+Space turns the IME on and off (`[keys] toggle_ime`; change it in the settings screen under 「IME のオン・オフ」). Turning it off commits what is shown, then every key goes straight to the application (Space, Ctrl+J / Ctrl+K and the rest: no composition, no floating hints). Press it again to turn it on. Toggles made by Windows (the 半角/全角 key, the language bar, other programs) are followed too. While the IME is off the taskbar mode icon keeps the current mode letter (あ / 中 / A) but in dimmed grey with a red × badge. A left click on the icon does the same toggle; a right click opens a menu (tooltip: 「sanmi: オフ」). The state is kept per app, and an app always starts with the IME on. `toggle_ime = []` removes the key. Each toggle by that key (or a click on the mode icon) shows a small balloon by the text caret for half a second: 「三」 for on, 「A」 for off (`[ui] toggle_indicator = false`, or 「切り替え時に表示」 in the settings screen, turns it off). `[ui] toggle_indicator_ms` (default 500; 「表示時間 (ms)」 in the settings screen) is how long it stays: a positive number is milliseconds, and 0 or a negative number keeps it until the next key is pressed.
 - Enter commits the letters as typed (or the conversion).
 - The word being typed (since the last space) is what a conversion key converts.
 - A run of digits stays in the composition (it can also start one). Ctrl+J / Ctrl+K offer numeral candidates, with the typed digits first: Japanese `123`, `百二十三`, `一二三`, `１２３`, `壱百弐拾参`; Chinese `123`, `一百二十三`, `一二三`, `壹佰贰拾叁`. In a sentence the digits stay as digits (`3` + `gatsu` → `3月`); the other forms are candidates of that phrase. The floating hints show the positional numeral (`百二十三` / `一百二十三`). Numbers longer than 京 (Japanese) or 兆 (Chinese), and leading zeros other than `0`, only offer digit-by-digit and (in Japanese) full-width forms. Decimals and commas are left as typed.
-- While Shift is held, the composition shows the kana reading instead (configurable: `display_default = "raw"` / `"kana"`, `shift_preview = true`).
+- While Shift is held, the composition shows the smart conversion (what Space would give first). `shift_preview = "convert"` (default) / `"raw"` (the typed keys) / `"kana"` (the kana reading) / `"off"` (nothing); the settings screen has the same four choices under 「Shift を押している間」. Releasing Shift restores the normal display. `display_default = "raw"` / `"kana"` sets the normal display.
 
 | Key (default) | While composing |
 |---|---|
@@ -38,7 +38,7 @@ sanmi is **x64 (64-bit) only**.
 | Space | smart conversion: Japanese / Chinese convert (like Ctrl+J / Ctrl+K), English commits as typed plus a space. While converting: next candidate |
 | Shift+Space | commit what is shown and type a space |
 | Enter | commit what is shown |
-| Shift+Enter | commit the raw keys (Ctrl+E, then Enter) |
+| Shift+Enter | commit exactly what the Shift preview shows (`commit_english` is the old "commit the raw keys" action; bind it yourself if you want it) |
 | Shift (hold) | show the kana reading (display only) |
 | Down, Tab, Ctrl+N / Up, Shift+Tab, Ctrl+P | while converting: next / previous candidate of the focused phrase (wraps around) |
 | Left / Right | while converting: focus the previous / next phrase |
@@ -176,10 +176,10 @@ The file can also be edited by hand: `%APPDATA%\sanmi\config.toml`. To type Japa
 table = "romaji.txt"
 ```
 
-To keep showing kana while Shift is held (no raw-key preview):
+To change what is shown while Shift is held (`"convert"` is the default; the older `shift_preview = true` / `false` still read as `"convert"` / `"off"`, and `shift_preview_raw = false` as `"kana"`):
 
 ```toml
-shift_preview_raw = false
+shift_preview = "kana"
 ```
 
 Kana tables use the Google IME romaji table format (`input<TAB>output[<TAB>next]`).

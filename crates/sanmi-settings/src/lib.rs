@@ -13,7 +13,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use sanmi_engine::config::{ConfigFile, KeysSection, DEFAULT_TOML};
-use sanmi_engine::{Config, DisplayMode, HintMode, JaPreset, KeySpec, ZhPreset};
+use sanmi_engine::{Config, DisplayMode, HintMode, JaPreset, KeySpec, ShiftPreview, ZhPreset};
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 /// One configurable action, with its Japanese label for the screen.
@@ -205,7 +205,8 @@ pub struct Model {
     /// Language (`japanese`/`chinese`/`english`) -> remaps (from, to).
     pub remap: BTreeMap<String, BTreeMap<String, String>>,
     pub display_default: DisplayMode,
-    pub shift_preview: bool,
+    /// `shift_preview`: what Shift shows while held.
+    pub shift_preview: ShiftPreview,
     pub hint: HintMode,
     /// `syllable_separator` (one character, or empty to disable).
     pub syllable_separator: String,
@@ -284,10 +285,7 @@ impl Model {
                 .unwrap_or_else(|| TABLE_ROMAJI.to_string()),
             remap,
             display_default: file.display_default,
-            shift_preview: file
-                .shift_preview
-                .or(file.shift_preview_raw)
-                .unwrap_or(true),
+            shift_preview: file.shift_preview_mode(),
             hint: file.display.hint,
             syllable_separator: file.syllable_separator,
             learning: file.learning.enabled,
@@ -542,7 +540,7 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     }
     if old.shift_preview != new.shift_preview {
         let t = doc.as_table_mut();
-        set_value(t, "shift_preview", Value::from(new.shift_preview));
+        set_value(t, "shift_preview", Value::from(new.shift_preview.as_toml()));
         t.remove("shift_preview_raw");
     }
     if old.hint != new.hint {
@@ -1013,10 +1011,11 @@ mod tests {
     fn defaults_from_bundled_file() {
         let m = Model::defaults();
         assert_eq!(m.bindings("convert_japanese"), ["Ctrl+J"]);
-        assert_eq!(m.bindings("commit_english"), ["Shift+Enter"]);
+        assert!(m.bindings("commit_english").is_empty());
+        assert_eq!(m.bindings("commit"), ["Enter", "Shift+Enter"]);
         assert_eq!(m.page_size(), 9);
         assert_eq!(m.japanese_table, "romaji.txt");
-        assert!(m.shift_preview);
+        assert_eq!(m.shift_preview, ShiftPreview::Convert);
         assert_eq!(m.hint, HintMode::JaZh);
         assert!(m.conflicts().is_empty(), "{:?}", m.conflicts());
         // An empty file is the same as the defaults.
@@ -1069,7 +1068,7 @@ mod tests {
             .get_mut("japanese")
             .unwrap()
             .insert("q".into(), "-".into());
-        new.shift_preview = false;
+        new.shift_preview = ShiftPreview::Off;
         let out = apply(
             "# mine\ndisplay_default = \"raw\"\nshift_preview_raw = true\n",
             &old,
@@ -1275,6 +1274,37 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().learning);
         let back = apply(&out, &loaded, &old).unwrap();
         assert!(Model::from_toml(&back).unwrap().learning);
+    }
+
+    #[test]
+    fn writes_shift_preview_choice() {
+        let old = Model::defaults();
+        for m in [ShiftPreview::Raw, ShiftPreview::Kana, ShiftPreview::Off] {
+            let mut new = old.clone();
+            new.shift_preview = m;
+            let out = apply("", &old, &new).unwrap();
+            assert!(
+                out.contains(&format!("shift_preview = \"{}\"", m.as_toml())),
+                "{out}"
+            );
+            assert_eq!(Model::from_toml(&out).unwrap().shift_preview, m);
+        }
+        // An old flag is read as the new default, and not rewritten unless
+        // the choice is changed.
+        let m = Model::from_toml("shift_preview = true\n").unwrap();
+        assert_eq!(m.shift_preview, ShiftPreview::Convert);
+        assert_eq!(
+            apply("shift_preview = true\n", &m, &m).unwrap(),
+            "shift_preview = true\n"
+        );
+        let m = Model::from_toml("shift_preview_raw = false\n").unwrap();
+        assert_eq!(m.shift_preview, ShiftPreview::Off);
+        // The keys of an old copy of the defaults read as the new ones.
+        let m =
+            Model::from_toml("[keys]\ncommit = [\"Enter\"]\ncommit_english = [\"Shift+Enter\"]\n")
+                .unwrap();
+        assert_eq!(m.bindings("commit"), ["Enter", "Shift+Enter"]);
+        assert!(m.bindings("commit_english").is_empty());
     }
 
     #[test]

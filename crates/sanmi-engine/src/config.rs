@@ -50,10 +50,11 @@ pub struct ConfigFile {
     /// or `"kana"` (the Japanese kana reading).
     #[serde(default)]
     pub display_default: DisplayMode,
-    /// While Shift is held, show the other view (kana when the default is
-    /// raw, raw when it is kana). Display only.
+    /// What to show while Shift is held: `"convert"` (default), `"raw"`,
+    /// `"kana"` or `"off"`; the old `true` / `false` mean convert / off.
+    /// Shift+Enter commits what is shown.
     #[serde(default)]
-    pub shift_preview: Option<bool>,
+    pub shift_preview: Option<ShiftPreviewSetting>,
     /// Old name of `shift_preview` (still accepted).
     #[serde(default)]
     pub shift_preview_raw: Option<bool>,
@@ -133,6 +134,63 @@ impl DisplayMode {
             DisplayMode::Raw => DisplayMode::Kana,
             DisplayMode::Kana => DisplayMode::Raw,
         }
+    }
+}
+
+/// What the composition shows while Shift is held (`shift_preview`), and
+/// what Shift+Enter then commits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShiftPreview {
+    /// The first candidate Space would give (in the current mode).
+    #[default]
+    Convert,
+    /// The keys as typed.
+    Raw,
+    /// The Japanese kana reading.
+    Kana,
+    /// Nothing changes.
+    Off,
+}
+
+impl ShiftPreview {
+    pub fn as_toml(self) -> &'static str {
+        match self {
+            ShiftPreview::Convert => "convert",
+            ShiftPreview::Raw => "raw",
+            ShiftPreview::Kana => "kana",
+            ShiftPreview::Off => "off",
+        }
+    }
+}
+
+/// `shift_preview` as written: a mode, or the old on/off flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ShiftPreviewSetting {
+    /// Old: `true` is the new default (`convert`), `false` is `off`.
+    Flag(bool),
+    Mode(ShiftPreview),
+}
+
+impl ShiftPreviewSetting {
+    pub fn mode(self) -> ShiftPreview {
+        match self {
+            ShiftPreviewSetting::Flag(true) => ShiftPreview::Convert,
+            ShiftPreviewSetting::Flag(false) => ShiftPreview::Off,
+            ShiftPreviewSetting::Mode(m) => m,
+        }
+    }
+}
+
+impl ConfigFile {
+    /// The Shift preview in effect: `shift_preview`, else the old name
+    /// `shift_preview_raw`, else `convert`.
+    pub fn shift_preview_mode(&self) -> ShiftPreview {
+        self.shift_preview
+            .or(self.shift_preview_raw.map(ShiftPreviewSetting::Flag))
+            .map(ShiftPreviewSetting::mode)
+            .unwrap_or_default()
     }
 }
 
@@ -471,7 +529,7 @@ fn d_toggle_ime() -> Vec<String> {
     v(&["Ctrl+Space"])
 }
 fn d_commit() -> Vec<String> {
-    v(&["Enter"])
+    v(&["Enter", "Shift+Enter"])
 }
 fn d_convert_english() -> Vec<String> {
     v(&["Ctrl+E"])
@@ -486,7 +544,7 @@ fn d_convert_english_all() -> Vec<String> {
     v(&["Ctrl+Shift+E"])
 }
 fn d_commit_english() -> Vec<String> {
-    v(&["Shift+Enter"])
+    Vec::new()
 }
 fn d_backspace() -> Vec<String> {
     v(&["Backspace"])
@@ -543,6 +601,10 @@ fn d_convert_hiragana() -> Vec<String> {
 const STALE_DEFAULTS: &[(&str, &[&[&str]])] = &[
     ("convert_japanese", &[&["RAlt"]]),
     ("convert_chinese", &[&["LAlt"], &["LAlt", "Ctrl+Space"]]),
+    // Shift+Enter used to commit the raw keys; it now commits what the Shift
+    // preview shows (a settings file that copied the old defaults; see
+    // `KeysSection::migrated` for commit_english).
+    ("commit", &[&["Enter"]]),
     (
         "next_candidate",
         &[&["Down", "Right"], &["Down"], &["Down", "Tab"]],
@@ -651,8 +713,28 @@ impl KeysSection {
             &mut k.convert_chinese,
             &d.convert_chinese,
         );
+        fix("commit", &mut k.commit, &d.commit);
+        // The old default copy has both `commit = ["Enter"]` and
+        // `commit_english = ["Shift+Enter"]`. `commit_english` alone is the
+        // user's own choice and stays.
+        if is_stale("commit", &self.commit)
+            && self.commit_english.len() == 1
+            && self.commit_english[0] == "Shift+Enter"
+        {
+            k.commit_english = d.commit_english.clone();
+        }
         fix("next_candidate", &mut k.next_candidate, &d.next_candidate);
         fix("prev_candidate", &mut k.prev_candidate, &d.prev_candidate);
+        // Shift+Enter belongs to the user's own binding when there is one
+        // (commit_english = ["Shift+Enter", ...], or any other action).
+        let taken = Self::ACTION_NAMES
+            .iter()
+            .filter(|n| **n != "commit")
+            .filter_map(|n| k.get(n))
+            .any(|v| v.iter().any(|s| s == "Shift+Enter"));
+        if taken {
+            k.commit.retain(|s| s != "Shift+Enter");
+        }
         if let Some(old) = &self.commit_katakana {
             if k.convert_katakana == d.convert_katakana {
                 k.convert_katakana = old.clone();
@@ -902,7 +984,7 @@ pub struct Config {
     /// What the composition shows while typing.
     pub display_default: DisplayMode,
     /// While Shift is held, show the other view.
-    pub shift_preview: bool,
+    pub shift_preview: ShiftPreview,
     /// Parenthetical preview while typing raw letters.
     pub hint: HintMode,
     /// Explicit syllable boundary. `None` disables it.
@@ -1125,10 +1207,7 @@ impl Config {
             layouts,
             bindings,
             display_default: file.display_default,
-            shift_preview: file
-                .shift_preview
-                .or(file.shift_preview_raw)
-                .unwrap_or(true),
+            shift_preview: file.shift_preview_mode(),
             hint: file.display.hint,
             syllable_separator: parse_syllable_separator(&file.syllable_separator)?,
             learning: file.learning.enabled,
@@ -1244,7 +1323,7 @@ mod tests {
     #[test]
     fn default_config_loads() {
         let c = Config::default();
-        assert!(c.shift_preview);
+        assert_eq!(c.shift_preview, ShiftPreview::Convert);
         assert_eq!(c.display_default, DisplayMode::Raw);
         assert_eq!(c.hint, HintMode::JaZh);
         assert_eq!(c.syllable_separator, Some('\''));
@@ -1276,7 +1355,7 @@ mod tests {
         assert_eq!(
             c.bindings
                 .lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
-            Some(Action::CommitEnglish)
+            Some(Action::Commit)
         );
         assert_eq!(
             c.bindings.lookup(&KeyEvent::plain(Key::Enter)),
@@ -1453,15 +1532,123 @@ mod tests {
     }
 
     #[test]
+    fn shift_preview_values_and_old_flags() {
+        let mode = |t: &str| {
+            Config::from_toml_str(t, Path::new("."))
+                .unwrap()
+                .shift_preview
+        };
+        assert_eq!(mode(""), ShiftPreview::Convert);
+        for (v, m) in [
+            ("convert", ShiftPreview::Convert),
+            ("raw", ShiftPreview::Raw),
+            ("kana", ShiftPreview::Kana),
+            ("off", ShiftPreview::Off),
+        ] {
+            assert_eq!(mode(&format!("shift_preview = \"{v}\"\n")), m);
+            assert_eq!(m.as_toml(), v);
+        }
+        // The old on/off flag, and its old name.
+        assert_eq!(mode("shift_preview = true\n"), ShiftPreview::Convert);
+        assert_eq!(mode("shift_preview = false\n"), ShiftPreview::Off);
+        assert_eq!(mode("shift_preview_raw = true\n"), ShiftPreview::Convert);
+        assert_eq!(mode("shift_preview_raw = false\n"), ShiftPreview::Off);
+        // The new name wins over the old one.
+        assert_eq!(
+            mode("shift_preview = \"kana\"\nshift_preview_raw = false\n"),
+            ShiftPreview::Kana
+        );
+        assert!(Config::from_toml_str("shift_preview = \"x\"\n", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn shift_enter_commits_what_is_shown_by_default() {
+        let c = Config::default();
+        let ev = KeyEvent::new(Key::Enter, Modifiers::shift());
+        assert_eq!(c.bindings.lookup(&ev), Some(Action::Commit));
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::plain(Key::Enter)),
+            Some(Action::Commit)
+        );
+        assert!(c
+            .bindings
+            .entries()
+            .iter()
+            .all(|(_, a)| *a != Action::CommitEnglish));
+    }
+
+    #[test]
+    fn commit_english_stays_bindable() {
+        // On its own key.
+        let c = Config::from_toml_str(
+            "[keys]\ncommit_english = [\"Ctrl+Enter\"]\n",
+            Path::new("."),
+        )
+        .unwrap();
+        let mut m = Modifiers::NONE;
+        m.ctrl = true;
+        assert_eq!(
+            c.bindings.lookup(&KeyEvent::new(Key::Enter, m)),
+            Some(Action::CommitEnglish)
+        );
+        assert_eq!(
+            c.bindings
+                .lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+            Some(Action::Commit)
+        );
+        // On Shift+Enter itself (with or without Shift+Enter left in commit):
+        // the user's binding wins.
+        for keys in [
+            "commit_english = [\"Shift+Enter\", \"Ctrl+Enter\"]\n",
+            "commit_english = [\"Shift+Enter\", \"Ctrl+Enter\"]\ncommit = [\"Enter\", \"Shift+Enter\"]\n",
+        ] {
+            let c = Config::from_toml_str(&format!("[keys]\n{keys}"), Path::new(".")).unwrap();
+            assert_eq!(
+                c.bindings.lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+                Some(Action::CommitEnglish),
+                "{keys}"
+            );
+            assert_eq!(
+                c.bindings.lookup(&KeyEvent::plain(Key::Enter)),
+                Some(Action::Commit)
+            );
+        }
+        // Another action on Shift+Enter keeps it too.
+        let c = Config::from_toml_str("[keys]\nregister = [\"Shift+Enter\"]\n", Path::new("."))
+            .unwrap();
+        assert_eq!(
+            c.bindings
+                .lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+            Some(Action::Register)
+        );
+    }
+
+    #[test]
+    fn a_settings_file_with_the_old_defaults_gets_the_new_ones() {
+        // Copy of the earlier defaults: Enter commits, Shift+Enter commits
+        // the raw keys.
+        let c = Config::from_toml_str(
+            "[keys]\ncommit = [\"Enter\"]\ncommit_english = [\"Shift+Enter\"]\n",
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(
+            c.bindings
+                .lookup(&KeyEvent::new(Key::Enter, Modifiers::shift())),
+            Some(Action::Commit)
+        );
+    }
+
+    #[test]
     fn display_options() {
         let c = Config::from_toml_str("shift_preview_raw = false\n", Path::new(".")).unwrap();
-        assert!(!c.shift_preview);
+        assert_eq!(c.shift_preview, ShiftPreview::Off);
         let c = Config::from_toml_str(
             "display_default = \"kana\"\nshift_preview = false\n",
             Path::new("."),
         )
         .unwrap();
-        assert!(!c.shift_preview);
+        assert_eq!(c.shift_preview, ShiftPreview::Off);
         assert_eq!(c.display_default, DisplayMode::Kana);
         assert!(Config::from_toml_str("display_default = \"x\"\n", Path::new(".")).is_err());
     }

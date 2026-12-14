@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::completion;
-use crate::config::{Action, Bindings, Config, DisplayMode, HintMode};
+use crate::config::{Action, Bindings, Config, DisplayMode, HintMode, ShiftPreview};
 use crate::convert::{span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
 use crate::emoji::{self, is_name_char};
@@ -141,7 +141,10 @@ pub struct Engine {
     toggle_ime: Vec<KeySpec>,
     toggle_ime_label: Option<String>,
     display_default: DisplayMode,
-    shift_preview: bool,
+    shift_preview: ShiftPreview,
+    /// Shift was held for the key being handled (what Shift+Enter commits
+    /// follows the Shift preview).
+    shift_key: bool,
     hint: HintMode,
     syllable_separator: Option<char>,
     punct: PunctSettings,
@@ -509,6 +512,7 @@ impl Engine {
             toggle_ime_label: config.toggle_ime_label,
             display_default: config.display_default,
             shift_preview: config.shift_preview,
+            shift_key: false,
             hint: config.hint,
             syllable_separator: config.syllable_separator,
             punct: config.punct,
@@ -1390,17 +1394,60 @@ impl Engine {
         })
     }
 
-    /// Whether holding Shift shows the other view.
+    /// Whether holding Shift changes what is shown (`shift_preview` is not
+    /// `off`).
     pub fn shift_preview(&self) -> bool {
-        self.shift_preview
+        self.shift_preview != ShiftPreview::Off
     }
 
-    /// The display mode while Shift is (or is not) held.
-    fn mode(&self, shift_held: bool) -> DisplayMode {
-        if shift_held && self.shift_preview {
-            self.display_default.inverted()
-        } else {
-            self.display_default
+    /// The display mode (without the Shift preview).
+    fn mode(&self, _shift_held: bool) -> DisplayMode {
+        self.display_default
+    }
+
+    /// The Shift preview in effect: only while Shift is held, with the
+    /// setting on, and typing plainly (a conversion, or a list in the
+    /// candidate window, keeps what it shows).
+    fn active_shift_preview(&self, shift_held: bool) -> Option<ShiftPreview> {
+        (shift_held
+            && self.shift_preview != ShiftPreview::Off
+            && self.conv.is_none()
+            && !self.comp.is_empty()
+            && !self.sc_active())
+        .then_some(self.shift_preview)
+    }
+
+    /// The first candidate Space would give for the current keys (smart
+    /// conversion, in the current mode), as text, without changing state.
+    /// English is the keys as typed.
+    fn smart_preview(&self) -> String {
+        let converted = match self.smart_language() {
+            Language::Japanese => self.japanese_conversion().map(|c| c.text()),
+            Language::Chinese => self.chinese_conversion().map(|c| c.text()),
+            Language::English => None,
+        };
+        converted.unwrap_or_else(|| self.views().english)
+    }
+
+    /// The text of the unconverted composition while Shift is (or is not)
+    /// held: what the composition shows, and what finishing it commits.
+    /// `finish` resolves the kana's pending tail (what is committed).
+    fn shown_text(&self, shift_held: bool, finish: bool) -> String {
+        let kana = |finish: bool| {
+            if finish {
+                self.kana_text()
+            } else {
+                self.views().japanese.to_string()
+            }
+        };
+        match self.active_shift_preview(shift_held) {
+            Some(ShiftPreview::Convert) => self.smart_preview(),
+            Some(ShiftPreview::Raw) => self.views().english,
+            Some(ShiftPreview::Kana) => kana(finish),
+            _ => match self.display_default {
+                DisplayMode::Raw => self.views().english,
+                DisplayMode::Kana => kana(finish),
+            },
         }
     }
 
@@ -1413,7 +1460,7 @@ impl Engine {
             Some(c) => c.text(),
             None => self
                 .sc_display()
-                .unwrap_or_else(|| self.view_text(self.mode(shift_held))),
+                .unwrap_or_else(|| self.shown_text(shift_held, false)),
         };
         match self.registration_prefix() {
             Some(p) => p + &inner,
@@ -1589,10 +1636,7 @@ impl Engine {
         }
         match &self.conv {
             Some(c) => c.text(),
-            None => match self.mode(shift_held) {
-                DisplayMode::Raw => self.views().english,
-                DisplayMode::Kana => self.kana_text(),
-            },
+            None => self.shown_text(shift_held, true),
         }
     }
 
@@ -1664,6 +1708,7 @@ impl Engine {
     /// Feeds a key press.
     pub fn handle_key(&mut self, ev: &KeyEvent) -> Response {
         self.used_lang = None;
+        self.shift_key = ev.mods.shift;
         if !self.reg.is_empty() {
             return self.registration_key(ev);
         }
@@ -2660,7 +2705,7 @@ impl Engine {
             }
             Action::Commit => {
                 self.learn_now();
-                let text = self.finish_text(false);
+                let text = self.finish_text(self.shift_key);
                 self.clear_input();
                 Response::Commit { text }
             }
@@ -2764,7 +2809,7 @@ impl Engine {
                     // in registration (SKK: Enter on a conversion is not
                     // the Enter that registers the word).
                     self.learn_now();
-                    let text = self.finish_text(false);
+                    let text = self.finish_text(self.shift_key);
                     self.current_registration().word.push_str(&text);
                     self.clear_input();
                     return self.update();
@@ -3398,8 +3443,13 @@ mod tests {
     }
 
     #[test]
-    fn shift_enter_commits_raw_english() {
-        let mut e = Engine::default();
+    fn commit_english_still_commits_raw_english_when_bound() {
+        let cfg = Config::from_toml_str(
+            "[keys]\ncommit_english = [\"Shift+Enter\"]\n",
+            Path::new("."),
+        )
+        .unwrap();
+        let mut e = Engine::new(cfg);
         typed(&mut e, "hello");
         assert_eq!(
             e.handle_key(&KeyEvent::new(Key::Enter, Modifiers::shift())),
@@ -3411,8 +3461,16 @@ mod tests {
 
     #[test]
     fn shift_preview_is_display_only() {
-        // Default: raw keys; Shift held shows the kana reading.
+        // Raw keys; with shift_preview = "kana" Shift held shows the kana
+        // reading.
         let mut e = gogyo_default();
+        e.set_config(
+            Config::from_toml_str(
+                "shift_preview = \"kana\"\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+                Path::new("."),
+            )
+            .unwrap(),
+        );
         typed(&mut e, "ha");
         assert_eq!(e.display(), "ha");
         assert_eq!(e.preview_text(false), "ha");
@@ -3426,9 +3484,9 @@ mod tests {
                 text: "か ".into()
             }
         );
-        // display_default = "kana" inverts it.
+        // display_default = "kana" with shift_preview = "raw" is the reverse.
         let cfg = Config::from_toml_str(
-            "display_default = \"kana\"\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
+            "display_default = \"kana\"\nshift_preview = \"raw\"\n[layout.japanese]\ntable = \"builtin:gogyo\"\n",
             Path::new("."),
         )
         .unwrap();
@@ -3445,6 +3503,7 @@ mod tests {
         .unwrap();
         e.set_config(cfg);
         assert_eq!(e.preview_text(true), "ha");
+        assert!(!e.shift_preview());
     }
 
     #[test]
@@ -4158,12 +4217,14 @@ commit_hiragana = ["F8"]
         assert_eq!(c.language, Language::Japanese);
         assert_eq!(c.focused().lang, Some(Language::English));
         assert_eq!(enter(&mut e), "hal");
-        // Shift+Enter: raw English and commit, even while converting.
+        // Shift+Enter while converting is Enter: the conversion as shown.
         typed(&mut e, "hal");
         e.handle_key(&ctrl('j'));
         assert_eq!(
             e.handle_key(&KeyEvent::new(Key::Enter, Modifiers::shift())),
-            Response::Commit { text: "hal".into() }
+            Response::Commit {
+                text: "仮名".into()
+            }
         );
         // Not composing: the chords go to the application.
         for c in ['e', 'j', 'k', 'i'] {
@@ -4575,6 +4636,13 @@ commit_hiragana = ["F8"]
         typed(&mut e, "ka,.");
         assert_eq!(e.display(), "ka,.");
         assert_eq!(e.views().japanese.to_string(), "か、。");
+        e.set_config(
+            Config::from_toml_str(
+                "shift_preview = \"kana\"\n[layout.japanese]\ntable = \"builtin:romaji\"\n",
+                Path::new("."),
+            )
+            .unwrap(),
+        );
         assert_eq!(e.preview_text(true), "か、。");
         e.reset();
         typed(&mut e, "nihao,");

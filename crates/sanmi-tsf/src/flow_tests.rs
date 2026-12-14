@@ -752,11 +752,41 @@ fn chords_go_to_the_application_when_not_composing() {
 }
 
 #[test]
-fn shift_enter_commits_the_keys() {
+fn shift_enter_while_converting_commits_the_conversion() {
     let mut i = ime();
     i.typ("nihao").ctrl('k');
     i.shift_key(Key::Enter);
-    i.assert_doc("nihao", None);
+    i.assert_doc("你好", None);
+}
+
+/// What Shift shows is what Shift+Enter commits.
+#[test]
+fn shift_enter_commits_what_the_shift_preview_shows() {
+    for (mode, shown) in [
+        ("convert", "今日わ"),
+        ("kana", "こんにちわ"),
+        ("raw", KONNICHIWA),
+        ("off", KONNICHIWA),
+    ] {
+        let mut i = ime_with(&format!("shift_preview = \"{mode}\"\n{GOGYO}"));
+        i.typ(KONNICHIWA);
+        // Shift held: the composition shows the preview.
+        i.shift = true;
+        let edit = flow::preview_edit(Some(&i.engine), true);
+        flow::apply_edit(&mut i.view(), edit).unwrap();
+        i.shift = false;
+        i.assert_doc("", Some(if mode == "off" { KONNICHIWA } else { shown }));
+        // Shift+Enter (Shift held for the key) commits exactly that.
+        i.shift_key(Key::Enter);
+        i.assert_doc(shown, None);
+    }
+}
+
+#[test]
+fn enter_without_shift_commits_the_typed_keys() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).key(Key::Enter);
+    i.assert_doc(KONNICHIWA, None);
 }
 
 #[test]
@@ -884,7 +914,7 @@ fn application_ending_the_composition() {
 
 #[test]
 fn shift_preview_is_display_only() {
-    let mut i = ime();
+    let mut i = ime_with(&format!("shift_preview = \"kana\"\n{GOGYO}"));
     i.typ(KONNICHIWA);
     // Shift held: the kana reading is shown; nothing changes underneath.
     i.shift = true;
@@ -896,6 +926,30 @@ fn shift_preview_is_display_only() {
     i.focus_lost();
     i.shift = false;
     i.assert_doc(KONNICHIWA, None);
+}
+
+#[test]
+fn shift_shows_the_smart_conversion_by_default_and_releasing_restores() {
+    let mut i = ime();
+    i.typ(KONNICHIWA);
+    i.shift = true;
+    let edit = flow::preview_edit(Some(&i.engine), true);
+    flow::apply_edit(&mut i.view(), edit).unwrap();
+    i.check(KeyEvent::plain(Key::F(24)));
+    i.assert_doc("", Some("今日わ"));
+    // Nothing is converted underneath: Shift up shows the keys again.
+    assert!(i.engine.conversion().is_none());
+    i.shift = false;
+    let edit = flow::preview_edit(Some(&i.engine), false);
+    flow::apply_edit(&mut i.view(), edit).unwrap();
+    i.assert_doc("", Some(KONNICHIWA));
+    // Shift does not change a conversion that is on.
+    i.ctrl('j');
+    let before = i.app.composition();
+    i.shift = true;
+    let edit = flow::preview_edit(Some(&i.engine), true);
+    flow::apply_edit(&mut i.view(), edit).unwrap();
+    assert_eq!(i.app.composition(), before);
 }
 
 #[test]
