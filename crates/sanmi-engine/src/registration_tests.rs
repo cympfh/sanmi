@@ -149,7 +149,7 @@ fn backspace_and_empty_word() {
     type_str(&mut e, "aiu");
     e.handle_key(&ctrl('r'));
     type_str(&mut e, "ab");
-    e.handle_key(&key(Key::Space));
+    e.handle_key(&KeyEvent::new(Key::Space, Modifiers::shift()));
     assert_eq!(e.display(), "[登録] あいう：ab ");
     // Backspace without a piece being typed edits the word.
     e.handle_key(&key(Key::Backspace));

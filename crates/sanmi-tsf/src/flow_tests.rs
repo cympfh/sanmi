@@ -699,11 +699,7 @@ fn ctrl_e_offers_corrections_raw_first() {
 #[test]
 fn english_correction_only_covers_the_last_word_and_does_not_commit() {
     let mut i = ime();
-    i.typ("hello")
-        .key(Key::Space)
-        .typ("wrold")
-        .ctrl('e')
-        .key(Key::Down);
+    i.typ("hello ").typ("wrold").ctrl('e').key(Key::Down);
     i.assert_doc("hello ", Some("world"));
     // Typing on commits the selected word, like any conversion.
     i.typ("x");
@@ -1529,7 +1525,7 @@ fn escape_leaves_the_pick_then_the_composition() {
 #[test]
 fn a_colon_that_starts_no_name_is_plain_text() {
     let mut i = ime();
-    i.typ(":) 10:30 :");
+    i.typ(":) 10:30").shift_key(Key::Space).typ(":");
     i.key(Key::Enter);
     i.assert_doc(":) 10:30 :", None);
     assert!(!i.app.candidates_shown);
@@ -1580,8 +1576,119 @@ fn english_completion_lists_in_the_candidate_window_and_commits() {
     assert!(!i.app.candidates_shown);
     i.typ(" hel").key(Key::Tab);
     i.assert_doc("hel ", Some("hello"));
+    // Space moves to the next word (here the only one) and does not
+    // commit; Enter commits.
     i.key(Key::Space);
-    i.assert_doc("hel hello ", None);
+    i.assert_doc("hel ", Some("hello"));
+    i.key(Key::Enter);
+    i.assert_doc("hel hello", None);
+    // Shift+Space commits the word and a space.
+    i.typ("hel").key(Key::Tab).shift_key(Key::Space);
+    i.assert_doc("hel hellohello ", None);
+}
+
+/// Space on English is Ctrl+E, with the space owed: nothing is committed
+/// and no space is typed until the next key says whether a word follows.
+#[test]
+fn space_on_english_starts_the_ctrl_e_conversion() {
+    let mut i = ime();
+    i.typ("hello").key(Key::Space);
+    i.assert_doc("", Some("hello"));
+    assert_eq!(
+        i.engine.conversion_language(),
+        Some(sanmi_engine::Language::English)
+    );
+    i.key(Key::Enter);
+    i.assert_doc("hello", None);
+}
+
+#[test]
+fn a_word_after_english_and_space_gets_one_space() {
+    let mut i = ime();
+    i.typ("hello world").key(Key::Enter);
+    i.assert_doc("hello world", None);
+    // Digits and opening brackets start a word too.
+    let mut i = ime();
+    i.typ("hello 2 world (hello [world").key(Key::Enter);
+    i.assert_doc("hello 2 world (hello [world", None);
+    // English, then Japanese / Chinese: a space between them.
+    let mut i = ime();
+    i.typ("hello ").typ(KONNICHIWA).ctrl('j');
+    i.assert_doc("hello ", Some("今日わ"));
+    i.key(Key::Enter);
+    i.assert_doc("hello 今日わ", None);
+    let mut i = ime();
+    i.typ("hello nihao").ctrl('k').key(Key::Enter);
+    i.assert_doc("hello 你好", None);
+}
+
+#[test]
+fn punctuation_after_english_and_space_follows_the_word() {
+    for (typed, doc) in [
+        ("hello .", "hello."),
+        ("hello ,", "hello,"),
+        ("hello ?", "hello?"),
+        ("hello )", "hello)"),
+        ("hello \"", "hello\""),
+        ("hello '", "hello'"),
+    ] {
+        let mut i = ime();
+        i.typ(typed).key(Key::Enter);
+        i.assert_doc(doc, None);
+    }
+}
+
+#[test]
+fn enter_shift_space_and_escape_after_english_and_space() {
+    // Enter: the word, no space, no newline.
+    let mut i = ime();
+    i.typ("hello ").key(Key::Enter);
+    i.assert_doc("hello", None);
+    // Shift+Space: the word and one space.
+    let mut i = ime();
+    i.typ("hello ").shift_key(Key::Space);
+    i.assert_doc("hello ", None);
+    i.typ("world ").key(Key::Enter);
+    i.assert_doc("hello world", None);
+    // Escape: back to the typed keys.
+    let mut i = ime();
+    i.typ("hello ").key(Key::Escape);
+    i.assert_doc("", Some("hello"));
+    assert!(i.engine.conversion().is_none());
+    // Focus lost: the word, no space.
+    let mut i = ime();
+    i.typ("hello ").focus_lost();
+    i.assert_doc("hello", None);
+    // The application ends the composition: the word, no space.
+    let mut i = ime();
+    i.typ("hello ");
+    i.app_terminates();
+    i.assert_doc("hello", None);
+}
+
+#[test]
+fn a_ctrl_e_conversion_does_not_owe_a_space() {
+    let mut i = ime();
+    i.typ("hello").ctrl('e').typ("world").key(Key::Enter);
+    i.assert_doc("helloworld", None);
+}
+
+#[test]
+fn english_completion_list_space_is_the_same_conversion() {
+    let mut i = ime_with("[layout.japanese]\ntable = \"builtin:romaji\"\n");
+    // Nothing picked: Space is the Space-started English conversion.
+    i.typ("hel ");
+    i.assert_doc("", Some("hel"));
+    i.typ("lo").key(Key::Enter);
+    i.assert_doc("hel lo", None);
+    // Picked: Space moves on, Enter commits the word alone.
+    i.typ(" hel").key(Key::Tab).key(Key::Space);
+    i.assert_doc("hel lo ", Some("hello"));
+    i.key(Key::Enter);
+    i.assert_doc("hel lo hello", None);
+    // Shift+Space commits the picked word and a space.
+    i.typ(" hel").key(Key::Tab).shift_key(Key::Space);
+    i.assert_doc("hel lo hello hello ", None);
 }
 
 #[test]

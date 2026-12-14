@@ -789,7 +789,7 @@ impl Default for KeysSection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     /// Convert as whichever of Japanese / Chinese the keys read best as,
-    /// or commit them as English followed by a space. While converting:
+    /// or, for English, start the Ctrl+E conversion. While converting:
     /// next candidate (wraps around). With nothing typed: a space.
     SmartConvert,
     /// Convert as Japanese only. While converting: only the focused phrase
