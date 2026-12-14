@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::kbd_ui::KeyboardEditor;
 use eframe::egui::{self, Color32, RichText};
-use sanmi_engine::{DisplayMode, HintMode, JaPreset, ZhPreset};
+use sanmi_engine::{DisplayMode, HintMode, JaPreset, ShiftPreview, ZhPreset};
 use sanmi_settings::selfupdate::{self, Check, Latest};
 use sanmi_settings::{
     action_label, default_bindings, spec_from_capture, table_kind, Model, Mods, TableKind, ACTIONS,
@@ -641,9 +641,26 @@ impl App {
             "打ったまま (アルファベット)",
         );
         ui.radio_value(&mut self.model.display_default, DisplayMode::Kana, "かな");
-        ui.checkbox(
+        ui.label("Shift を押している間");
+        ui.radio_value(
             &mut self.model.shift_preview,
-            "Shift を押している間だけ反対の表示にする (アルファベットならかなを見せる)",
+            ShiftPreview::Raw,
+            "英字を見せる",
+        );
+        ui.radio_value(
+            &mut self.model.shift_preview,
+            ShiftPreview::Kana,
+            "かなを見せる",
+        );
+        ui.radio_value(
+            &mut self.model.shift_preview,
+            ShiftPreview::Convert,
+            "スマート変換を見せる",
+        );
+        ui.radio_value(
+            &mut self.model.shift_preview,
+            ShiftPreview::Off,
+            "何もしない",
         );
         ui.add_space(8.0);
         ui.label(RichText::new("未確定のあいだ、小さな窓で第1候補を見せる").strong());

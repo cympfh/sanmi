@@ -6,6 +6,19 @@
 
 ## [未リリース]
 
+## [0.20.0] - 2026-12-14
+
+### 変更
+
+- Shift を押しているあいだの表示を選べるようにした。設定 `shift_preview` は `"convert"`（初期値）/ `"raw"` / `"kana"` / `"off"`。設定画面の「入力中の表示」に「Shift を押している間」（英字を見せる / かなを見せる / スマート変換を見せる / 何もしない）を足した（古いチェックボックスは置き換え）。
+  - `convert`: Space が最初に出す変換結果（中国語モードなら拼音の変換結果）を表示する。表示のためだけに計算し、エンジンの状態は変えない。Shift を離すとふつうの表示に戻る。
+  - 古い設定は読めるまま: `shift_preview = true` は `"convert"`、`false` は `"off"`、`shift_preview_raw = false` は `"kana"`。ファイルは書き換えない（設定画面で保存したときだけ `shift_preview` を書き、`shift_preview_raw` を消す）。
+  - 変換中と、候補の一覧（`:name`、英単語の補完）が出ているあいだは、これまでどおり Shift を押しても表示は変わらない。
+- Shift+Enter は、いま表示しているもの（Shift のプレビュー）をそのまま確定する。初期値で `commit = ["Enter", "Shift+Enter"]`、`commit_english = []`。以前は、かなや変換結果を表示しているのに、打ったキーのまま確定していた。
+  - `commit_english`（打ったキーのまま確定）はアクションとして残る。自分で割り当てた設定は今までどおり動く。
+  - 古い初期値をそのまま写した設定ファイル（`commit = ["Enter"]` と `commit_english = ["Shift+Enter"]` の組）は、読むときだけ新しい初期値として扱う。
+  - 変換中の Shift+Enter は、表示している変換結果を確定する。
+
 ## [0.19.0] - 2026-12-12
 
 ### 追加
@@ -282,7 +295,8 @@
 - **追加辞書.** SudachiDict から Mozc にない名詞を約 26 万語足します。月に一度の自動確認と、設定画面の「辞書を更新」があります。
 - **テスト.** エンジンと TSF のモック文書テスト、実機のスモークテスト、失敗時の巻き戻しがあります。
 
-[未リリース]: https://github.com/cympfh/sanmi/compare/v0.19.0...HEAD
+[未リリース]: https://github.com/cympfh/sanmi/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/cympfh/sanmi/releases/tag/v0.20.0
 [0.19.0]: https://github.com/cympfh/sanmi/releases/tag/v0.19.0
 [0.18.1]: https://github.com/cympfh/sanmi/releases/tag/v0.18.1
 [0.18.0]: https://github.com/cympfh/sanmi/releases/tag/v0.18.0

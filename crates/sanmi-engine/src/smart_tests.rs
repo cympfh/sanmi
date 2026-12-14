@@ -427,8 +427,8 @@ fn shift_space_is_always_a_space() {
     assert_eq!(
         e.handle_key(&shift(Key::Space)),
         Response::Commit {
-            // Shift shows the kana reading; what is shown is committed.
-            text: "かな ".into()
+            // Shift shows the smart conversion; what is shown is committed.
+            text: "仮名 ".into()
         }
     );
     typed(&mut e, "kana");

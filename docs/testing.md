@@ -63,7 +63,7 @@ PR #13 の動き（ヒントを合成の文字列に書き込む）を `flow.rs`
 | 半角カタカナ | `hgnlsksma` Ctrl+O Enter | `ｺﾝﾆﾁﾜ` |
 | カタカナから英語 | `hgnlsksma` Ctrl+I Ctrl+E Enter | 打ちかけで `コンニチワ`、確定は `hgnlsksma` |
 | 英語のつづり補正 | `teh` Ctrl+E Enter、`teh` Ctrl+E Ctrl+E Enter | `teh`（打った綴りが既定）と `the`（2回目の Ctrl+E で補正候補） |
-| Shift+Enter | `nihao` Shift+Enter | `nihao` |
+| Shift+Enter | `hgnlsksma` Shift+Enter（`shift_preview` の各値） | Shift のプレビューが表示していたもの（`convert` なら変換結果、`kana` ならかな、`raw` ・`off` なら打ったキー） |
 | Backspace と Esc | `abcd` BS BS `x` Enter、`zzz` Esc `ok` Enter | `abx` と `ok` |
 | 単語の登録 | `hgnlsksma` Ctrl+R `abc` Enter Enter | 打ちかけで `[登録]` から始まる行、1回目の Enter のあとも登録中、確定は `abc` だけ |
 | 登録した単語 | `hgnlsksma` Ctrl+J Enter | `abc`（いま登録した単語が第1候補） |

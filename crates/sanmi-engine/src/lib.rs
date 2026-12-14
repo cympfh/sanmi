@@ -41,12 +41,16 @@ mod segment_language_tests;
 #[cfg(test)]
 mod segmentation_tests;
 #[cfg(test)]
+mod shift_preview_tests;
+#[cfg(test)]
 mod smart_tests;
 
 #[cfg(test)]
 mod bracket_pair_tests;
 
-pub use config::{Action, Bindings, Config, ConfigError, DisplayMode, HintMode};
+pub use config::{
+    Action, Bindings, Config, ConfigError, DisplayMode, HintMode, ShiftPreview, ShiftPreviewSetting,
+};
 pub use convert::Candidate;
 pub use dict::Dictionary;
 pub use en::EnDictionary;
