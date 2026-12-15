@@ -103,12 +103,22 @@ pub struct SmartConvertSection {
     /// on its own.
     #[serde(default = "default_mode_bias")]
     pub mode_bias: f32,
+    /// A space before an English word that follows Japanese or Chinese
+    /// text sanmi just committed (the English conversion of Space / Ctrl+E).
+    #[serde(default = "default_true")]
+    pub space_cjk_to_en: bool,
+    /// A space before the Japanese / Chinese typed right after an English
+    /// word that Space ended.
+    #[serde(default = "default_true")]
+    pub space_en_to_cjk: bool,
 }
 
 impl Default for SmartConvertSection {
     fn default() -> Self {
         SmartConvertSection {
             mode_bias: default_mode_bias(),
+            space_cjk_to_en: true,
+            space_en_to_cjk: true,
         }
     }
 }
@@ -1010,6 +1020,10 @@ pub struct Config {
     pub en_completion: bool,
     /// `[smart_convert] mode_bias`.
     pub smart_mode_bias: f32,
+    /// `[smart_convert] space_cjk_to_en`.
+    pub space_cjk_to_en: bool,
+    /// `[smart_convert] space_en_to_cjk`.
+    pub space_en_to_cjk: bool,
     /// `[keys] toggle_ime`: the keys that turn the IME on and off. Not part
     /// of [`Bindings`]: the text service handles them before the engine.
     pub toggle_ime: Vec<KeySpec>,
@@ -1224,6 +1238,8 @@ impl Config {
             } else {
                 crate::smart::DEFAULT_MODE_BIAS
             },
+            space_cjk_to_en: file.smart_convert.space_cjk_to_en,
+            space_en_to_cjk: file.smart_convert.space_en_to_cjk,
             toggle_ime,
             toggle_ime_label: file.keys.toggle_ime.first().cloned(),
         })
@@ -1386,6 +1402,22 @@ mod tests {
             Config::from_toml_str("[smart_convert]\nmode_bias = 0.5\n", Path::new(".")).unwrap();
         assert_eq!(c.smart_mode_bias, 0.5);
         assert!(Config::from_toml_str("[smart_convert]\nnope = 1\n", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn the_cjk_english_spaces_are_on_by_default_and_configurable() {
+        let c = Config::default();
+        assert!(c.space_cjk_to_en && c.space_en_to_cjk);
+        // Old files without the keys: on.
+        let c =
+            Config::from_toml_str("[smart_convert]\nmode_bias = 1.0\n", Path::new(".")).unwrap();
+        assert!(c.space_cjk_to_en && c.space_en_to_cjk);
+        let c = Config::from_toml_str("[smart_convert]\nspace_cjk_to_en = false\n", Path::new("."))
+            .unwrap();
+        assert!(!c.space_cjk_to_en && c.space_en_to_cjk);
+        let c = Config::from_toml_str("[smart_convert]\nspace_en_to_cjk = false\n", Path::new("."))
+            .unwrap();
+        assert!(c.space_cjk_to_en && !c.space_en_to_cjk);
     }
 
     #[test]

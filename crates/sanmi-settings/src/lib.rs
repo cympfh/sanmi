@@ -218,6 +218,10 @@ pub struct Model {
     pub emoji_shortcode: bool,
     /// `[english] completion`.
     pub en_completion: bool,
+    /// `[smart_convert] space_cjk_to_en`.
+    pub space_cjk_to_en: bool,
+    /// `[smart_convert] space_en_to_cjk`.
+    pub space_en_to_cjk: bool,
     /// `[dict] sanmi_dict`.
     pub sanmi_dict: bool,
     /// `[ui] toggle_indicator`.
@@ -292,6 +296,8 @@ impl Model {
             emoji_kana: file.emoji.kana,
             emoji_shortcode: file.emoji.shortcode,
             en_completion: file.english.completion,
+            space_cjk_to_en: file.smart_convert.space_cjk_to_en,
+            space_en_to_cjk: file.smart_convert.space_en_to_cjk,
             sanmi_dict: file.dict.sanmi_dict,
             toggle_indicator: file.ui.toggle_indicator,
             toggle_indicator_ms: file.ui.toggle_indicator_ms,
@@ -569,6 +575,14 @@ pub fn apply(doc_text: &str, old: &Model, new: &Model) -> Result<String, Error> 
     if old.en_completion != new.en_completion {
         let t = table_at(&mut doc, &["english"])?;
         set_value(t, "completion", Value::from(new.en_completion));
+    }
+    if old.space_cjk_to_en != new.space_cjk_to_en {
+        let t = table_at(&mut doc, &["smart_convert"])?;
+        set_value(t, "space_cjk_to_en", Value::from(new.space_cjk_to_en));
+    }
+    if old.space_en_to_cjk != new.space_en_to_cjk {
+        let t = table_at(&mut doc, &["smart_convert"])?;
+        set_value(t, "space_en_to_cjk", Value::from(new.space_en_to_cjk));
     }
     if old.sanmi_dict != new.sanmi_dict {
         let t = table_at(&mut doc, &["dict"])?;
@@ -1321,6 +1335,32 @@ mod tests {
         assert!(!Model::from_toml(&out).unwrap().en_completion);
         let out = apply(DEFAULT_TOML, &old, &new).unwrap();
         assert!(!Model::from_toml(&out).unwrap().en_completion);
+    }
+
+    #[test]
+    fn writes_the_space_toggles() {
+        let old = Model::defaults();
+        assert!(old.space_cjk_to_en && old.space_en_to_cjk);
+        // Old files without the keys: both on.
+        let m = Model::from_toml("[smart_convert]\nmode_bias = 1.0\n").unwrap();
+        assert!(m.space_cjk_to_en && m.space_en_to_cjk);
+        let mut new = old.clone();
+        new.space_cjk_to_en = false;
+        let out = apply("", &old, &new).unwrap();
+        assert!(
+            out.contains("[smart_convert]") && out.contains("space_cjk_to_en = false"),
+            "{out}"
+        );
+        assert!(!out.contains("space_en_to_cjk"), "{out}");
+        let m = Model::from_toml(&out).unwrap();
+        assert!(!m.space_cjk_to_en && m.space_en_to_cjk);
+        let mut new = old.clone();
+        new.space_en_to_cjk = false;
+        let out = apply(DEFAULT_TOML, &old, &new).unwrap();
+        let m = Model::from_toml(&out).unwrap();
+        assert!(m.space_cjk_to_en && !m.space_en_to_cjk);
+        // Nothing changed: nothing written.
+        assert_eq!(apply("", &old, &old).unwrap(), "");
     }
 
     #[test]

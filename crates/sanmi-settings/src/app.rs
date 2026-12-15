@@ -928,6 +928,8 @@ impl App {
         ui.add_space(10.0);
         ui.label(RichText::new("英語").strong());
         ui.checkbox(&mut self.model.en_completion, "単語の補完");
+        ui.checkbox(&mut self.model.space_cjk_to_en, "和/中→英で空白");
+        ui.checkbox(&mut self.model.space_en_to_cjk, "英→和/中で空白");
     }
 
     fn learning_ui(&mut self, ui: &mut egui::Ui) {

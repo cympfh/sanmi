@@ -44,6 +44,8 @@ mod segmentation_tests;
 mod shift_preview_tests;
 #[cfg(test)]
 mod smart_tests;
+#[cfg(test)]
+mod space_between_tests;
 
 #[cfg(test)]
 mod bracket_pair_tests;

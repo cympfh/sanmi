@@ -309,15 +309,26 @@ impl TextService_Impl {
         let Some(ev) = keyconv::translate(wparam, lparam) else {
             return false;
         };
-        let st = self.state.borrow();
-        let Some(engine) = st.engine.as_ref() else {
-            return false;
+        let eaten = {
+            let st = self.state.borrow();
+            let Some(engine) = st.engine.as_ref() else {
+                return false;
+            };
+            match flow::route_key(engine, !st.closed, &ev) {
+                flow::KeyRoute::Toggle => true,
+                flow::KeyRoute::Application => false,
+                flow::KeyRoute::Engine => engine.test_key(&ev),
+            }
         };
-        match flow::route_key(engine, !st.closed, &ev) {
-            flow::KeyRoute::Toggle => true,
-            flow::KeyRoute::Application => false,
-            flow::KeyRoute::Engine => engine.test_key(&ev),
+        if !eaten {
+            // The application gets the key (arrows, Enter, Backspace, its
+            // own typing): the text before the caret is no longer what
+            // sanmi last committed.
+            if let Some(e) = self.state.borrow_mut().engine.as_mut() {
+                e.forget_context();
+            }
         }
+        eaten
     }
 
     fn key_down(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
@@ -625,6 +636,11 @@ impl TextService_Impl {
     fn finish_composition(&self) {
         self.hide_candidates();
         self.hide_hints();
+        // Focus, context or IME on/off changed: the text before the caret
+        // is someone else's.
+        if let Some(e) = self.state.borrow_mut().engine.as_mut() {
+            e.forget_context();
+        }
         if self.state.borrow().composition.is_none() {
             if let Some(e) = self.state.borrow_mut().engine.as_mut() {
                 e.reset();
