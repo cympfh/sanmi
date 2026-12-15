@@ -95,6 +95,14 @@ sanmi_dict = true
 # clearly read as another one. 0 judges every word on its own.
 [smart_convert]
 mode_bias = 2.0
+# A space between English and Japanese / Chinese, typed for you.
+# space_cjk_to_en: before an English word (the English conversion of Space or
+#   Ctrl+E) that comes right after Japanese or Chinese text sanmi committed
+#   (not after punctuation, a closing bracket or a space).
+# space_en_to_cjk: before the Japanese or Chinese typed right after an English
+#   word that Space ended. The space between two English words is always typed.
+space_cjk_to_en = true
+space_en_to_cjk = true
 
 # User dictionary: words you register (Ctrl+R while typing, or the
 # settings screen) are kept in %APPDATA%\sanmi\user_dict.tsv. They always

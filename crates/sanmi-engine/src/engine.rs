@@ -194,6 +194,16 @@ pub struct Engine {
     used_lang: Option<Language>,
     /// `[smart_convert] mode_bias`.
     smart_mode_bias: f32,
+    /// `[smart_convert] space_cjk_to_en`.
+    space_cjk_to_en: bool,
+    /// `[smart_convert] space_en_to_cjk`.
+    space_en_to_cjk: bool,
+    /// The last character sanmi committed to the document, while nothing
+    /// else has changed it (see [`Engine::forget_context`]).
+    prev_tail: Option<char>,
+    /// `space_en_to_cjk` is off and a space is owed before the next word
+    /// if it turns out not to be Japanese / Chinese.
+    owed_space: bool,
     /// Registrations in progress, innermost last (Ctrl+R; see
     /// [`Registration`]).
     reg: Vec<Registration>,
@@ -548,6 +558,10 @@ impl Engine {
             mode: Language::Japanese,
             used_lang: None,
             smart_mode_bias: config.smart_mode_bias,
+            space_cjk_to_en: config.space_cjk_to_en,
+            space_en_to_cjk: config.space_en_to_cjk,
+            prev_tail: None,
+            owed_space: false,
             reg: Vec::new(),
         }
     }
@@ -866,6 +880,8 @@ impl Engine {
         self.popup_cache.borrow_mut().take();
         self.sc_sel = None;
         self.smart_mode_bias = config.smart_mode_bias;
+        self.space_cjk_to_en = config.space_cjk_to_en;
+        self.space_en_to_cjk = config.space_en_to_cjk;
         self.hint_cache.borrow_mut().take();
     }
 
@@ -946,6 +962,49 @@ impl Engine {
     pub fn reset(&mut self) {
         self.clear_input();
         self.reg.clear();
+    }
+
+    /// Forgets what sanmi last committed: the document may have changed
+    /// under it (arrow keys, Enter as a newline, Backspace, typing by the
+    /// application, a focus or context change). The spaces between English
+    /// and Japanese / Chinese depend on it.
+    pub fn forget_context(&mut self) {
+        self.prev_tail = None;
+        self.owed_space = false;
+    }
+
+    /// The text just before the caret ends with: the registration's word
+    /// so far, else the last commit.
+    fn tail_char(&self) -> Option<char> {
+        match self.reg.last() {
+            Some(r) => r.word.chars().last(),
+            None => self.prev_tail,
+        }
+    }
+
+    /// `text` (committed by a step) with the spaces between English and
+    /// Japanese / Chinese. `english_conversion`: it is what an English
+    /// conversion showed; `owed`: a space was owed before this word (see
+    /// `owed_space`).
+    fn spaced(&self, text: String, english_conversion: bool, owed: bool) -> String {
+        let Some(first) = text.chars().next() else {
+            return text;
+        };
+        let word = !is_cjk(first) && (first.is_alphanumeric() || matches!(first, '(' | '[' | '{'));
+        let lead = if owed {
+            // The space after English; Japanese / Chinese goes without.
+            !is_cjk(first)
+        } else {
+            english_conversion
+                && self.space_cjk_to_en
+                && word
+                && self.tail_char().is_some_and(is_cjk)
+        };
+        if lead {
+            format!(" {text}")
+        } else {
+            text
+        }
     }
 
     /// Drops the keys and conversion being typed (inside a registration:
@@ -1725,17 +1784,47 @@ impl Engine {
     pub fn handle_key(&mut self, ev: &KeyEvent) -> Response {
         self.used_lang = None;
         self.shift_key = ev.mods.shift;
-        if !self.reg.is_empty() {
-            return self.registration_key(ev);
-        }
-        let Some(step) = self.classify(ev) else {
-            return Response::NotHandled;
+        let r = if !self.reg.is_empty() {
+            self.registration_key(ev)
+        } else if let Some(step) = self.classify(ev) {
+            self.run_step(step)
+        } else {
+            Response::NotHandled
         };
-        self.run_step(step)
+        match &r {
+            // The application gets the key and changes the document.
+            Response::NotHandled => self.forget_context(),
+            Response::Commit { text } | Response::CommitAndUpdate { text, .. } => {
+                if let Some(c) = text.chars().last() {
+                    self.prev_tail = Some(c);
+                }
+            }
+            _ => {}
+        }
+        r
     }
 
     fn run_step(&mut self, step: Step) -> Response {
+        let english_conversion = self
+            .conv
+            .as_ref()
+            .is_some_and(|c| c.language == Language::English);
+        let owed = std::mem::take(&mut self.owed_space);
         let r = self.run_step_inner(step);
+        let r = match r {
+            Response::Commit { text } => Response::Commit {
+                text: self.spaced(text, english_conversion, owed),
+            },
+            Response::CommitAndUpdate { text, display } => Response::CommitAndUpdate {
+                text: self.spaced(text, english_conversion, owed),
+                display,
+            },
+            other => {
+                // Still typing the word the space is owed before.
+                self.owed_space |= owed && !self.comp.is_empty();
+                other
+            }
+        };
         if let Some(c) = &self.conv {
             self.mode = c.language;
         }
@@ -1779,7 +1868,13 @@ impl Engine {
                 let conv = self.conv.take().expect("a Space-started conversion");
                 let mut text = conv.text();
                 if self.continues_after_space(c) {
-                    text.push(' ');
+                    if self.space_en_to_cjk {
+                        text.push(' ');
+                    } else {
+                        // Typed later, unless the word turns out Japanese
+                        // or Chinese.
+                        self.owed_space = true;
+                    }
                 }
                 self.clear_input();
                 self.comp.push(c);
@@ -2876,7 +2971,12 @@ impl Engine {
                     // in registration (SKK: Enter on a conversion is not
                     // the Enter that registers the word).
                     self.learn_now();
+                    let english = self
+                        .conv
+                        .as_ref()
+                        .is_some_and(|c| c.language == Language::English);
                     let text = self.finish_text(self.shift_key);
+                    let text = self.spaced(text, english, false);
                     self.current_registration().word.push_str(&text);
                     self.clear_input();
                     return self.update();
@@ -3402,6 +3502,32 @@ enum Step {
 /// space.
 fn is_input_char(c: char) -> bool {
     c.is_ascii_graphic()
+}
+
+#[cfg(test)]
+pub(crate) fn is_cjk_for_tests(c: char) -> bool {
+    is_cjk(c)
+}
+
+/// Whether `c` is Japanese or Chinese text (kana, kanji / hanzi, bopomofo,
+/// halfwidth katakana, the iteration and ideographic zero marks): the
+/// characters English is separated from by a space. CJK punctuation and
+/// brackets are not.
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{3041}'..='\u{3096}'   // hiragana
+        | '\u{309D}'..='\u{309F}'
+        | '\u{30A1}'..='\u{30FA}' // katakana (with the long vowel mark)
+        | '\u{30FC}'..='\u{30FF}'
+        | '\u{31F0}'..='\u{31FF}' // katakana extensions
+        | '\u{3105}'..='\u{312F}' // bopomofo
+        | '\u{3005}'..='\u{3007}' // 々 〆 〇
+        | '\u{3400}'..='\u{4DBF}' // CJK extension A
+        | '\u{4E00}'..='\u{9FFF}' // CJK unified ideographs
+        | '\u{F900}'..='\u{FAFF}' // compatibility ideographs
+        | '\u{FF66}'..='\u{FF9F}' // halfwidth katakana
+        | '\u{20000}'..='\u{3134F}' // CJK extensions B and later
+    )
 }
 
 #[cfg(test)]

@@ -140,6 +140,8 @@ cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict 
 
 スマート変換（Space）の言語の判定は `smart_tests.rs` で、実際の辞書で測った特徴量を使って確かめる（`nihao` は最後に使った言語に従う、`zhongguo` は日本語のあとでも中国語、`konnichiha` は中国語のあとでも日本語、`hello` はいつも英語、など）。実際の辞書での判定は、辞書を作ったあとで次のように確かめる（Windows の CI でも走る）。
 
+英語と日本語・中国語のあいだの空白は `space_between_tests.rs`（エンジン）と `flow_tests.rs`（文書まで）で確かめる。日本語・中国語を確定したあとの英語に空白が付くこと（Enter・次のキー・Shift+Space・Ctrl+E）、句読点・閉じ括弧・空白のあとと、Enter で打ったままの確定、日本語・中国語の判定、候補の一覧で選んだ単語には付かないこと、アプリが受け取るキー（矢印・Backspace・改行・空白）とフォーカスの変更で直前の確定を忘れること、`space_cjk_to_en` と `space_en_to_cjk` のオン・オフ（オフのとき英単語どうしの空白は残ること）、登録の中の扱い、`is_cjk` の文字の範囲を扱う。
+
 ```
 cargo run --release -p sanmi-engine --example smart_eval -- target/dict tests/smart_eval.tsv -v
 ```

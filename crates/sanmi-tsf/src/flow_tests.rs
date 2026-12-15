@@ -236,6 +236,7 @@ impl Ime {
                     self.problems
                         .push(format!("{ev:?}: composing while the IME is off"));
                 }
+                self.engine.forget_context();
                 self.app.receive(&ev);
                 return self;
             }
@@ -256,6 +257,8 @@ impl Ime {
                 self.problems
                     .push(format!("{ev:?} reached the application while composing"));
             }
+            // service.rs `test_key`: the application's key.
+            self.engine.forget_context();
             self.app.receive(&ev);
             return self.after(ev);
         }
@@ -345,6 +348,8 @@ impl Ime {
 
     /// Focus moves away: `OnSetFocus` -> `finish_composition`.
     fn focus_lost(&mut self) -> &mut Self {
+        // service.rs `finish_composition`.
+        self.engine.forget_context();
         let mut view = self.view();
         view.hide_candidates();
         view.hide_hints();
@@ -1664,6 +1669,73 @@ fn enter_shift_space_and_escape_after_english_and_space() {
     i.typ("hello ");
     i.app_terminates();
     i.assert_doc("hello", None);
+}
+
+#[test]
+fn english_after_japanese_gets_a_space() {
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('j').key(Key::Enter);
+    i.assert_doc("今日わ", None);
+    i.typ("hello ").key(Key::Enter);
+    i.assert_doc("今日わ hello", None);
+    // And Japanese right after English gets one too (v0.20.1).
+    i.typ(" nihao").ctrl('k').key(Key::Enter);
+    i.assert_doc("今日わ hello 你好", None);
+    // Typing on commits the word and starts the next one.
+    let mut i = ime();
+    i.typ(KONNICHIWA).ctrl('j').key(Key::Enter);
+    i.typ("hello world").key(Key::Enter);
+    i.assert_doc("今日わ hello world", None);
+}
+
+#[test]
+fn moving_the_caret_or_changing_focus_forgets_the_japanese_before_it() {
+    for how in [
+        "left",
+        "backspace",
+        "newline",
+        "space",
+        "focus",
+        "ime off and on",
+    ] {
+        let mut i = ime();
+        i.typ(KONNICHIWA).ctrl('j').key(Key::Enter);
+        match how {
+            "left" => i.key(Key::Left),
+            "backspace" => i.key(Key::Backspace),
+            "newline" => i.key(Key::Enter),
+            "space" => i.key(Key::Space),
+            "focus" => i.focus_lost(),
+            _ => i.set_open(false).set_open(true),
+        };
+        i.typ("hello ").key(Key::Enter);
+        let text: String = i.app.text.iter().collect();
+        assert!(text.ends_with("hello"), "{how}: {text:?}");
+        assert!(
+            !text.ends_with(" hello") || how == "space",
+            "{how}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn the_space_toggles_are_in_the_config() {
+    let mut i = ime_with(&format!(
+        "[smart_convert]\nspace_cjk_to_en = false\n{GOGYO}"
+    ));
+    i.typ(KONNICHIWA).ctrl('j').key(Key::Enter);
+    i.typ("hello ").key(Key::Enter);
+    i.assert_doc("今日わhello", None);
+    let mut i = ime_with(&format!(
+        "[smart_convert]\nspace_en_to_cjk = false\n{GOGYO}"
+    ));
+    i.typ("hello ").typ("nihao").ctrl('k').key(Key::Enter);
+    i.assert_doc("hello你好", None);
+    let mut i = ime_with(&format!(
+        "[smart_convert]\nspace_en_to_cjk = false\n{GOGYO}"
+    ));
+    i.typ("hello world ").key(Key::Enter);
+    i.assert_doc("hello world", None);
 }
 
 #[test]
