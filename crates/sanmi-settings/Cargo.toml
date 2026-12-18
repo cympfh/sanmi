@@ -24,7 +24,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # explicitly; without it, Ctrl+C / Ctrl+X / Ctrl+V do nothing in text fields.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 rfd = { version = "0.18", default-features = false }
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_Urlmon"] }
+# WinHttp reports the status code and headers (URLDownloadToFileW does not)
+# and can send User-Agent. Used for the update check, the release download
+# and dictionary updates.
+windows = { version = "0.101", features = ["Win32_Networking_WinHttp"] }
 
 [build-dependencies]
 embed-resource = "3"
