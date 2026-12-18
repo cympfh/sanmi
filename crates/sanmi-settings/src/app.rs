@@ -1586,11 +1586,12 @@ fn update_dir() -> PathBuf {
 /// Asks GitHub for the newest release.
 fn check_latest() -> Result<Check, String> {
     let dir = update_dir();
-    std::fs::create_dir_all(&dir).map_err(|_| "確認できません".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|_| selfupdate::FetchError::Save.check_message())?;
     let file = dir.join("latest.json");
     let _ = std::fs::remove_file(&file);
-    download(selfupdate::LATEST_URL, &file).map_err(|_| "確認できません".to_string())?;
-    let json = std::fs::read_to_string(&file).map_err(|_| "確認できません".to_string())?;
+    download(selfupdate::LATEST_URL, &file).map_err(selfupdate::FetchError::check_message)?;
+    let json =
+        std::fs::read_to_string(&file).map_err(|_| selfupdate::FetchError::Save.check_message())?;
     let _ = std::fs::remove_file(&file);
     selfupdate::check_from_json(VERSION, &json)
 }
@@ -1606,8 +1607,8 @@ fn run_self_update(latest: &Latest, step: &dyn Fn(&'static str)) -> Result<(), S
     std::fs::create_dir_all(&work).map_err(|_| "準備できません".to_string())?;
     let zip = work.join(latest.zip_name());
     let sum = work.join(format!("{}.sha256", latest.zip_name()));
-    download(&latest.sha256_url, &sum).map_err(|_| "ダウンロードできません".to_string())?;
-    download(&latest.zip_url, &zip).map_err(|_| "ダウンロードできません".to_string())?;
+    download(&latest.sha256_url, &sum).map_err(selfupdate::FetchError::download_message)?;
+    download(&latest.zip_url, &zip).map_err(selfupdate::FetchError::download_message)?;
     step("検証中");
     let text = std::fs::read_to_string(&sum).map_err(|_| "ハッシュを読めません".to_string())?;
     selfupdate::verify_zip(&zip, &text)?;
@@ -1647,26 +1648,210 @@ fn run_self_update(latest: &Latest, step: &dyn Fn(&'static str)) -> Result<(), S
     Err("インストールが終わりません".into())
 }
 
-/// Downloads `url` to `dest` (system proxy and certificates). A query
-/// string keeps a cached copy from being returned.
-fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
-    use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::System::Com::Urlmon::URLDownloadToFileW;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let u = HSTRING::from(format!("{url}?t={stamp}"));
-    let d = HSTRING::from(dest.as_os_str());
-    unsafe {
-        URLDownloadToFileW(
-            None::<&windows::core::IUnknown>,
-            PCWSTR(u.as_ptr()),
-            PCWSTR(d.as_ptr()),
+/// Downloads `url` to `dest` with WinHTTP (system proxy and certificates).
+///
+/// `User-Agent` is `sanmi/<version>`. Redirects are followed, which is how
+/// a GitHub release asset moves to `objects.githubusercontent.com`. A query
+/// string is not appended: a signed redirect target must be requested as
+/// sent. Cache busting is `WINHTTP_FLAG_REFRESH` and `Cache-Control: no-cache`.
+/// Dictionary updates (`update_one`) use this same function.
+fn download(url: &str, dest: &std::path::Path) -> Result<(), selfupdate::FetchError> {
+    use std::ffi::c_void;
+    use std::io::Write;
+
+    use selfupdate::FetchError;
+    use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest, WinHttpSetOption, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_REFRESH,
+        WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTP, WINHTTP_INTERNET_SCHEME_HTTPS,
+        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    /// Closes WinHTTP handles in reverse order of creation.
+    struct Handles(Vec<*mut c_void>);
+    impl Drop for Handles {
+        fn drop(&mut self) {
+            for h in self.0.drain(..).rev() {
+                unsafe {
+                    let _ = WinHttpCloseHandle(h);
+                }
+            }
+        }
+    }
+    impl Handles {
+        fn push(&mut self, h: *mut c_void) -> Result<*mut c_void, FetchError> {
+            if h.is_null() {
+                Err(FetchError::Network)
+            } else {
+                self.0.push(h);
+                Ok(h)
+            }
+        }
+    }
+
+    /// Copies `len` UTF-16 units that `WinHttpCrackUrl` pointed at inside
+    /// the URL buffer. The pointer is not terminated.
+    fn copy_units(ptr: PWSTR, len: u32) -> Vec<u16> {
+        let n = len as usize;
+        if n == 0 || ptr.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: `WinHttpCrackUrl` set `ptr` to `n` units of the URL we passed.
+        unsafe { std::slice::from_raw_parts(ptr.0, n).to_vec() }
+    }
+
+    let agent = HSTRING::from(format!("sanmi/{VERSION}"));
+    let mut handles = Handles(Vec::new());
+    // Automatic proxy (WPAD and the per-user setting) needs Windows 8.1 or
+    // newer. When that flag is rejected, the static default proxy still applies.
+    let session = unsafe {
+        let h = WinHttpOpen(
+            PCWSTR(agent.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
             0,
-            None::<&windows::Win32::System::Com::IBindStatusCallback>,
+        );
+        if h.is_null() {
+            WinHttpOpen(
+                PCWSTR(agent.as_ptr()),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        } else {
+            h
+        }
+    };
+    let session = handles.push(session)?;
+
+    let wide: Vec<u16> = url.encode_utf16().collect();
+    let mut parts = URL_COMPONENTS {
+        dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
+        ..URL_COMPONENTS::default()
+    };
+    unsafe { WinHttpCrackUrl(&wide, 0, &mut parts) }.map_err(|_| FetchError::Network)?;
+    let https = parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
+    if !https && parts.nScheme != WINHTTP_INTERNET_SCHEME_HTTP {
+        return Err(FetchError::Network);
+    }
+    let mut host = copy_units(parts.lpszHostName, parts.dwHostNameLength);
+    if host.is_empty() {
+        return Err(FetchError::Network);
+    }
+    host.push(0);
+    let mut object = copy_units(parts.lpszUrlPath, parts.dwUrlPathLength);
+    if object.is_empty() {
+        object.push(u16::from(b'/'));
+    }
+    object.extend(copy_units(parts.lpszExtraInfo, parts.dwExtraInfoLength));
+    object.push(0);
+
+    let connect =
+        handles.push(unsafe { WinHttpConnect(session, PCWSTR(host.as_ptr()), parts.nPort, 0) })?;
+    let mut flags = WINHTTP_FLAG_REFRESH;
+    if https {
+        flags |= WINHTTP_FLAG_SECURE;
+    }
+    let request = handles.push(unsafe {
+        WinHttpOpenRequest(
+            connect,
+            w!("GET"),
+            PCWSTR(object.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        )
+    })?;
+    // Release assets redirect to objects.githubusercontent.com. ALWAYS follows
+    // that chain; the default already allows https → https.
+    let policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS.to_ne_bytes();
+    let _ = unsafe {
+        WinHttpSetOption(
+            Some(request.cast_const()),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy),
+        )
+    };
+    let cache_control: Vec<u16> = "Cache-Control: no-cache\r\n".encode_utf16().collect();
+    unsafe { WinHttpAddRequestHeaders(request, &cache_control, WINHTTP_ADDREQ_FLAG_ADD) }
+        .map_err(|_| FetchError::Network)?;
+    unsafe { WinHttpSendRequest(request, None, None, 0, 0, 0) }.map_err(|_| FetchError::Network)?;
+    unsafe { WinHttpReceiveResponse(request, std::ptr::null_mut()) }
+        .map_err(|_| FetchError::Network)?;
+
+    let mut status = 0u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    let mut index = 0u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut status).cast()),
+            &mut bytes,
+            &mut index,
         )
     }
-    .map_err(|e| format!("ダウンロードできませんでした ({})", e.message()))
+    .map_err(|_| FetchError::Network)?;
+    let status = u16::try_from(status).map_err(|_| FetchError::Network)?;
+    let remaining = header_value(request, "X-RateLimit-Remaining");
+    selfupdate::classify_http(status, remaining.as_deref())?;
+
+    let mut file = std::fs::File::create(dest).map_err(|_| FetchError::Save)?;
+    let written = (|| -> Result<(), FetchError> {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            let mut n = 0u32;
+            unsafe { WinHttpReadData(request, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) }
+                .map_err(|_| FetchError::Network)?;
+            if n == 0 {
+                break;
+            }
+            let n = n as usize;
+            if n > buf.len() {
+                return Err(FetchError::Network);
+            }
+            file.write_all(&buf[..n]).map_err(|_| FetchError::Save)?;
+        }
+        file.flush().map_err(|_| FetchError::Save)
+    })();
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    written
+}
+
+/// `X-RateLimit-Remaining` when the response carries it.
+fn header_value(request: *mut std::ffi::c_void, name: &str) -> Option<String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Networking::WinHttp::{WinHttpQueryHeaders, WINHTTP_QUERY_CUSTOM};
+    let name = HSTRING::from(name);
+    let mut buf = [0u16; 64];
+    let mut bytes = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    let mut index = 0u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_CUSTOM,
+            PCWSTR(name.as_ptr()),
+            Some(buf.as_mut_ptr().cast()),
+            &mut bytes,
+            &mut index,
+        )
+    }
+    .ok()?;
+    let n = (bytes as usize) / 2;
+    let chars = buf.get(..n.min(buf.len()))?;
+    let chars = chars.split(|c| *c == 0).next().unwrap_or(chars);
+    Some(String::from_utf16_lossy(chars))
 }
 
 /// Fetches one dictionary and its checksum, checks and installs it.
@@ -1679,8 +1864,9 @@ fn update_one(
     let part = dir.join(format!("{file_name}.part"));
     let sum_part = dir.join(format!("{file_name}.sha256.part"));
     let result = (|| {
-        download(&format!("{url}.sha256"), &sum_part)?;
-        download(url, &part)?;
+        download(&format!("{url}.sha256"), &sum_part)
+            .map_err(selfupdate::FetchError::download_message)?;
+        download(url, &part).map_err(selfupdate::FetchError::download_message)?;
         let sum = std::fs::read_to_string(&sum_part).map_err(|e| e.to_string())?;
         let bytes = std::fs::read(&part).map_err(|e| e.to_string())?;
         let main = App::main_dictionary();
