@@ -200,6 +200,8 @@ preset = "fullwidth"           # fullwidth (default) | halfwidth
 
 Japanese presets: `ten-maru` is `、。` (default); `comma-maru` is official `，。`; `comma-dot` is `，．`; `halfwidth` keeps `, .` ASCII. Chinese `fullwidth` is `，。` and `\` → `、`; `halfwidth` leaves those keys ASCII.
 
+Conversion keeps the configured form first and also offers the other marks: Japanese `,` → `、` `，` `,`, `.` → `。` `．` `.`; Chinese `,` → `，` `、` `,`, `.` → `。` `．` `.`. A pick is not learned. A `.` or `,` next to a digit (`3.14`, and Chinese `1,000`) stays as it is.
+
 ### Brackets, quotes and symbols
 
 Brackets, quotes and the other ASCII symbols (`( ) [ ] { } < > ! ? / @ # $ % & * + = ~ ^ _ | \ ' " ` : ;`) are not part of the punctuation settings. They are typed as they are, and conversion (Space, Ctrl+J / Ctrl+K, then ↓ / Space for the next candidate) offers them as candidates: full-width first, half-width second, plus extras.
