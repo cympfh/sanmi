@@ -1,10 +1,11 @@
 //! 最新版の確認とアップデート (設定画面の「このアプリについて」).
 //!
 //! Platform independent (tested on Linux): version comparison, picking the
-//! release assets from the GitHub API answer, checking the downloaded zip
-//! against its `.sha256`, unpacking it and preparing the folder that
-//! `launch-install.cmd` installs from. The network and the launch are in
-//! `app.rs` (Windows only).
+//! release assets from the GitHub API answer, classifying a failed fetch
+//! (rate limit, HTTP status, network, local I/O) into the short sentence
+//! the screen shows, checking the downloaded zip against its `.sha256`,
+//! unpacking it and preparing the folder that `launch-install.cmd` installs
+//! from. The network and the launch are in `app.rs` (Windows only).
 //!
 //! Nothing here touches `config.toml`, the history file or the user
 //! dictionary: only the files of the release are written.
@@ -22,6 +23,61 @@ pub const LATEST_URL: &str = "https://api.github.com/repos/cympfh/sanmi/releases
 
 /// Release assets are only taken from here.
 const DOWNLOAD_PREFIX: &str = "https://github.com/cympfh/sanmi/releases/download/";
+
+/// Why a fetch failed, before the screen picks a sentence.
+///
+/// `app.rs` maps WinHTTP and local I/O onto this. The sentences live here
+/// so Linux tests can lock them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchError {
+    /// HTTP 403 with `X-RateLimit-Remaining: 0`, or HTTP 429.
+    RateLimit,
+    /// Any other status outside 200..299.
+    Http(u16),
+    /// No HTTP response: offline, DNS, TLS, proxy, timeout.
+    Network,
+    /// A local directory or file could not be created, written or read.
+    Save,
+}
+
+impl FetchError {
+    /// `確認できません (…)` for an update check.
+    pub fn check_message(self) -> String {
+        self.message("確認できません")
+    }
+
+    /// `ダウンロードできません (…)` for a release asset (and a dictionary).
+    pub fn download_message(self) -> String {
+        self.message("ダウンロードできません")
+    }
+
+    fn message(self, prefix: &str) -> String {
+        match self {
+            FetchError::RateLimit => format!("{prefix} (API 制限)"),
+            FetchError::Http(status) => format!("{prefix} (HTTP {status})"),
+            FetchError::Network => format!("{prefix} (通信エラー)"),
+            FetchError::Save => format!("{prefix} (保存エラー)"),
+        }
+    }
+}
+
+/// `Ok(())` when `status` is 2xx.
+///
+/// HTTP 429, and HTTP 403 whose `X-RateLimit-Remaining` header is `0`, are
+/// [`FetchError::RateLimit`]. `remaining` is that header when the server
+/// sent one; surrounding whitespace is ignored. Any other non-2xx status,
+/// including a 403 without that header, is [`FetchError::Http`].
+pub fn classify_http(status: u16, remaining: Option<&str>) -> Result<(), FetchError> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let exhausted = remaining.is_some_and(|v| v.trim() == "0");
+    if status == 429 || (status == 403 && exhausted) {
+        Err(FetchError::RateLimit)
+    } else {
+        Err(FetchError::Http(status))
+    }
+}
 
 /// A version as `major.minor.patch` with an optional pre-release part (a
 /// build suffix `+...` is dropped).
@@ -344,6 +400,110 @@ mod tests {
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn latest_release_is_the_github_api() {
+        assert_eq!(
+            LATEST_URL,
+            "https://api.github.com/repos/cympfh/sanmi/releases/latest"
+        );
+    }
+
+    #[test]
+    fn fetch_failures_name_the_cause() {
+        fn expect(status: u16, remaining: Option<&str>, check: &str, download: &str) {
+            let err = classify_http(status, remaining).expect_err("non-2xx");
+            assert_eq!(err.check_message(), check, "check {status} {remaining:?}");
+            assert_eq!(
+                err.download_message(),
+                download,
+                "download {status} {remaining:?}"
+            );
+        }
+        // 403 with the counter exhausted, and 429, are the API rate limit.
+        expect(
+            403,
+            Some("0"),
+            "確認できません (API 制限)",
+            "ダウンロードできません (API 制限)",
+        );
+        expect(
+            403,
+            Some(" 0 "),
+            "確認できません (API 制限)",
+            "ダウンロードできません (API 制限)",
+        );
+        expect(
+            429,
+            None,
+            "確認できません (API 制限)",
+            "ダウンロードできません (API 制限)",
+        );
+        expect(
+            429,
+            Some("8"),
+            "確認できません (API 制限)",
+            "ダウンロードできません (API 制限)",
+        );
+        // 403 with calls left, or with no such header, is just that status.
+        expect(
+            403,
+            None,
+            "確認できません (HTTP 403)",
+            "ダウンロードできません (HTTP 403)",
+        );
+        expect(
+            403,
+            Some("1"),
+            "確認できません (HTTP 403)",
+            "ダウンロードできません (HTTP 403)",
+        );
+        expect(
+            403,
+            Some(""),
+            "確認できません (HTTP 403)",
+            "ダウンロードできません (HTTP 403)",
+        );
+        expect(
+            404,
+            None,
+            "確認できません (HTTP 404)",
+            "ダウンロードできません (HTTP 404)",
+        );
+        expect(
+            503,
+            None,
+            "確認できません (HTTP 503)",
+            "ダウンロードできません (HTTP 503)",
+        );
+        // A leftover counter on some other status is not a rate limit.
+        expect(
+            404,
+            Some("0"),
+            "確認できません (HTTP 404)",
+            "ダウンロードできません (HTTP 404)",
+        );
+        assert_eq!(
+            FetchError::Network.check_message(),
+            "確認できません (通信エラー)"
+        );
+        assert_eq!(
+            FetchError::Network.download_message(),
+            "ダウンロードできません (通信エラー)"
+        );
+        assert_eq!(
+            FetchError::Save.check_message(),
+            "確認できません (保存エラー)"
+        );
+        assert_eq!(
+            FetchError::Save.download_message(),
+            "ダウンロードできません (保存エラー)"
+        );
+        // A 2xx body is usable even when the counter happens to be 0.
+        assert_eq!(classify_http(200, Some("0")), Ok(()));
+        assert_eq!(classify_http(204, None), Ok(()));
+        assert_eq!(classify_http(299, Some(" 0 ")), Ok(()));
     }
 
     #[test]

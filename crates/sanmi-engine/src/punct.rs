@@ -11,6 +11,8 @@
 //! Floating hints follow the same maps.
 //!
 //! The default presets keep `、。` for Japanese and `，。` for Chinese.
+//! Conversion still offers the other 句読点 forms of `,` and `.`
+//! (`、` `，` `,` and `。` `．` `.`), with the configured mapping first.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -289,8 +291,8 @@ impl PunctSettings {
 /// The conversion candidates of an ASCII symbol, in order, raw key last
 /// (or where it belongs). Full-width first, half-width second, plus the
 /// typographic extras of the language. `None` for keys without a list
-/// (`,` `.` follow the punctuation map; letters and digits are not
-/// symbols).
+/// (`,` `.` are handled in [`conversion_alternatives`]; letters and
+/// digits are not symbols).
 fn symbol_candidates(lang: Language, typed: char) -> Option<&'static [&'static str]> {
     let zh = lang == Language::Chinese;
     Some(match typed {
@@ -353,13 +355,25 @@ pub fn symbol_reading(typed: char) -> String {
     format!("sym:{typed}")
 }
 
+/// The other 句読点 forms of `,` or `.`, after the configured mapping.
+fn kuten_forms(lang: Language, typed: char) -> &'static [&'static str] {
+    match (lang, typed) {
+        (Language::Chinese, ',') => &["，", "、", ","],
+        (_, ',') => &["、", "，", ","],
+        (_, '.') => &["。", "．", "."],
+        _ => &[],
+    }
+}
+
 /// Conversion candidates for a typed key (empty if there are none).
 ///
 /// - Brackets, quotes and every ASCII symbol: [`symbol_candidates`]
 ///   (full-width first, half-width second, plus extras: Japanese `[` →
 ///   「 『 【 ［ `[`, `<` → ＜ 〈 《, `/` → ／ ・, ...).
-/// - `,` `.` and Chinese `\`: what the punctuation map gives, then the
-///   raw key.
+/// - `,` `.`: the punctuation map first, then the other 句読点 forms
+///   (Japanese `,` → `、` `，` `,`; Chinese `,` → `，` `、` `,`; `.` →
+///   `。` `．` `.`), deduplicated.
+/// - Chinese `\`: what the punctuation map gives, then the symbol list.
 pub fn conversion_alternatives(lang: Language, map: &PunctMap, typed: char) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let push = |s: &str, out: &mut Vec<String>| {
@@ -381,6 +395,13 @@ pub fn conversion_alternatives(lang: Language, map: &PunctMap, typed: char) -> V
             push(&raw, &mut out);
         }
         None => {
+            if matches!(typed, ',' | '.') {
+                push(&mapped, &mut out);
+                for t in kuten_forms(lang, typed) {
+                    push(t, &mut out);
+                }
+                return out;
+            }
             if mapped == raw {
                 return Vec::new();
             }
@@ -399,9 +420,7 @@ pub fn typed_punct_key(surface: &str, map: &PunctMap) -> Option<char> {
     if it.next().is_some() {
         return None;
     }
-    // `,` `.` are found through the map below (a decimal point typed as
-    // `.` stays as it is).
-    if c.is_ascii_punctuation() && !matches!(c, ',' | '.') {
+    if c.is_ascii_punctuation() {
         return Some(c);
     }
     for (k, v) in map.rules() {
@@ -420,6 +439,11 @@ pub fn typed_punct_key(surface: &str, map: &PunctMap) -> Option<char> {
         '“' | '”' => '"',
         '‘' | '’' => '\'',
         '￥' => '\\',
+        // 句読点 forms that are not the current map value (halfwidth `,`
+        // still converts to `、`). Chinese `\` → `、` is found in the map
+        // above.
+        '、' => ',',
+        '。' => '.',
         // Full-width forms ！..～ are the ASCII ! .. ~ plus 0xFEE0.
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0)?,
         _ => return None,
@@ -905,10 +929,104 @@ mod tests {
     #[test]
     fn kuten_candidates_follow_the_map() {
         let map = PunctMap::ja_default();
-        assert_eq!(alts(Language::Japanese, &map, ','), strs(&["、", ","]));
-        assert_eq!(alts(Language::Japanese, &map, '.'), strs(&["。", "."]));
+        assert_eq!(
+            alts(Language::Japanese, &map, ','),
+            strs(&["、", "，", ","])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &map, '.'),
+            strs(&["。", "．", "."])
+        );
         let half = PunctMap::from_pairs(JaPreset::Halfwidth.pairs());
-        assert!(alts(Language::Japanese, &half, ',').is_empty());
+        assert_eq!(
+            alts(Language::Japanese, &half, ','),
+            strs(&[",", "、", "，"])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &half, '.'),
+            strs(&[".", "。", "．"])
+        );
+    }
+
+    #[test]
+    fn kuten_candidates_cover_every_preset_and_custom() {
+        let ja = |p: JaPreset| PunctMap::from_pairs(p.pairs());
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::TenMaru), ','),
+            strs(&["、", "，", ","])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::TenMaru), '.'),
+            strs(&["。", "．", "."])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::CommaMaru), ','),
+            strs(&["，", "、", ","])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::CommaMaru), '.'),
+            strs(&["。", "．", "."])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::CommaDot), ','),
+            strs(&["，", "、", ","])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::CommaDot), '.'),
+            strs(&["．", "。", "."])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::Halfwidth), ','),
+            strs(&[",", "、", "，"])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &ja(JaPreset::Halfwidth), '.'),
+            strs(&[".", "。", "．"])
+        );
+
+        let zh_full = PunctMap::zh_default();
+        assert_eq!(
+            alts(Language::Chinese, &zh_full, ','),
+            strs(&["，", "、", ","])
+        );
+        assert_eq!(
+            alts(Language::Chinese, &zh_full, '.'),
+            strs(&["。", "．", "."])
+        );
+        let zh_half = PunctMap::from_pairs(ZhPreset::Halfwidth.pairs());
+        assert_eq!(
+            alts(Language::Chinese, &zh_half, ','),
+            strs(&[",", "，", "、"])
+        );
+        assert_eq!(
+            alts(Language::Chinese, &zh_half, '.'),
+            strs(&[".", "。", "．"])
+        );
+
+        let mut custom = BTreeMap::new();
+        custom.insert(",".into(), "，".into());
+        custom.insert(".".into(), "．".into());
+        let over = PunctMap::build("ja", JaPreset::TenMaru.pairs(), &custom).unwrap();
+        assert_eq!(
+            alts(Language::Japanese, &over, ','),
+            strs(&["，", "、", ","])
+        );
+        assert_eq!(
+            alts(Language::Japanese, &over, '.'),
+            strs(&["．", "。", "."])
+        );
+
+        custom.clear();
+        custom.insert(",".into(), "、".into());
+        let zh_over = PunctMap::build("zh", ZhPreset::Fullwidth.pairs(), &custom).unwrap();
+        assert_eq!(
+            alts(Language::Chinese, &zh_over, ','),
+            strs(&["、", "，", ","])
+        );
+        assert_eq!(
+            alts(Language::Chinese, &zh_over, '.'),
+            strs(&["。", "．", "."])
+        );
     }
 
     #[test]
@@ -927,11 +1045,28 @@ mod tests {
         assert_eq!(typed_punct_key("（", &map), Some('('));
         assert_eq!(typed_punct_key("《", &map), Some('['));
         assert_eq!(typed_punct_key("、", &map), Some(','));
+        assert_eq!(typed_punct_key(",", &map), Some(','));
+        assert_eq!(typed_punct_key(".", &map), Some('.'));
+        assert_eq!(typed_punct_key("。", &map), Some('.'));
+        assert_eq!(typed_punct_key("，", &map), Some(','));
+        assert_eq!(typed_punct_key("．", &map), Some('.'));
         assert_eq!(typed_punct_key("＄", &map), Some('$'));
         assert_eq!(typed_punct_key("／", &map), Some('/'));
         assert_eq!(typed_punct_key("“", &map), Some('"'));
         assert_eq!(typed_punct_key("@", &map), Some('@'));
         assert_eq!(typed_punct_key("あ", &map), None);
+        let half = PunctMap::from_pairs(JaPreset::Halfwidth.pairs());
+        assert_eq!(typed_punct_key(",", &half), Some(','));
+        assert_eq!(typed_punct_key(".", &half), Some('.'));
+        assert_eq!(typed_punct_key("、", &half), Some(','));
+        assert_eq!(typed_punct_key("。", &half), Some('.'));
+        assert_eq!(typed_punct_key("，", &half), Some(','));
+        assert_eq!(typed_punct_key("．", &half), Some('.'));
+        let zh = PunctMap::zh_default();
+        assert_eq!(typed_punct_key("、", &zh), Some('\\'));
+        assert_eq!(typed_punct_key("，", &zh), Some(','));
+        assert_eq!(typed_punct_key(",", &zh), Some(','));
+        assert_eq!(typed_punct_key(".", &zh), Some('.'));
         assert_eq!(paired_closer("《"), Some("》"));
         assert_eq!(paired_closer("「"), Some("」"));
         assert_eq!(paired_closer("｛"), Some("｝"));
