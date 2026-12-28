@@ -10,6 +10,7 @@ pub mod dict;
 pub mod emoji;
 pub mod en;
 pub mod engine;
+pub mod eval;
 pub mod jaextra;
 pub mod kana;
 pub mod keys;
