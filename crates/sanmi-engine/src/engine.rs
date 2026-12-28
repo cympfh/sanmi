@@ -3061,6 +3061,33 @@ fn is_digit_unit(g: &InputGraph, i: usize) -> bool {
         .is_some_and(|u| u.text.len() == 1 && u.text.as_bytes()[0].is_ascii_digit())
 }
 
+/// True when `,` or `.` sits next to an ASCII digit (`3.14`, `1,000`).
+/// Those marks stay as the conversion already wrote them.
+fn punct_next_to_digit(c: &Conversion, start: usize, end: usize) -> bool {
+    if end != start + 1 {
+        return false;
+    }
+    match c.language {
+        Language::Chinese => {
+            let Some(zh) = c.zh.as_ref() else {
+                return false;
+            };
+            let prev = start > 0
+                && zh
+                    .input_char(start - 1)
+                    .is_some_and(|ch| ch.is_ascii_digit());
+            let next = zh.input_char(end).is_some_and(|ch| ch.is_ascii_digit());
+            prev || next
+        }
+        Language::Japanese => {
+            let prev = start > 0 && is_digit_unit(&c.graph, start - 1);
+            let next = is_digit_unit(&c.graph, end);
+            prev || next
+        }
+        Language::English => false,
+    }
+}
+
 /// Keeps each ASCII-digit run as its own phrase, even when the lattice
 /// merged it with neighbouring unknown units.
 fn split_digit_spans(
@@ -3234,6 +3261,12 @@ fn decorate_punct_candidates(
     let Some(typed) = punct_typed_key(c, start, end, surface) else {
         return;
     };
+    // Decimal points and numeric commas stay as typed / as the lattice
+    // already converted them. Offering 句読点 candidates would put the
+    // configured `。` in front of a preserved `.` (`12.3` → `12。3`).
+    if matches!(typed, ',' | '.') && punct_next_to_digit(c, start, end) {
+        return;
+    }
     // Only single punctuation phrases (one typographic mark).
     let mark = if surface.chars().count() == 1 {
         surface
@@ -5230,5 +5263,274 @@ commit_hiragana = ["F8"]
                 "{keys}"
             );
         }
+    }
+
+    fn kuten_engine(ja_preset: &str, zh_preset: &str) -> Engine {
+        punct_engine(&format!(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n\
+             [punctuation.ja]\npreset = \"{ja_preset}\"\n\
+             [punctuation.zh]\npreset = \"{zh_preset}\"\n"
+        ))
+    }
+
+    fn last_cands(e: &Engine) -> Vec<String> {
+        e.conversion()
+            .unwrap()
+            .segments
+            .last()
+            .unwrap()
+            .candidates
+            .clone()
+    }
+
+    fn focus_last(e: &mut Engine) {
+        let n = e.conversion().unwrap().segments.len();
+        for _ in 1..n {
+            e.handle_key(&KeyEvent::plain(Key::Right));
+        }
+    }
+
+    #[test]
+    fn ja_kuten_candidates_follow_every_preset() {
+        let cases = [
+            ("ten-maru", "、", ["、", "，", ","], "。", ["。", "．", "."]),
+            (
+                "comma-maru",
+                "，",
+                ["，", "、", ","],
+                "。",
+                ["。", "．", "."],
+            ),
+            (
+                "comma-dot",
+                "，",
+                ["，", "、", ","],
+                "．",
+                ["．", "。", "."],
+            ),
+            ("halfwidth", ",", [",", "、", "，"], ".", [".", "。", "．"]),
+        ];
+        for (preset, comma, comma_cands, dot, dot_cands) in cases {
+            let mut e = kuten_engine(preset, "fullwidth");
+            typed(&mut e, "kanji,");
+            e.handle_key(&ctrl('j'));
+            assert_eq!(
+                e.conversion().unwrap().segments.last().unwrap().current(),
+                comma,
+                "{preset} kanji,"
+            );
+            assert_eq!(last_cands(&e), comma_cands, "{preset} kanji,");
+
+            e.reset();
+            typed(&mut e, "kanji.");
+            e.handle_key(&ctrl('j'));
+            assert_eq!(
+                e.conversion().unwrap().segments.last().unwrap().current(),
+                dot,
+                "{preset} kanji."
+            );
+            assert_eq!(last_cands(&e), dot_cands, "{preset} kanji.");
+
+            e.reset();
+            typed(&mut e, ",");
+            assert_eq!(e.handle_key(&ctrl('j')), converted(comma), "{preset} ,");
+            assert_eq!(last_cands(&e), comma_cands, "{preset} standalone ,");
+
+            e.reset();
+            typed(&mut e, ".");
+            assert_eq!(e.handle_key(&ctrl('j')), converted(dot), "{preset} .");
+            assert_eq!(last_cands(&e), dot_cands, "{preset} standalone .");
+        }
+    }
+
+    #[test]
+    fn zh_kuten_candidates_follow_every_preset() {
+        let cases = [
+            (
+                "fullwidth",
+                "，",
+                ["，", "、", ","],
+                "。",
+                ["。", "．", "."],
+            ),
+            ("halfwidth", ",", [",", "，", "、"], ".", [".", "。", "．"]),
+        ];
+        for (preset, comma, comma_cands, dot, dot_cands) in cases {
+            let mut e = kuten_engine("ten-maru", preset);
+            typed(&mut e, "nihao,");
+            e.handle_key(&ctrl('k'));
+            assert_eq!(
+                e.conversion().unwrap().segments.last().unwrap().current(),
+                comma,
+                "{preset} nihao,"
+            );
+            assert_eq!(last_cands(&e), comma_cands, "{preset} nihao,");
+
+            e.reset();
+            typed(&mut e, "nihao.");
+            e.handle_key(&ctrl('k'));
+            assert_eq!(
+                e.conversion().unwrap().segments.last().unwrap().current(),
+                dot,
+                "{preset} nihao."
+            );
+            assert_eq!(last_cands(&e), dot_cands, "{preset} nihao.");
+
+            e.reset();
+            typed(&mut e, ",");
+            assert_eq!(e.handle_key(&ctrl('k')), converted(comma), "{preset} ,");
+            assert_eq!(last_cands(&e), comma_cands, "{preset} standalone ,");
+
+            e.reset();
+            typed(&mut e, ".");
+            assert_eq!(e.handle_key(&ctrl('k')), converted(dot), "{preset} .");
+            assert_eq!(last_cands(&e), dot_cands, "{preset} standalone .");
+        }
+    }
+
+    #[test]
+    fn kuten_custom_override_stays_first() {
+        let mut e = punct_engine(
+            "[layout.japanese]\ntable = \"builtin:romaji\"\n\
+             [punctuation.ja]\npreset = \"ten-maru\"\n\
+             [punctuation.ja.custom]\n\",\" = \"，\"\n\".\" = \"．\"\n",
+        );
+        typed(&mut e, "kanji,.");
+        e.handle_key(&ctrl('j'));
+        let segs = &e.conversion().unwrap().segments;
+        assert_eq!(segs[1].current(), "，");
+        assert_eq!(segs[1].candidates, ["，", "、", ","]);
+        assert_eq!(segs[2].current(), "．");
+        assert_eq!(segs[2].candidates, ["．", "。", "."]);
+
+        let mut z = punct_engine(
+            "[punctuation.zh]\npreset = \"fullwidth\"\n\
+             [punctuation.zh.custom]\n\",\" = \",\"\n\".\" = \".\"\n",
+        );
+        typed(&mut z, "nihao,");
+        z.handle_key(&ctrl('k'));
+        assert_eq!(
+            z.conversion().unwrap().segments.last().unwrap().current(),
+            ","
+        );
+        assert_eq!(last_cands(&z), [",", "，", "、"]);
+    }
+
+    #[test]
+    fn kuten_choice_is_not_learned() {
+        let learner = crate::learn::Learner::in_memory().shared();
+        let mut e = kuten_engine("halfwidth", "halfwidth");
+        e.set_learner(Some(learner.clone()));
+        typed(&mut e, "kanji.");
+        e.handle_key(&ctrl('j'));
+        focus_last(&mut e);
+        e.handle_key(&KeyEvent::plain(Key::Down));
+        assert_eq!(
+            e.conversion().unwrap().segments.last().unwrap().current(),
+            "。"
+        );
+        assert_eq!(enter(&mut e), "漢字。");
+        assert!(learner
+            .lock()
+            .unwrap()
+            .history()
+            .get(Language::Japanese, "sym:.", "。")
+            .is_none());
+
+        typed(&mut e, "kanji.");
+        e.handle_key(&ctrl('j'));
+        assert_eq!(
+            e.conversion().unwrap().segments.last().unwrap().current(),
+            "."
+        );
+        assert_eq!(last_cands(&e), [".", "。", "．"]);
+        e.reset();
+
+        typed(&mut e, "nihao,");
+        e.handle_key(&ctrl('k'));
+        focus_last(&mut e);
+        e.handle_key(&KeyEvent::plain(Key::Down));
+        assert_eq!(
+            e.conversion().unwrap().segments.last().unwrap().current(),
+            "，"
+        );
+        assert_eq!(enter(&mut e), "你好，");
+        typed(&mut e, "nihao,");
+        e.handle_key(&ctrl('k'));
+        assert_eq!(
+            e.conversion().unwrap().segments.last().unwrap().current(),
+            ","
+        );
+        assert_eq!(last_cands(&e), [",", "，", "、"]);
+    }
+
+    #[test]
+    fn decimal_points_and_numeric_commas_stay_intact() {
+        let mut e = kuten_engine("ten-maru", "fullwidth");
+        typed(&mut e, "3.14");
+        e.handle_key(&ctrl('j'));
+        // The Japanese map still writes the typed `.` as `。` in the kana
+        // view; conversion must not rewrite that mark further.
+        assert_eq!(e.display(), "3。14");
+        let dot = e
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .find(|s| s.current() == "。" || s.current() == ".")
+            .unwrap();
+        assert_eq!(dot.candidates, ["。"]);
+        e.reset();
+
+        typed(&mut e, "1,000");
+        e.handle_key(&ctrl('j'));
+        assert_eq!(e.display(), "1、000");
+        e.reset();
+
+        typed(&mut e, "12.3");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("12.3"));
+        let zh_dot = e
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .find(|s| s.current() == ".")
+            .unwrap();
+        assert_eq!(zh_dot.candidates, ["."]);
+        e.reset();
+
+        typed(&mut e, "1,000");
+        assert_eq!(e.handle_key(&ctrl('k')), converted("1,000"));
+        let zh_comma = e
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .find(|s| s.current() == ",")
+            .unwrap();
+        assert_eq!(zh_comma.candidates, [","]);
+
+        let mut half = kuten_engine("halfwidth", "halfwidth");
+        typed(&mut half, "3.14");
+        half.handle_key(&ctrl('j'));
+        assert_eq!(half.display(), "3.14");
+        let half_dot = half
+            .conversion()
+            .unwrap()
+            .segments
+            .iter()
+            .find(|s| s.current() == ".")
+            .unwrap();
+        assert_eq!(half_dot.candidates, ["."]);
+        half.reset();
+        typed(&mut half, "1,000");
+        half.handle_key(&ctrl('j'));
+        assert_eq!(half.display(), "1,000");
+        half.reset();
+        typed(&mut half, "12.3");
+        assert_eq!(half.handle_key(&ctrl('k')), converted("12.3"));
+        half.reset();
+        typed(&mut half, "1,000");
+        assert_eq!(half.handle_key(&ctrl('k')), converted("1,000"));
     }
 }

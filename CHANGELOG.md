@@ -8,6 +8,7 @@
 
 ### 変更
 
+- `,` と `.` の変換で、設定した句読点のあとにほかの句読点も候補に出す。日本語の `,` は `、` `，` `,`、`.` は `。` `．` `.`。中国語の `,` は `，` `、` `,`、`.` は `。` `．` `.`。先頭はこれまでどおり `[punctuation.ja]` / `[punctuation.zh]` の定番か上書き。選んでも学習しない。数字に挟まれた `.` と `,`（`3.14`、中国語の `1,000`）はそのまま。
 - 設定画面の「確認」と「アップデート」が失敗したとき、理由が分かる短い文を出す。GitHub の API 制限（HTTP 403 かつ `X-RateLimit-Remaining: 0`、または HTTP 429。共有の VPN 出口で未認証の API が上限に当たったときなど）は「確認できません (API 制限)」と「ダウンロードできません (API 制限)」。ほかの HTTP ステータスは「(HTTP N)」（403 でも残り回数ヘッダが 0 でなければこちら。404 や 503 も）。つながらないとき（オフライン、DNS、TLS、プロキシ、タイムアウト）は「(通信エラー)」。ファイルを置けない、または読めないときは「(保存エラー)」。応答の中身が読めない「応答を読めません」と、配布ファイルが無い「配布ファイルがありません」はそのまま。
 - ダウンロードを `URLDownloadToFileW` から WinHTTP に替えた。`User-Agent` は `sanmi/<版>`。プロキシは Windows の自動設定（`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`。そのフラグが使えなければ既定のプロキシ）。GitHub の配布ファイルが `objects.githubusercontent.com` へ返すリダイレクトも追う。キャッシュは `WINHTTP_FLAG_REFRESH` と `Cache-Control: no-cache` で避ける。調べる URL は今までどおり `https://api.github.com/repos/cympfh/sanmi/releases/latest`。辞書の更新も同じダウンロードを使う。
 
