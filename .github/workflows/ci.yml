@@ -64,6 +64,7 @@ jobs:
         shell: bash
         run: |
           cargo run --release -q -p sanmi-engine --example smart_eval -- target/dict tests/smart_eval.tsv -v
+          cargo run --release -q -p sanmi-engine --bin sanmi-eval -- smart -d target/dict/sanmi.dict -z target/dict/sanmi-zh.dict -e target/dict/sanmi-en.dict -c tests/smart_eval.tsv
       - name: Check PowerShell scripts parse
         shell: pwsh
         run: |

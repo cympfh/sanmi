@@ -17,7 +17,7 @@ IME がないときと同じように打てて、変換は明示的にします�
 - 打った文字はそのまま表示します。英語は普通に打てます（`hello world foo` はそのとおりに入ります）。未確定のあいだは、小さな窓で第1候補を見せます。上に中国語（Ctrl+K）、下に日本語（Ctrl+J）です（vim の k / j と同じ向き）。表示だけで、確定はされません。`[display] hint` で日本語だけ・中国語だけ・かな読み・オフにもできます。
 - `'` は音節の区切りです（`syllable_separator` で変更できます）。日本語の `b'in` は「ぼ＋いん」で、「びん」にはなりません。中国語の `xi'an` は「西安」で、「先」にはなりません。この文字自体はかなや変換結果には出ません。
 - Space はスマート変換です。打ったキーが日本語・中国語・英語のどれに見えるかを判定し、日本語なら Ctrl+J、中国語なら Ctrl+K を押したのと同じように変換します。英語（と記号だけの入力）なら、Ctrl+E と同じ変換を始めます。打ったとおりの綴りが先頭で、そのあとに綴りの修正の候補が続きます。まだ確定も空白もしません。空白は「あとで入れる」ことにして、次のキーで決まります。英字・数字・`(` `[` `{` なら、単語を確定して空白を 1 つ入れ、次の語を始めます（日本語や中国語でも同じ。`hello` Space `nihao` は `hello 你好`）。それ以外の記号（`. , ! ? ; : ) ] }`、引用符、`-`、`/` など）なら、単語を確定してそのまま続けます（`hello` Space `.` は `hello.`）。Enter は単語だけを確定します（空白も改行もなし）。Shift+Space は確定して空白をちょうど 1 つ入れます。Esc は打ったキーに戻り、もう一度 Space で次の候補です。キーは英語の配列で打たれる文字で判定します（`[layout.english.remap]` のあと）。Ctrl+E で始めた変換は空白を持ちません。変換中の Space は、今の候補一覧の次の候補です（↓ / Tab と同じ。末尾の次は先頭）。空白を入れたいときは Shift+Space です。何も打っていなければただの空白です（アプリに渡します）。
-  - 判定: 日本語は、かなテーブルでキーが余らずかなになり（最後の `n` はん）、辞書の最良の変換が自然か（かな1文字あたりの費用）で決まります。中国語は、全部が声調なしピンインの音節に分かれるか（簡略ピンインはずっと弱い手がかり）と、その変換の自然さで決まります。英語は、英語の単語表での頻度で決まり、大文字を含めば英語です（`Rust`、`GitHub`）。どれにも読めないキー（`github` など）と、数字や記号だけのキーは英語です。
+  - 判定: 日本語は、かなテーブルでキーが余らずかなになり（最後の `n` はん）、辞書の最良の変換が自然か（かな1文字あたりの費用）で決まります。数字と句読点は日本語でない証拠にはしないので、`2bai`（2倍）や `100en`（100円）も日本語と読めます。中国語は、全部が声調なしピンインの音節に分かれるか（簡略ピンインはずっと弱い手がかり）と、その変換の自然さで決まります。英語は、英語の単語表での頻度で決まり、大文字を含めば英語です（`Rust`、`GitHub`）。どれにも読めないキー（`github`、`mp4` など）と、数字や記号だけのキーは英語です。
   - 最後に使った言語（タスクバーのモード: あ / 中 / A）には `[smart_convert] mode_bias`（初期値 2.0）の点が足されます。はっきり別の言語に見えない限り、その言語のまま変換します。たとえば `nihao` は、最後が中国語なら「你好」、日本語なら「にはお」の変換です。`zhongguo` は日本語のあとでも「中国」、`konnichiha` は中国語のあとでも日本語、`hello` はいつも英語です。
   - 英語と日本語・中国語のあいだの空白は、自動で入ります。`[smart_convert] space_cjk_to_en`（初期値 true。設定画面の「和/中→英で空白」）: 英語の変換（英語に判定された Space、または Ctrl+E）で確定する英単語の前に、空白を 1 つ入れます。sanmi が直前に確定した文字が日本語・中国語（かな・漢字）のときだけで、`これは` のあとに `pen` Space と打つと `これは pen` になります。句読点・閉じ括弧・空白（自分で打った空白も）のあとには入れません。Enter で打ったまま確定した英字にも、日本語・中国語と判定された入力にも入れません。アプリがキーを受け取ったとき（矢印キー、改行の Enter、Backspace、アプリ自身の入力）と、フォーカスや入力先が変わったときは、直前の確定を忘れます。マウスでカーソルを動かしたことは分かりません。`[smart_convert] space_en_to_cjk`（初期値 true。「英→和/中で空白」）: 英語のあとに Space を押し、続けて打った日本語・中国語の前に入る空白です。オフにすると、次の語が英語のときだけ空白が入ります（その語を確定するときに入ります）。英単語どうしの空白はいつも入ります。英単語の候補の一覧から選んだ単語は、選んだとおりに確定し、空白は足しません。
   - Shift+Space はいつもただの空白です（表示しているものを確定して空白を入れる。Shift を押しているあいだの表示（Shift のプレビュー）がそのまま確定されます）。
@@ -127,9 +127,12 @@ tools/build_dict.sh                          # Mozc の OSS 辞書を取って�
 tools/build_ja_extra_dict.sh                 # SudachiDict を取ってきて target/dict/sanmi-ja-extra.dict（約 10 MB）を作る
 cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
 cargo run --release -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_corpus.tsv --compare-learn
+cargo run --release -p sanmi-engine --bin sanmi-eval -- smart -d target/dict/sanmi.dict -c tests/smart_eval.tsv
 ```
 
 日本語変換の質は `sanmi-eval ja` で測ります。コーパスは `reading<TAB>expected` の TSV です。第1候補と上位K候補の一致、文字の正確率、MRR、1文あたりの時間を出します。`--compare-learn` は学習なしと、メモリ上の逐次学習（各文を採点してから正解を覚える。既定は2周）を並べます。`-l` の履歴は読み取り専用です。`-j` で JSON になります。同梱コーパスは `tests/ja_corpus.tsv` です。任意の日本語文から TSV を作るには `tools/build_ja_eval_corpus.py`（SudachiPy）を使います。これまでの `ja_eval` の例もそのまま動きます。
+
+スマート変換（Space）の言語の判定は `sanmi-eval smart` で測ります。`tests/smart_eval.tsv`（`table<TAB>keys<TAB>mode<TAB>expected`）を読み、全体と ja / zh / en の正解率、混同行列、外れた行を出します。`-z` / `-e` を省略すると、`-d` と同じフォルダの中国語・英語の辞書を使います。これまでの `smart_eval` の例もそのまま動きます。
 
 `vX.Y.Z` のタグを付けると、同じ一式が [GitHub Releases](https://github.com/cympfh/sanmi/releases) に `sanmi-X.Y.Z-windows-x64.zip`（SHA-256 付き）として載ります。手順は [docs/release.md](docs/release.md) にあります。CI は main への push のたびに、`sanmi-windows-x64` という成果物 (artifact) にもまとめます。
 

@@ -1974,13 +1974,13 @@ impl Engine {
         let kana = self.kana_text();
         let clean = !kana.chars().any(|c| c.is_ascii_alphabetic());
         let ja = self.japanese_conversion().map(|c| {
-            let units = c.graph.len();
             match (self.dict.as_deref(), c.lattice.as_ref()) {
                 (Some(d), Some(l)) => {
                     let st = l.best_stats(d).unwrap_or_default();
                     JaFeatures {
                         clean,
-                        units,
+                        // Punctuation and digits are subtracted in `best_stats`.
+                        units: st.units,
                         words: st.words,
                         unknown_units: st.unknown_units,
                         cost: Some(st.cost),
@@ -1988,7 +1988,7 @@ impl Engine {
                 }
                 _ => JaFeatures {
                     clean,
-                    units,
+                    units: c.graph.len(),
                     words: 1,
                     unknown_units: 0,
                     cost: None,

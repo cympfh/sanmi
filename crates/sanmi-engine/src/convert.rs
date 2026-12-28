@@ -436,7 +436,7 @@ const CUT_PENALTY: i32 = 6_000;
 pub struct PathStats {
     /// Total cost of the path.
     pub cost: i32,
-    /// Input units (kana) of the input.
+    /// Input units of the reading, excluding punctuation and digits.
     pub units: usize,
     /// Dictionary words on the path.
     pub words: usize,
@@ -728,10 +728,13 @@ impl Lattice {
         for &k in &path {
             let node = &self.nodes[k];
             if node.unknown {
-                // Punctuation is not evidence against Japanese: Space still
-                // converts `(kanji)` as Japanese, and the marks have their
-                // own typographic candidates.
-                if crate::punct::is_punct_surface(&node.surface) {
+                // Punctuation and digits are not evidence against Japanese:
+                // Space still converts `(kanji)` and `2bai` as Japanese.
+                // Unknown nodes are one input unit each (see `Lattice::new`);
+                // a numeric run with `.` / `,` is therefore several nodes.
+                if crate::punct::is_punct_surface(&node.surface)
+                    || crate::numerals::is_numeric_surface(&node.surface)
+                {
                     s.cost -= node.cost;
                     s.units = s.units.saturating_sub(node.end - node.start);
                 } else {
@@ -939,6 +942,11 @@ pub(crate) mod tests {
         b.add("ぼいん", 1, 1, 1000, "母音");
         b.add("びん", 1, 1, 800, "瓶");
         b.add("がつ", 1, 1, 800, "月");
+        b.add("ばい", 1, 1, 800, "倍");
+        b.add("えん", 1, 1, 800, "円");
+        b.add("ねん", 1, 1, 800, "年");
+        b.add("ふん", 1, 1, 800, "分");
+        b.add("かい", 1, 1, 800, "回");
         Dictionary::from_bytes(b.build().unwrap()).unwrap()
     }
 
@@ -946,6 +954,10 @@ pub(crate) mod tests {
         KanaView {
             pieces: vec![KanaPiece::Kana(s.into())],
         }
+    }
+
+    fn mixed_view(pieces: Vec<KanaPiece>) -> KanaView {
+        KanaView { pieces }
     }
 
     fn extra(ids: usize) -> ExtraDictionary {
@@ -1116,6 +1128,77 @@ pub(crate) mod tests {
         let d = fixture();
         let g = InputGraph::new(&kana_view("ぬ"), None);
         assert_eq!(convert(&d, &g, 5)[0].text, "ぬ");
+    }
+
+    #[test]
+    fn best_stats_excludes_digit_and_punct_unknown_nodes() {
+        let d = fixture();
+        let kana = InputGraph::new(&kana_view("がつ"), None);
+        let kana_stats = Lattice::new(&d, &kana).best_stats(&d).unwrap();
+        assert_eq!(kana_stats.units, 2);
+        assert_eq!(kana_stats.unknown_units, 0);
+
+        // `3gatsu`: digit `3` is an unknown letter node, `がつ` is a word.
+        let mixed = InputGraph::new(
+            &mixed_view(vec![
+                KanaPiece::Literal('3'),
+                KanaPiece::Kana("がつ".into()),
+            ]),
+            None,
+        );
+        assert_eq!(mixed.len(), 3);
+        let st = Lattice::new(&d, &mixed).best_stats(&d).unwrap();
+        assert_eq!(st.units, 2, "digit units must leave the Japanese length");
+        assert_eq!(st.unknown_units, 0);
+        assert_eq!(st.words, kana_stats.words);
+        assert!(
+            st.cost < kana_stats.cost + UNKNOWN_LETTER_COST,
+            "digit cost must be subtracted: {st:?} vs {kana_stats:?}"
+        );
+
+        // Full-width digits and a decimal run (`3.14`) are excluded the same way.
+        let wide = InputGraph::new(
+            &mixed_view(vec![
+                KanaPiece::Literal('３'),
+                KanaPiece::Kana("がつ".into()),
+            ]),
+            None,
+        );
+        let st = Lattice::new(&d, &wide).best_stats(&d).unwrap();
+        assert_eq!(st.units, 2);
+        assert_eq!(st.unknown_units, 0);
+
+        let decimal = InputGraph::new(
+            &mixed_view(vec![
+                KanaPiece::Literal('3'),
+                KanaPiece::Literal('.'),
+                KanaPiece::Literal('1'),
+                KanaPiece::Literal('4'),
+                KanaPiece::Kana("がつ".into()),
+            ]),
+            None,
+        );
+        let st = Lattice::new(&d, &decimal).best_stats(&d).unwrap();
+        assert_eq!(st.units, 2);
+        assert_eq!(st.unknown_units, 0);
+
+        // Punctuation stays excluded, as before.
+        let punct = InputGraph::new(&kana_view("がつ、"), None);
+        let st = Lattice::new(&d, &punct).best_stats(&d).unwrap();
+        assert_eq!(st.units, 2);
+        assert_eq!(st.unknown_units, 0);
+
+        // A leftover letter is still unknown evidence against Japanese.
+        let letter = InputGraph::new(
+            &mixed_view(vec![
+                KanaPiece::Literal('x'),
+                KanaPiece::Kana("がつ".into()),
+            ]),
+            None,
+        );
+        let st = Lattice::new(&d, &letter).best_stats(&d).unwrap();
+        assert_eq!(st.units, 3);
+        assert_eq!(st.unknown_units, 1);
     }
 
     #[test]
