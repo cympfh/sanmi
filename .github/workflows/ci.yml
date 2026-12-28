@@ -59,6 +59,7 @@ jobs:
         run: |
           cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
           cargo run --release -q -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_extra_eval.tsv -x target/dict/sanmi-ja-extra.dict -v
+          cargo run --release -q -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_corpus.tsv -x target/dict/sanmi-ja-extra.dict --compare-learn -m 5
       - name: Smart conversion (Space) language pick
         shell: bash
         run: |

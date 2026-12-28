@@ -781,6 +781,13 @@ impl Learner {
         }
     }
 
+    /// An in-memory learner holding `history`. Never reads or writes a file.
+    pub fn from_history(history: History) -> Learner {
+        let mut l = Learner::in_memory();
+        l.merged = history;
+        l
+    }
+
     /// Opens (and reads) the history file. A missing file is empty; a
     /// corrupt one is ignored (and set aside on the next save).
     pub fn open(path: &Path) -> Learner {

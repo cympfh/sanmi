@@ -121,6 +121,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\smoke.ps1 -Target richedit
 
 ## C: 変換の評価
 
+`sanmi-eval ja` が、ひらがなの読みを実際の変換経路で変換し、第 1 候補・上位 K 候補の一致、文字単位の正確率、MRR、1 文あたりの時間を出す。`--compare-learn` は学習なしと、メモリ上の逐次学習を並べる。各文は採点してから正解を覚える。1 周目は文をまたいだ効き、2 周目は覚えているかを見る。`-l` の履歴ファイルは読むだけで、書き換えない。改善（学習なしでは外れ、比較側では当たった）と悪化、外れた文の例も出す。`-j` は JSON。
+
+```sh
+tools/build_dict.sh
+cargo run --release -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_corpus.tsv --compare-learn
+cargo run --release -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_eval.tsv -l /path/to/history --compare-learn -j
+```
+
+- `tests/ja_corpus.tsv`: 日常会話、技術、ビジネス、ニュース、同音異義語などを含む約 400 文。読みはひらがなと `ー`。
+- `tools/build_ja_eval_corpus.py`: 日本語の文（1 行 1 文、または TSV）を SudachiPy で読みにし、同じ TSV にする。
+- 単体テストは `eval.rs` で、TSV の読み取り、レーベンシュタイン距離と文字正確率、MRR、学習の 1 周目と 2 周目、履歴の読み取り専用、改善と悪化、JSON、コーパスの形式を確かめる。
+
 `crates/sanmi-engine/examples/ja_eval.rs` が、ひらがなの読みを `sanmi.dict` で変換し、第 1 候補と上位 5 候補の正解率を出す。`-x` で追加辞書を足すと、追加辞書があるときとないときで第 1 候補が変わった文を `CHANGED` として全部出す。`-v` は外れた文を出す。
 
 ```sh

@@ -348,6 +348,13 @@ impl UserDict {
         }
     }
 
+    /// An in-memory dictionary holding `entries`. Never reads or writes a file.
+    pub fn from_entries(entries: Entries) -> UserDict {
+        let mut d = UserDict::in_memory();
+        d.merged = entries;
+        d
+    }
+
     /// Opens (and reads) the file. Missing: empty; corrupt: ignored (set
     /// aside on the next write).
     pub fn open(path: &Path) -> UserDict {

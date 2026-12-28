@@ -126,7 +126,10 @@ cargo build -p sanmi-settings --release      # Windows で設定画面 target/re
 tools/build_dict.sh                          # Mozc の OSS 辞書を取ってきて target/dict/sanmi.dict（約 49 MB）を作る
 tools/build_ja_extra_dict.sh                 # SudachiDict を取ってきて target/dict/sanmi-ja-extra.dict（約 10 MB）を作る
 cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
+cargo run --release -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_corpus.tsv --compare-learn
 ```
+
+日本語変換の質は `sanmi-eval ja` で測ります。コーパスは `reading<TAB>expected` の TSV です。第1候補と上位K候補の一致、文字の正確率、MRR、1文あたりの時間を出します。`--compare-learn` は学習なしと、メモリ上の逐次学習（各文を採点してから正解を覚える。既定は2周）を並べます。`-l` の履歴は読み取り専用です。`-j` で JSON になります。同梱コーパスは `tests/ja_corpus.tsv` です。任意の日本語文から TSV を作るには `tools/build_ja_eval_corpus.py`（SudachiPy）を使います。これまでの `ja_eval` の例もそのまま動きます。
 
 `vX.Y.Z` のタグを付けると、同じ一式が [GitHub Releases](https://github.com/cympfh/sanmi/releases) に `sanmi-X.Y.Z-windows-x64.zip`（SHA-256 付き）として載ります。手順は [docs/release.md](docs/release.md) にあります。CI は main への push のたびに、`sanmi-windows-x64` という成果物 (artifact) にもまとめます。
 

@@ -135,12 +135,15 @@ cargo build -p sanmi-settings --release      # on Windows: target/release/sanmi-
 tools/build_dict.sh                          # fetch Mozc OSS dictionary, build target/dict/sanmi.dict (~49 MB)
 tools/build_ja_extra_dict.sh                 # fetch SudachiDict, build target/dict/sanmi-ja-extra.dict (~10 MB)
 cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
+cargo run --release -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_corpus.tsv --compare-learn
 cargo run --release -p sanmi-engine --example convert -- -d target/dict/sanmi.dict hh makajs
 ```
 
 A tag `vX.Y.Z` builds the same set and publishes it as a [GitHub Release](https://github.com/cympfh/sanmi/releases) (`sanmi-X.Y.Z-windows-x64.zip`, with SHA-256). The procedure is in [docs/release.md](docs/release.md). CI also uploads a `sanmi-windows-x64` artifact on every push to main.
 
 Tests: [docs/testing.md](docs/testing.md) (Japanese). `crates/sanmi-tsf/src/flow_tests.rs` replays key sequences through the TSF-side logic against a mock document on every PR; `tools/smoke/smoke.ps1` is an on-demand real-machine test that types into a fresh window (it is not run by the installer).
+
+Japanese conversion quality is measured with `sanmi-eval ja`. It reads a TSV corpus (`reading<TAB>expected`), converts with the same lattice as the IME, and reports top-1 / top-K exact match, character accuracy, MRR and milliseconds per sentence. `--compare-learn` runs a no-learn baseline next to sequential in-memory learning (score each sentence, then record the ground truth; two passes by default). `-l` loads a history file read-only. `-j` prints JSON. The bundled corpus is `tests/ja_corpus.tsv`. `tools/build_ja_eval_corpus.py` turns Japanese sentences into that TSV with SudachiPy. The older `ja_eval` example still works.
 
 ## Install (Windows, x64)
 
