@@ -6,8 +6,13 @@
 
 ## [未リリース]
 
+### 修正
+
+- Space のスマート変換で、数字から始まる日本語（`2bai` → 2倍、`3gatsu` → 3月、`100en` → 100円）が英語と判定されていたのを直した。数字（半角・全角）は句読点と同じく、日本語らしさの減点に使わない。`mp4` や `v2` のように英字が残る入力と、`123` のように文字のない入力は、これまでどおり英語。
+
 ### 追加
 
+- スマート変換の言語判定を測る `sanmi-eval smart` を足した。`tests/smart_eval.tsv`（`table<TAB>keys<TAB>mode<TAB>expected`）を読み、全体と ja / zh / en の正解率、期待×判定の混同行列、外れた行（`MISS`）を出す。`-j` で JSON。これまでの `examples/smart_eval.rs` はそのまま使える。
 - 日本語変換の評価コマンド `sanmi-eval ja` を足した。辞書とコーパス（`reading<TAB>expected`）から、第1候補・上位K候補の一致、文字単位の正確率、MRR、1文あたりの時間を出す。`--compare-learn` で学習なしと、メモリ上の逐次学習（採点してから正解を覚える。既定は2周）を並べ、`-l` の履歴ファイルは読み取り専用で載せる。改善・悪化した文と、外れた文の例も出す。`-j` で JSON。コーパスは `tests/ja_corpus.tsv`（約400文）。任意の日本語文から TSV を作る `tools/build_ja_eval_corpus.py`（SudachiPy）もある。これまでの `examples/ja_eval.rs` はそのまま使える。
 
 ### 変更

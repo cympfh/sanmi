@@ -156,4 +156,7 @@ cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict 
 
 ```
 cargo run --release -p sanmi-engine --example smart_eval -- target/dict tests/smart_eval.tsv -v
+cargo run --release -p sanmi-engine --bin sanmi-eval -- smart -d target/dict/sanmi.dict -z target/dict/sanmi-zh.dict -e target/dict/sanmi-en.dict -c tests/smart_eval.tsv
 ```
+
+`sanmi-eval smart` は全体と ja / zh / en の正解率、期待×判定の混同行列、外れた行（`MISS`）を出す。`-v` は全件、`-j` は JSON。数字から始まる日本語（`2bai`、`3gatsu`、`100en`）と、数字混じりの英語（`mp4`、`v2`、`3d`）もこの表にある。

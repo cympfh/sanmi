@@ -190,6 +190,17 @@ fn keys_without_letters_are_typed_as_is() {
 }
 
 #[test]
+fn digit_prefixed_japanese_features_use_kana_units() {
+    // After digits are dropped, `2ばい` is two kana units, fully covered.
+    let f = Features {
+        ja: ja(true, 2, 1, 0, 2400),
+        zh: None,
+        en: en(3, None),
+    };
+    assert_eq!(pick(&f, JA), JA);
+}
+
+#[test]
 fn abbreviated_pinyin_needs_the_chinese_mode() {
     // `zg` (中国 as 简拼): Chinese only when Chinese was used last.
     let zg = Features {
@@ -731,4 +742,54 @@ fn inside_a_registration_the_space_goes_into_the_word_when_the_next_word_starts(
             text: "hello world".into()
         }
     );
+}
+
+#[test]
+fn smart_features_use_best_stats_units_without_digits() {
+    let mut e = engine("");
+    typed(&mut e, "3gatsu");
+    let ja = e.smart_features().ja.expect("japanese features");
+    assert!(ja.clean, "{ja:?}");
+    // `3` is dropped; `がつ` is two kana units.
+    assert_eq!(ja.units, 2, "{ja:?}");
+    assert_eq!(ja.unknown_units, 0, "{ja:?}");
+
+    e.reset();
+    typed(&mut e, "gatsu");
+    let plain = e.smart_features().ja.expect("japanese features");
+    assert_eq!(plain.units, 2, "{plain:?}");
+    assert_eq!(ja.units, plain.units);
+}
+
+#[test]
+fn digit_prefixed_japanese_is_japanese_in_japanese_mode() {
+    let mut e = engine("");
+    e.set_last_mode(Language::Japanese);
+    for keys in ["2bai", "100en", "3gatsu", "2026nen", "5fun", "2kai"] {
+        e.reset();
+        e.set_last_mode(Language::Japanese);
+        typed(&mut e, keys);
+        let ja = e.smart_features().ja.expect(keys);
+        assert!(ja.clean, "{keys} {ja:?}");
+        assert!(ja.units > 0, "{keys} {ja:?}");
+        assert_eq!(e.smart_language(), Language::Japanese, "{keys} {ja:?}");
+    }
+}
+
+#[test]
+fn digit_mixed_english_and_plain_numbers_stay_english() {
+    let mut e = engine("");
+    for keys in ["mp4", "v2", "3d", "utf8", "h264", "123", "3.14"] {
+        e.reset();
+        e.set_last_mode(Language::Japanese);
+        typed(&mut e, keys);
+        let f = e.smart_features();
+        if keys.chars().any(|c| c.is_ascii_alphabetic()) {
+            let ja = f.ja.expect(keys);
+            assert!(!ja.clean, "{keys} {ja:?}");
+        } else {
+            assert_eq!(f.en.letters, 0, "{keys}");
+        }
+        assert_eq!(e.smart_language(), Language::English, "{keys} {f:?}");
+    }
 }

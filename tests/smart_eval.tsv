@@ -63,3 +63,37 @@ romaji	make	en	en
 gogyo	hgbf;apfnifjd	*	ja
 gogyo	;a	ja	ja
 gogyo	kg	ja	ja
+# Digit-prefixed Japanese: digits are not evidence against Japanese.
+# Japanese mode, as Space leans toward the language used last.
+romaji	2bai	ja	ja
+romaji	3gatsu	ja	ja
+romaji	100en	ja	ja
+romaji	2026nen	ja	ja
+romaji	5fun	ja	ja
+romaji	2kai	ja	ja
+# Digit-mixed English stays English (letters leftover, or no letters).
+romaji	mp4	*	en
+romaji	3d	*	en
+romaji	utf8	*	en
+romaji	v2	*	en
+romaji	h264	*	en
+romaji	mp3	*	en
+romaji	3.14	*	en
+romaji	42	*	en
+# Other representative readings.
+romaji	ohayou	*	ja
+romaji	konbanha	*	ja
+romaji	nihon	*	ja
+romaji	sensei	*	ja
+romaji	gakkou	*	ja
+romaji	xuesheng	*	zh
+romaji	pengyou	zh	zh
+romaji	laoshi	*	zh
+romaji	beijing	ja	zh
+romaji	beijing	zh	zh
+romaji	python	*	en
+romaji	linux	*	en
+romaji	windows	*	en
+romaji	apple	*	en
+gogyo	mp4	*	en
+gogyo	v2	*	en

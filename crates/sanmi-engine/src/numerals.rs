@@ -42,6 +42,30 @@ pub fn is_digit_run(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
+/// True when `c` is an ASCII digit or a full-width digit (`０`–`９`).
+pub fn is_digit_char(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
+/// True when `s` is a numeric surface: one or more digits, optionally mixed
+/// with `.` / `,` (ASCII or full-width) as in `3.14` or `1,000`. A lone
+/// `.` or `,` is punctuation, not a number. Used so digit unknown nodes
+/// are not evidence against Japanese in smart conversion.
+pub fn is_numeric_surface(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let mut saw_digit = false;
+    for c in s.chars() {
+        if is_digit_char(c) {
+            saw_digit = true;
+        } else if !matches!(c, '.' | ',' | '．' | '，') {
+            return false;
+        }
+    }
+    saw_digit
+}
+
 /// Japanese candidates for a digit run, typed digits first.
 pub fn ja_candidates(digits: &str) -> Vec<String> {
     if !is_digit_run(digits) {
@@ -350,6 +374,23 @@ mod tests {
         assert!(!is_digit_run(""));
         assert!(is_digit_run("0"));
         assert!(is_digit_run("123"));
+    }
+
+    #[test]
+    fn numeric_surface_covers_digits_and_decimal_runs() {
+        assert!(is_numeric_surface("2"));
+        assert!(is_numeric_surface("100"));
+        assert!(is_numeric_surface("３"));
+        assert!(is_numeric_surface("１００"));
+        assert!(is_numeric_surface("3.14"));
+        assert!(is_numeric_surface("1,000"));
+        assert!(is_numeric_surface("３．１４"));
+        assert!(!is_numeric_surface(""));
+        assert!(!is_numeric_surface("."));
+        assert!(!is_numeric_surface(","));
+        assert!(!is_numeric_surface("2bai"));
+        assert!(!is_numeric_surface("en"));
+        assert!(!is_numeric_surface("月"));
     }
 
     #[test]

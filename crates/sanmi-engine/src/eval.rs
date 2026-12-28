@@ -1,11 +1,12 @@
-//! Japanese conversion evaluation: TSV corpora, accuracy metrics, and
-//! learning OFF vs ON comparison.
+//! Conversion evaluation: Japanese TSV corpora, smart-conversion language
+//! picks, accuracy metrics, and learning OFF vs ON comparison.
 //!
 //! Conversion uses the same lattice as the IME ([`convert_full`] with the
 //! learner's [`WordIndex`] and the supplementary dictionary). Learning
 //! records phrase commits the way [`crate::engine::Engine`] does: each
 //! 文節's `(reading, surface)`, with [`Learner::learn_chosen`] when the
-//! expected surface was not the first candidate.
+//! expected surface was not the first candidate. Smart conversion uses
+//! [`Engine::smart_language`] on the same dictionaries as Space.
 
 use std::fmt;
 use std::fs;
@@ -14,13 +15,19 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::config::Config;
 use crate::convert::{convert_full, span_candidates, InputGraph, Lattice};
 use crate::dict::Dictionary;
+use crate::en::EnDictionary;
+use crate::engine::Engine;
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{KanaPiece, KanaView};
+use crate::keys::KeyEvent;
 use crate::layout::Language;
 use crate::learn::{History, Learner, Snapshot};
+use crate::smart::scores;
 use crate::userdict::{Entries, UserDict};
+use crate::zh::ZhDictionary;
 
 /// Default top-K for top-K accuracy and MRR.
 pub const DEFAULT_TOP_K: usize = 5;
@@ -30,6 +37,8 @@ pub const DEFAULT_PASSES: usize = 2;
 pub const DEFAULT_MISSES: usize = 10;
 /// Default corpus path, relative to the repository root.
 pub const DEFAULT_CORPUS: &str = "tests/ja_corpus.tsv";
+/// Default smart-conversion test set, relative to the repository root.
+pub const DEFAULT_SMART_CORPUS: &str = "tests/smart_eval.tsv";
 
 /// One corpus row: hiragana reading and the expected conversion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -862,6 +871,424 @@ pub fn reading_is_hiragana(reading: &str) -> bool {
     crate::kana::is_kana_str(reading)
 }
 
+fn lang_code(l: Language) -> &'static str {
+    match l {
+        Language::Japanese => "ja",
+        Language::Chinese => "zh",
+        Language::English => "en",
+    }
+}
+
+fn parse_lang(s: &str) -> Option<Language> {
+    match s {
+        "ja" => Some(Language::Japanese),
+        "zh" => Some(Language::Chinese),
+        "en" => Some(Language::English),
+        _ => None,
+    }
+}
+
+fn lang_index(l: Language) -> usize {
+    match l {
+        Language::Japanese => 0,
+        Language::Chinese => 1,
+        Language::English => 2,
+    }
+}
+
+/// One smart-eval row after expanding `mode = *`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartCase {
+    pub table: String,
+    pub keys: String,
+    pub mode: Language,
+    pub expected: Language,
+}
+
+/// Parses `table<TAB>keys<TAB>mode<TAB>expected`. `mode` may be `*`.
+/// Blank lines, `#` comments, and trailing ` #` comments are ignored.
+pub fn parse_smart_corpus(text: &str) -> Result<Vec<SmartCase>, EvalError> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim_end_matches('\r');
+        let line = line.split(" #").next().unwrap_or("");
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+        if cols.len() != 4 {
+            return Err(EvalError::Corpus {
+                line: i + 1,
+                message: format!("expected 4 tab-separated fields, got {}", cols.len()),
+            });
+        }
+        let table = cols[0];
+        if table != "romaji" && table != "gogyo" {
+            return Err(EvalError::Corpus {
+                line: i + 1,
+                message: format!("table must be romaji or gogyo, got {table:?}"),
+            });
+        }
+        if cols[1].is_empty() {
+            return Err(EvalError::Corpus {
+                line: i + 1,
+                message: "keys must be non-empty".into(),
+            });
+        }
+        let expected = parse_lang(cols[3]).ok_or_else(|| EvalError::Corpus {
+            line: i + 1,
+            message: format!("expected language must be ja, zh or en, got {:?}", cols[3]),
+        })?;
+        let modes: Vec<Language> = match cols[2] {
+            "*" => vec![Language::Japanese, Language::Chinese, Language::English],
+            m => vec![parse_lang(m).ok_or_else(|| EvalError::Corpus {
+                line: i + 1,
+                message: format!("mode must be ja, zh, en or *, got {m:?}"),
+            })?],
+        };
+        for mode in modes {
+            out.push(SmartCase {
+                table: table.to_string(),
+                keys: cols[1].to_string(),
+                mode,
+                expected,
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(EvalError::EmptyCorpus);
+    }
+    Ok(out)
+}
+
+/// Accuracy of one expected language.
+#[derive(Debug, Clone, Serialize)]
+pub struct LangAccuracy {
+    pub lang: String,
+    pub correct: usize,
+    pub total: usize,
+    pub pct: f64,
+}
+
+/// One classified smart-eval case.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartRow {
+    pub table: String,
+    pub keys: String,
+    pub mode: String,
+    pub expected: String,
+    pub got: String,
+    pub ok: bool,
+    pub ja: Option<f32>,
+    pub zh: Option<f32>,
+    pub en: Option<f32>,
+}
+
+/// One misclassified smart-eval case.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartMiss {
+    pub table: String,
+    pub keys: String,
+    pub mode: String,
+    pub expected: String,
+    pub got: String,
+    pub ja: Option<f32>,
+    pub zh: Option<f32>,
+    pub en: Option<f32>,
+}
+
+impl From<&SmartRow> for SmartMiss {
+    fn from(row: &SmartRow) -> Self {
+        Self {
+            table: row.table.clone(),
+            keys: row.keys.clone(),
+            mode: row.mode.clone(),
+            expected: row.expected.clone(),
+            got: row.got.clone(),
+            ja: row.ja,
+            zh: row.zh,
+            en: row.en,
+        }
+    }
+}
+
+/// Full smart-conversion evaluation output.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartEvalReport {
+    pub corpus: String,
+    pub dict: String,
+    pub zh_dict: String,
+    pub en_dict: String,
+    pub extra: Option<String>,
+    pub total: usize,
+    pub correct: usize,
+    pub accuracy_pct: f64,
+    pub by_language: Vec<LangAccuracy>,
+    /// `confusion[expected][predicted]` in ja, zh, en order.
+    pub confusion: [[usize; 3]; 3],
+    pub misses: Vec<SmartMiss>,
+    #[serde(skip)]
+    pub rows: Vec<SmartRow>,
+}
+
+/// Dictionaries used for smart-conversion evaluation.
+pub struct SmartEvalRequest<'a> {
+    pub dict_path: &'a Path,
+    pub zh_path: &'a Path,
+    pub en_path: &'a Path,
+    pub extra_path: Option<&'a Path>,
+    pub corpus_path: &'a Path,
+}
+
+fn pct(correct: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        100.0 * correct as f64 / total as f64
+    }
+}
+
+fn sibling_dict(dict: &Path, name: &str) -> PathBuf {
+    dict.parent().unwrap_or_else(|| Path::new(".")).join(name)
+}
+
+/// Default Chinese / English / extra dictionary paths next to `sanmi.dict`.
+pub fn default_smart_dicts(dict: &Path) -> (PathBuf, PathBuf, Option<PathBuf>) {
+    let zh = sibling_dict(dict, "sanmi-zh.dict");
+    let en = sibling_dict(dict, "sanmi-en.dict");
+    let extra = sibling_dict(dict, "sanmi-ja-extra.dict");
+    (zh, en, extra.exists().then_some(extra))
+}
+
+/// Runs smart-conversion evaluation on `req`.
+pub fn run_smart_eval(req: &SmartEvalRequest<'_>) -> Result<SmartEvalReport, EvalError> {
+    let dict = std::sync::Arc::new(Dictionary::open(req.dict_path).map_err(|e| {
+        EvalError::Io(
+            req.dict_path.to_path_buf(),
+            std::io::Error::other(e.to_string()),
+        )
+    })?);
+    let zh = std::sync::Arc::new(ZhDictionary::open(req.zh_path).map_err(|e| {
+        EvalError::Io(
+            req.zh_path.to_path_buf(),
+            std::io::Error::other(e.to_string()),
+        )
+    })?);
+    let en = std::sync::Arc::new(EnDictionary::open(req.en_path).map_err(|e| {
+        EvalError::Io(
+            req.en_path.to_path_buf(),
+            std::io::Error::other(e.to_string()),
+        )
+    })?);
+    let extra = match req.extra_path {
+        Some(p) => Some(std::sync::Arc::new(ExtraDictionary::open(p).map_err(
+            |e| EvalError::Io(p.to_path_buf(), std::io::Error::other(e.to_string())),
+        )?)),
+        None => None,
+    };
+    let text = fs::read_to_string(req.corpus_path)
+        .map_err(|e| EvalError::Io(req.corpus_path.to_path_buf(), e))?;
+    let cases = parse_smart_corpus(&text)?;
+
+    let engine = |table: &str| {
+        let toml = format!("[layout.japanese]\ntable = \"builtin:{table}\"\n");
+        let mut e = Engine::new(
+            Config::from_toml_str(&toml, Path::new(".")).expect("builtin table config"),
+        );
+        e.set_dictionary(Some(dict.clone()));
+        e.set_chinese_dictionary(Some(zh.clone()));
+        e.set_english_dictionary(Some(en.clone()));
+        e.set_japanese_extra_dictionary(extra.clone());
+        e
+    };
+    let mut engines = [("romaji", engine("romaji")), ("gogyo", engine("gogyo"))];
+
+    let mut confusion = [[0usize; 3]; 3];
+    let mut by_total = [0usize; 3];
+    let mut by_correct = [0usize; 3];
+    let mut misses = Vec::new();
+    let mut rows = Vec::new();
+    let mut correct = 0usize;
+
+    for case in &cases {
+        let e = &mut engines
+            .iter_mut()
+            .find(|(t, _)| *t == case.table)
+            .expect("table")
+            .1;
+        e.reset();
+        for c in case.keys.chars() {
+            e.handle_key(&KeyEvent::ch(c));
+        }
+        e.set_last_mode(case.mode);
+        let features = e.smart_features();
+        let got = e.smart_language();
+        let s = scores(&features);
+        let ei = lang_index(case.expected);
+        let gi = lang_index(got);
+        confusion[ei][gi] += 1;
+        by_total[ei] += 1;
+        let ok = got == case.expected;
+        if ok {
+            correct += 1;
+            by_correct[ei] += 1;
+        }
+        let row = SmartRow {
+            table: case.table.clone(),
+            keys: case.keys.clone(),
+            mode: lang_code(case.mode).into(),
+            expected: lang_code(case.expected).into(),
+            got: lang_code(got).into(),
+            ok,
+            ja: s[0],
+            zh: s[1],
+            en: s[2],
+        };
+        if !ok {
+            misses.push(SmartMiss::from(&row));
+        }
+        rows.push(row);
+        e.reset();
+    }
+
+    let langs = ["ja", "zh", "en"];
+    Ok(SmartEvalReport {
+        corpus: req.corpus_path.display().to_string(),
+        dict: req.dict_path.display().to_string(),
+        zh_dict: req.zh_path.display().to_string(),
+        en_dict: req.en_path.display().to_string(),
+        extra: req.extra_path.map(|p| p.display().to_string()),
+        total: cases.len(),
+        correct,
+        accuracy_pct: pct(correct, cases.len()),
+        by_language: langs
+            .iter()
+            .enumerate()
+            .map(|(i, lang)| LangAccuracy {
+                lang: (*lang).into(),
+                correct: by_correct[i],
+                total: by_total[i],
+                pct: pct(by_correct[i], by_total[i]),
+            })
+            .collect(),
+        confusion,
+        misses,
+        rows,
+    })
+}
+
+/// Builds a report from already-classified pairs (for tests).
+pub fn smart_report_from_pairs(
+    pairs: &[(Language, Language)],
+    misses: Vec<SmartMiss>,
+) -> SmartEvalReport {
+    let mut confusion = [[0usize; 3]; 3];
+    let mut by_total = [0usize; 3];
+    let mut by_correct = [0usize; 3];
+    let mut correct = 0usize;
+    for &(expected, got) in pairs {
+        let ei = lang_index(expected);
+        let gi = lang_index(got);
+        confusion[ei][gi] += 1;
+        by_total[ei] += 1;
+        if expected == got {
+            correct += 1;
+            by_correct[ei] += 1;
+        }
+    }
+    let langs = ["ja", "zh", "en"];
+    SmartEvalReport {
+        corpus: "mem".into(),
+        dict: "fixture".into(),
+        zh_dict: "fixture".into(),
+        en_dict: "fixture".into(),
+        extra: None,
+        total: pairs.len(),
+        correct,
+        accuracy_pct: pct(correct, pairs.len()),
+        by_language: langs
+            .iter()
+            .enumerate()
+            .map(|(i, lang)| LangAccuracy {
+                lang: (*lang).into(),
+                correct: by_correct[i],
+                total: by_total[i],
+                pct: pct(by_correct[i], by_total[i]),
+            })
+            .collect(),
+        confusion,
+        misses,
+        rows: Vec::new(),
+    }
+}
+
+/// Plain-text smart-eval report. No ANSI colour.
+pub fn format_smart_plain(report: &SmartEvalReport, verbose: bool) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "corpus {} ({} cases)\n",
+        report.corpus, report.total
+    ));
+    out.push_str(&format!(
+        "accuracy  {}/{} ({:.1}%)\n",
+        report.correct, report.total, report.accuracy_pct
+    ));
+    for row in &report.by_language {
+        out.push_str(&format!(
+            "{}  {}/{} ({:.1}%)\n",
+            row.lang, row.correct, row.total, row.pct
+        ));
+    }
+    out.push('\n');
+    out.push_str("confusion (expected \\ predicted)\n");
+    out.push_str("      ja    zh    en\n");
+    let names = ["ja", "zh", "en"];
+    for (i, name) in names.iter().enumerate() {
+        out.push_str(&format!(
+            "{name}  {:>4}  {:>4}  {:>4}\n",
+            report.confusion[i][0], report.confusion[i][1], report.confusion[i][2]
+        ));
+    }
+    if verbose && !report.rows.is_empty() {
+        out.push('\n');
+        for row in &report.rows {
+            out.push_str(&format!(
+                "{} {} {:<14} mode={} want={} got={}  ja={:?} zh={:?} en={:?}\n",
+                if row.ok { "ok  " } else { "MISS" },
+                row.table,
+                row.keys,
+                row.mode,
+                row.expected,
+                row.got,
+                row.ja,
+                row.zh,
+                row.en
+            ));
+        }
+    } else if !report.misses.is_empty() {
+        out.push('\n');
+        for miss in &report.misses {
+            out.push_str(&format!(
+                "MISS {} {:<14} mode={} want={} got={}  ja={:?} zh={:?} en={:?}\n",
+                miss.table,
+                miss.keys,
+                miss.mode,
+                miss.expected,
+                miss.got,
+                miss.ja,
+                miss.zh,
+                miss.en
+            ));
+        }
+    }
+    out
+}
+
+/// JSON smart-eval report.
+pub fn format_smart_json(report: &SmartEvalReport) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1150,5 +1577,92 @@ mod tests {
         let _ = readings;
         assert!(items.iter().any(|i| i.expected.contains('箸')));
         assert!(items.iter().any(|i| i.expected.contains('端')));
+    }
+
+    #[test]
+    fn parse_smart_corpus_expands_star_mode() {
+        let text = "# header\nromaji\t2bai\tja\tja\nromaji\thello\t*\ten\n\n";
+        let cases = parse_smart_corpus(text).unwrap();
+        assert_eq!(cases.len(), 4);
+        assert_eq!(cases[0].keys, "2bai");
+        assert_eq!(cases[0].mode, Language::Japanese);
+        assert_eq!(cases[1].mode, Language::Japanese);
+        assert_eq!(cases[2].mode, Language::Chinese);
+        assert_eq!(cases[3].mode, Language::English);
+        assert!(cases[1..].iter().all(|c| c.expected == Language::English));
+    }
+
+    #[test]
+    fn parse_smart_corpus_rejects_bad_table() {
+        let err = parse_smart_corpus("kana\thello\t*\ten\n").unwrap_err();
+        match err {
+            EvalError::Corpus { line, .. } => assert_eq!(line, 1),
+            other => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn smart_confusion_matrix_and_plain_output() {
+        let report = smart_report_from_pairs(
+            &[
+                (Language::Japanese, Language::Japanese),
+                (Language::Japanese, Language::English),
+                (Language::Chinese, Language::Chinese),
+                (Language::English, Language::English),
+                (Language::English, Language::Japanese),
+            ],
+            vec![SmartMiss {
+                table: "romaji".into(),
+                keys: "2bai".into(),
+                mode: "ja".into(),
+                expected: "ja".into(),
+                got: "en".into(),
+                ja: Some(1.0),
+                zh: None,
+                en: Some(2.0),
+            }],
+        );
+        assert_eq!(report.total, 5);
+        assert_eq!(report.correct, 3);
+        assert_eq!(report.confusion[0], [1, 0, 1]);
+        assert_eq!(report.confusion[1], [0, 1, 0]);
+        assert_eq!(report.confusion[2], [1, 0, 1]);
+        assert_eq!(report.by_language[0].correct, 1);
+        assert_eq!(report.by_language[0].total, 2);
+        let plain = format_smart_plain(&report, false);
+        assert!(plain.contains("accuracy  3/5"));
+        assert!(plain.contains("confusion (expected \\ predicted)"));
+        assert!(plain.contains("MISS romaji 2bai"));
+        assert!(!plain.contains('\u{1b}'));
+        assert!(!plain.contains("[90m"), "must not use DarkGray / ANSI 8");
+        let json = format_smart_json(&report).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["correct"], 3);
+        assert_eq!(v["confusion"][0][2], 1);
+    }
+
+    #[test]
+    fn bundled_smart_eval_covers_digit_cases() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/smart_eval.tsv");
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let cases = parse_smart_corpus(&text).unwrap();
+        for keys in ["2bai", "3gatsu", "100en", "2026nen", "5fun", "2kai"] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| c.keys == keys && c.expected == Language::Japanese),
+                "missing Japanese digit case {keys}"
+            );
+        }
+        for keys in ["mp4", "3d", "utf8", "v2", "h264"] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| c.keys == keys && c.expected == Language::English),
+                "missing English digit case {keys}"
+            );
+        }
+        assert!(cases.iter().any(|c| c.keys == "123"));
+        assert!(cases.iter().any(|c| c.expected == Language::Chinese));
     }
 }
