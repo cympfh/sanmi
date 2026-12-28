@@ -233,11 +233,50 @@ const LEARNED_BONUS_PER_USE: i32 = 300;
 /// Learned surfaces tried per reading.
 const LEARNED_PER_SPAN: usize = 3;
 
+/// True when `n` writes its input units as hiragana or katakana.
+fn kana_self(g: &InputGraph, n: &Node) -> bool {
+    let typed: String = g.units[n.start..n.end]
+        .iter()
+        .map(|u| u.text.as_str())
+        .collect();
+    !g.units[n.start..n.end].iter().any(|u| u.letter)
+        && (n.surface == typed || n.surface == to_katakana(&typed))
+}
+
+/// How hiragana-identical nodes take part in [`ordinary_cost`].
+#[derive(Clone, Copy)]
+enum KanaSelf {
+    /// Keep every dictionary node, including particles whose surface is the
+    /// reading (`を`, `に`, `が`, …). Needed so a learned phrase can take its
+    /// left and right POS ids from the words it is written with.
+    Keep,
+    /// Drop a kana spelling of the *whole* span: it costs nothing, so a
+    /// learned word priced against it would be nearly free. Partial kana
+    /// words (a trailing `を` or `に`) stay; without them the span often has
+    /// no cover at all.
+    DropWholeSpan,
+}
+
+/// Learned node cost: `base` minus the learning bonus, plus a rank tie-break.
+fn learned_node_cost(base: i32, bonus: i32, tie: i32) -> i32 {
+    base.saturating_sub(bonus).saturating_add(tie)
+}
+
+/// Options for [`ordinary_cost`]: which kana-identical nodes to keep, and
+/// an optional surface the path must spell.
+#[derive(Clone, Copy)]
+struct OrdinaryCover<'a> {
+    kana: KanaSelf,
+    surface: Option<&'a str>,
+}
+
 /// The cheapest ordinary conversion of units `start..end` on its own (the
 /// words and the connections between them, not the ends), with the first
-/// word's left id and the last word's right id. The kana spellings of the
-/// input itself do not count: they cost nothing, so a learned word priced
-/// against them would be nearly free.
+/// word's left id and the last word's right id.
+///
+/// `cover.surface`, when given, keeps only paths whose concatenated surfaces
+/// equal that string, so a learned phrase takes POS ids from the words it is
+/// written with rather than from a cheaper homophone path.
 fn ordinary_cost(
     dict: &Dictionary,
     g: &InputGraph,
@@ -245,41 +284,164 @@ fn ordinary_cost(
     start: usize,
     end: usize,
     keep: &dyn Fn(&Node) -> bool,
+    cover: OrdinaryCover<'_>,
 ) -> Option<(i32, u16, u16)> {
-    let kana_self = |n: &Node| {
-        let typed: String = g.units[n.start..n.end]
-            .iter()
-            .map(|u| u.text.as_str())
-            .collect();
-        !g.units[n.start..n.end].iter().any(|u| u.letter)
-            && (n.surface == typed || n.surface == to_katakana(&typed))
-    };
-    let mut by_start: Vec<Vec<&Node>> = vec![Vec::new(); end - start];
-    for n in nodes {
-        if !(n.unknown || n.start < start || n.end > end || kana_self(n) || !keep(n)) {
-            by_start[n.start - start].push(n);
-        }
+    if start >= end {
+        return None;
     }
-    // best[p - start]: cheapest cover of start..p, as (cost, first word's
-    // lid, last word's rid).
-    let mut best: Vec<Option<(i32, u16, u16)>> = vec![None; end - start + 1];
+    let span = end - start;
+    let mut by_start: Vec<Vec<&Node>> = vec![Vec::new(); span];
+    for n in nodes {
+        if n.unknown || n.start < start || n.end > end || !keep(n) {
+            continue;
+        }
+        if matches!(cover.kana, KanaSelf::DropWholeSpan)
+            && n.start == start
+            && n.end == end
+            && kana_self(g, n)
+        {
+            continue;
+        }
+        by_start[n.start - start].push(n);
+    }
+    cheapest_cover(dict, start, end, &by_start, cover.surface)
+}
+
+/// Cheapest cover of `start..end` from `by_start`, optionally limited to
+/// paths whose surfaces concatenate to `surface`.
+fn cheapest_cover(
+    dict: &Dictionary,
+    start: usize,
+    end: usize,
+    by_start: &[Vec<&Node>],
+    surface: Option<&str>,
+) -> Option<(i32, u16, u16)> {
+    let span = end - start;
+    // Surface matching tracks how many bytes of `surface` the path has
+    // written. Without a target the second axis is unused (width 1).
+    let cols = surface.map(|s| s.len() + 1).unwrap_or(1);
+    let mut best: Vec<Vec<Option<(i32, u16, u16)>>> = vec![vec![None; cols]; span + 1];
     for pos in start..end {
-        for n in &by_start[pos - start] {
-            let (cost, first) = if pos == start {
-                (n.cost, n.lid)
-            } else {
-                let Some((c, first, last)) = best[pos - start] else {
-                    continue;
+        let off = pos - start;
+        let consumed_upto = if surface.is_some() { cols } else { 1 };
+        for consumed in 0..consumed_upto {
+            if pos != start && best[off][consumed].is_none() {
+                continue;
+            }
+            if pos == start && consumed != 0 {
+                continue;
+            }
+            for n in &by_start[off] {
+                let next_consumed = if let Some(target) = surface {
+                    if consumed > target.len()
+                        || !target[consumed..].starts_with(n.surface.as_str())
+                    {
+                        continue;
+                    }
+                    consumed + n.surface.len()
+                } else {
+                    0
                 };
-                (c + dict.conn(last, n.lid) + n.cost, first)
-            };
-            let slot = &mut best[n.end - start];
-            if slot.is_none_or(|(old, _, _)| cost < old) {
-                *slot = Some((cost, first, n.rid));
+                let (cost, first) = if pos == start {
+                    (n.cost, n.lid)
+                } else {
+                    let Some((c, first, last)) = best[off][consumed] else {
+                        continue;
+                    };
+                    (
+                        c.saturating_add(dict.conn(last, n.lid))
+                            .saturating_add(n.cost),
+                        first,
+                    )
+                };
+                let slot = &mut best[n.end - start][next_consumed];
+                if slot.is_none_or(|(old, _, _)| cost < old) {
+                    *slot = Some((cost, first, n.rid));
+                }
             }
         }
     }
-    best[end - start]
+    match surface {
+        Some(target) => best[span][target.len()],
+        None => best[span][0],
+    }
+}
+
+/// Rival cost of units `start..end`: prefer a cover that is not the kana
+/// spelling of the whole span, and fall back to any dictionary cover.
+fn ordinary_rival_cost(
+    dict: &Dictionary,
+    g: &InputGraph,
+    nodes: &[Node],
+    start: usize,
+    end: usize,
+    keep: &dyn Fn(&Node) -> bool,
+) -> Option<(i32, u16, u16)> {
+    ordinary_cost(
+        dict,
+        g,
+        nodes,
+        start,
+        end,
+        keep,
+        OrdinaryCover {
+            kana: KanaSelf::DropWholeSpan,
+            surface: None,
+        },
+    )
+    .or_else(|| {
+        ordinary_cost(
+            dict,
+            g,
+            nodes,
+            start,
+            end,
+            keep,
+            OrdinaryCover {
+                kana: KanaSelf::Keep,
+                surface: None,
+            },
+        )
+    })
+}
+
+/// POS ids of a learned phrase: the best path whose surfaces spell `surface`,
+/// otherwise the best dictionary cover of the reading.
+fn learned_phrase_ids(
+    dict: &Dictionary,
+    g: &InputGraph,
+    nodes: &[Node],
+    start: usize,
+    end: usize,
+    surface: &str,
+) -> Option<(u16, u16)> {
+    ordinary_cost(
+        dict,
+        g,
+        nodes,
+        start,
+        end,
+        &|_| true,
+        OrdinaryCover {
+            kana: KanaSelf::Keep,
+            surface: Some(surface),
+        },
+    )
+    .or_else(|| {
+        ordinary_cost(
+            dict,
+            g,
+            nodes,
+            start,
+            end,
+            &|_| true,
+            OrdinaryCover {
+                kana: KanaSelf::Keep,
+                surface: None,
+            },
+        )
+    })
+    .map(|(_, first, last)| (first, last))
 }
 
 /// The kind of word a left/right id is: independent words, words that attach
@@ -369,35 +531,65 @@ fn learned_from(
                                     .find(|e| e.cost as i32 == low)
                                     .map_or(0, |e| word_kind(dict, e.lid));
                                 let surface = w.surface.as_str();
-                                let rival =
-                                    ordinary_cost(dict, g, ordinary_nodes, start, slot.to, &|n| {
-                                        n.surface != surface && word_kind(dict, n.lid) == kind
-                                    });
-                                let Some((c, _, _)) = rival else { continue };
-                                let new_low = (c - bonus + tie).min(low);
-                                for e in own {
-                                    push(e.lid, e.rid, new_low + e.cost as i32 - low);
-                                }
-                            }
-                            None => {
-                                // A phrase the dictionary does not have: priced
-                                // like the best ordinary conversion.
-                                match ordinary_cost(
+                                let rival = ordinary_rival_cost(
                                     dict,
                                     g,
                                     ordinary_nodes,
                                     start,
                                     slot.to,
-                                    &|_| true,
+                                    &|n| n.surface != surface && word_kind(dict, n.lid) == kind,
+                                );
+                                let Some((c, _, _)) = rival else { continue };
+                                let new_low = learned_node_cost(c, bonus, tie).min(low);
+                                for e in own {
+                                    push(
+                                        e.lid,
+                                        e.rid,
+                                        new_low.saturating_add(e.cost as i32).saturating_sub(low),
+                                    );
+                                }
+                            }
+                            None => {
+                                // A phrase the dictionary does not have: POS
+                                // ids from the constituent path that spells
+                                // it (trailing particles keep their own
+                                // right id), priced like the best ordinary
+                                // conversion. `unknown_id` only when no
+                                // dictionary path covers the reading at all.
+                                let ids = learned_phrase_ids(
+                                    dict,
+                                    g,
+                                    ordinary_nodes,
+                                    start,
+                                    slot.to,
+                                    w.surface.as_str(),
+                                );
+                                match (
+                                    ids,
+                                    ordinary_rival_cost(
+                                        dict,
+                                        g,
+                                        ordinary_nodes,
+                                        start,
+                                        slot.to,
+                                        &|_| true,
+                                    ),
                                 ) {
-                                    Some((c, first, last)) => push(first, last, c - bonus + tie),
-                                    None => {
+                                    (Some((first, last)), Some((c, _, _))) => {
+                                        push(first, last, learned_node_cost(c, bonus, tie));
+                                    }
+                                    (Some((first, last)), None) => {
+                                        let new_cost =
+                                            LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
+                                        push(first, last, learned_node_cost(new_cost, bonus, tie));
+                                    }
+                                    (None, _) => {
                                         let new_cost =
                                             LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
                                         push(
                                             dict.unknown_id(),
                                             dict.unknown_id(),
-                                            new_cost - bonus + tie,
+                                            learned_node_cost(new_cost, bonus, tie),
                                         );
                                     }
                                 }
@@ -1555,6 +1747,143 @@ pub(crate) mod tests {
     fn texts_of(d: &Dictionary, reading: &str) -> Vec<String> {
         let g = InputGraph::new(&kana_view(reading), None);
         convert(d, &g, 30).into_iter().map(|c| c.text).collect()
+    }
+
+    /// POS ids: 0 BOS/EOS, 1 noun, 2 を, 3 に, 4 の, 5 verb that follows a
+    /// particle, 6 word that follows a noun (or unknown), 7 digit, 8 unknown.
+    /// After a noun, 化して / 億 win; after を / に, 貸して / 置く win.
+    fn particle_fixture() -> Dictionary {
+        let n = 9;
+        let mut m = vec![1200i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 0);
+        set(0, 5, 400);
+        set(1, 2, 0);
+        set(1, 3, 0);
+        set(1, 4, 0);
+        set(1, 1, 50);
+        set(1, 5, 700);
+        set(1, 6, 0);
+        set(2, 5, 0);
+        set(2, 6, 800);
+        set(2, 1, 50);
+        set(3, 5, 0);
+        set(3, 6, 800);
+        set(3, 1, 50);
+        set(4, 1, 0);
+        set(5, 0, 0);
+        set(6, 0, 0);
+        set(7, 5, 800);
+        set(7, 6, 0);
+        set(8, 5, 700);
+        set(8, 6, 0);
+        set(1, 0, 0);
+        set(8, 0, 200);
+        let mut b = Builder::new(n, m, 8);
+        b.set_flags(2, FLAG_ATTACH);
+        b.set_flags(3, FLAG_ATTACH);
+        b.set_flags(4, FLAG_ATTACH);
+        b.add("じゅうでんき", 1, 1, 800, "充電器");
+        b.add("がくしゅうきのう", 1, 1, 800, "学習機能");
+        b.add("つくえ", 1, 1, 600, "机");
+        b.add("はし", 1, 1, 700, "端");
+        b.add("この", 1, 1, 200, "この");
+        b.add("おん", 1, 1, 800, "オン");
+        // Cheaper as a word, but only after a noun: after を, オン wins.
+        b.add("おん", 6, 6, 200, "音");
+        b.add("を", 2, 2, 0, "を");
+        b.add("に", 3, 3, 0, "に");
+        b.add("に", 7, 7, 900, "2");
+        b.add("の", 4, 4, 0, "の");
+        b.add("かして", 5, 5, 500, "貸して");
+        b.add("かして", 6, 6, 200, "化して");
+        b.add("おく", 5, 5, 500, "置く");
+        b.add("おく", 6, 6, 200, "億");
+        b.add("する", 5, 5, 400, "する");
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn learned_nodes<'a>(l: &'a Lattice, surface: &str) -> Vec<&'a Node> {
+        l.nodes.iter().filter(|n| n.surface == surface).collect()
+    }
+
+    fn convert_learned(d: &Dictionary, snap: &crate::learn::Snapshot, reading: &str) -> String {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert_with(d, &g, 5, Some(&snap.japanese))[0].text.clone()
+    }
+
+    #[test]
+    fn learned_phrase_ending_in_wo_keeps_particle_right_id() {
+        let d = particle_fixture();
+        let g = InputGraph::new(&kana_view("じゅうでんきをかして"), None);
+        assert_eq!(convert(&d, &g, 1)[0].text, "充電器を貸して");
+
+        let s = learned(&[("じゅうでんきを", "充電器を", 1)]);
+        let l = Lattice::new_full(&d, &g, Some(&s.japanese), None);
+        let nodes = learned_nodes(&l, "充電器を");
+        assert!(!nodes.is_empty(), "learned 充電器を must enter the lattice");
+        for n in &nodes {
+            assert_eq!(n.lid, 1, "left id is the noun 充電器: {n:?}");
+            assert_eq!(n.rid, 2, "right id is the particle を, not unknown: {n:?}");
+            assert_ne!(n.rid, d.unknown_id());
+        }
+        assert_eq!(
+            convert_learned(&d, &s, "じゅうでんきをかして"),
+            "充電器を貸して"
+        );
+
+        let s = learned(&[("がくしゅうきのうを", "学習機能を", 1)]);
+        let g = InputGraph::new(&kana_view("がくしゅうきのうをおんにする"), None);
+        let l = Lattice::new_full(&d, &g, Some(&s.japanese), None);
+        let nodes = learned_nodes(&l, "学習機能を");
+        assert!(!nodes.is_empty());
+        for n in &nodes {
+            assert_eq!(n.rid, 2, "学習機能を must keep を's right id: {n:?}");
+        }
+        assert_eq!(
+            convert_learned(&d, &s, "がくしゅうきのうをおんにする"),
+            "学習機能をオンにする"
+        );
+    }
+
+    #[test]
+    fn learned_phrase_ending_in_ni_keeps_particle_right_id() {
+        let d = particle_fixture();
+        let g = InputGraph::new(&kana_view("つくえのはしにおく"), None);
+        assert_eq!(convert(&d, &g, 1)[0].text, "机の端に置く");
+
+        let s = learned(&[("つくえのはしに", "机の端に", 1)]);
+        let l = Lattice::new_full(&d, &g, Some(&s.japanese), None);
+        let nodes = learned_nodes(&l, "机の端に");
+        assert!(!nodes.is_empty(), "learned 机の端に must enter the lattice");
+        for n in &nodes {
+            assert_eq!(n.lid, 1, "left id is the noun 机: {n:?}");
+            assert_eq!(
+                n.rid, 3,
+                "right id is the particle に, not the digit 2: {n:?}"
+            );
+            assert_ne!(n.rid, 7);
+            assert_ne!(n.rid, d.unknown_id());
+        }
+        assert_eq!(
+            convert_learned(&d, &s, "つくえのはしにおく"),
+            "机の端に置く"
+        );
+    }
+
+    #[test]
+    fn learned_phrase_starting_with_hiragana_keeps_left_id() {
+        let d = particle_fixture();
+        let g = InputGraph::new(&kana_view("このはしにおく"), None);
+        let s = learned(&[("このはしに", "この端に", 1)]);
+        let l = Lattice::new_full(&d, &g, Some(&s.japanese), None);
+        let nodes = learned_nodes(&l, "この端に");
+        assert!(!nodes.is_empty(), "learned この端に must enter the lattice");
+        for n in &nodes {
+            assert_eq!(n.lid, 1, "left id is the hiragana word この: {n:?}");
+            assert_eq!(n.rid, 3, "right id is the particle に: {n:?}");
+        }
+        assert_eq!(convert_learned(&d, &s, "このはしにおく"), "この端に置く");
     }
 
     #[test]
