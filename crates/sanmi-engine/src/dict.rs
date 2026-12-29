@@ -8,11 +8,18 @@
 //! magic "SANMIDIC" | version u32 | n u32 | unknown_id u16 | reserved u16
 //! matrix_off u64 | matrix_len u64 | fst_off u64 | fst_len u64 | entries_off u64 | entries_len u64
 //! (version 2) flags_off u64 | flags_len u64
+//! (version 3) bigram_off u64 | bigram_len u64
 //! matrix: n*n i16, index = prev_right_id * n + next_left_id
 //! flags:  n bytes, one per POS id ([`FLAG_ATTACH`]: attaches to the previous phrase)
 //! fst:    reading (UTF-8 hiragana) -> byte offset of its group in entries
 //! entries: per reading: count u16, then count x (lid u16, rid u16, cost i16, len u8, surface)
+//! bigram: fst "A\0w1\0w2" / "S\0w1\0w2" -> extra cost + 32768
 //! ```
+//!
+//! The bigram section is an extra score on Japanese Viterbi edges. `A` is an
+//! adjacent word pair; `S` is a content-word pair that skipped intervening
+//! particles and auxiliaries. Unseen pairs add nothing (backoff is no
+//! change). Version 1 and 2 files have no bigram section.
 
 use std::fmt;
 use std::ops::Range;
@@ -20,9 +27,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"SANMIDIC";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const HEADER_LEN_V1: usize = 8 + 4 + 4 + 2 + 2 + 8 * 6;
-const HEADER_LEN: usize = HEADER_LEN_V1 + 8 * 2;
+const HEADER_LEN_V2: usize = HEADER_LEN_V1 + 8 * 2;
+const HEADER_LEN: usize = HEADER_LEN_V2 + 8 * 2;
+/// Offset added to bigram costs stored as fst outputs.
+const BIGRAM_BIAS: i64 = 32768;
+/// Adjacent word pair.
+pub const BIGRAM_ADJ: u8 = b'A';
+/// Content-word pair skipping particles and auxiliaries.
+pub const BIGRAM_SKIP: u8 = b'S';
 
 /// POS flag: words with this id (particles, auxiliaries, suffixes) attach to
 /// the previous phrase (文節) instead of starting a new one.
@@ -89,6 +103,10 @@ pub struct Dictionary {
     entries: Range<usize>,
     /// Empty for version-1 files.
     flags: Range<usize>,
+    /// Word-bigram fst (version 3). `None` when the section is missing or empty.
+    bigram: Option<fst::Map<Slice>>,
+    /// Same pairs as `bigram`, for lookups during conversion. Built once at load.
+    bigram_index: Option<std::collections::HashMap<Vec<u8>, i32>>,
 }
 
 impl fmt::Debug for Dictionary {
@@ -96,6 +114,7 @@ impl fmt::Debug for Dictionary {
         f.debug_struct("Dictionary")
             .field("ids", &self.n)
             .field("readings", &self.fst.len())
+            .field("bigrams", &self.bigram.as_ref().map_or(0, |m| m.len()))
             .finish()
     }
 }
@@ -133,10 +152,15 @@ impl Dictionary {
             return Err(DictError("not a sanmi dictionary".into()));
         }
         let version = u32_at(b, 8);
-        if version != 1 && version != VERSION {
+        if version != 1 && version != 2 && version != VERSION {
             return Err(DictError(format!("unsupported version {version}")));
         }
-        if version == 2 && b.len() < HEADER_LEN {
+        let header_len = match version {
+            1 => HEADER_LEN_V1,
+            2 => HEADER_LEN_V2,
+            _ => HEADER_LEN,
+        };
+        if b.len() < header_len {
             return Err(DictError("truncated header".into()));
         }
         let n = u32_at(b, 12) as usize;
@@ -153,6 +177,7 @@ impl Dictionary {
         let fst_range = sec(1)?;
         let entries = sec(2)?;
         let flags = if version >= 2 { sec(3)? } else { 0..0 };
+        let bigram_range = if version >= 3 { sec(4)? } else { 0..0 };
         if !flags.is_empty() && flags.len() != n {
             return Err(DictError("bad flags size".into()));
         }
@@ -169,6 +194,26 @@ impl Dictionary {
             range: fst_range,
         })
         .map_err(|e| DictError(e.to_string()))?;
+        let bigram = if bigram_range.is_empty() {
+            None
+        } else {
+            Some(
+                fst::Map::new(Slice {
+                    data: data.clone(),
+                    range: bigram_range,
+                })
+                .map_err(|e| DictError(e.to_string()))?,
+            )
+        };
+        let bigram_index = bigram.as_ref().map(|m| {
+            use fst::Streamer;
+            let mut index = std::collections::HashMap::with_capacity(m.len());
+            let mut stream = m.stream();
+            while let Some((key, value)) = stream.next() {
+                index.insert(key.to_vec(), (value as i64 - BIGRAM_BIAS) as i32);
+            }
+            index
+        });
         Ok(Dictionary {
             data,
             n,
@@ -177,6 +222,8 @@ impl Dictionary {
             fst,
             entries,
             flags,
+            bigram,
+            bigram_index,
         })
     }
 
@@ -236,6 +283,59 @@ impl Dictionary {
             None => Vec::new(),
         }
     }
+
+    /// Whether the dictionary has a Japanese word-bigram model.
+    pub fn has_bigrams(&self) -> bool {
+        self.bigram.is_some()
+    }
+
+    /// Extra cost of the pair (`kind` is [`BIGRAM_ADJ`] or [`BIGRAM_SKIP`]).
+    /// `None` when the pair is unseen: ranking then keeps today's cost.
+    pub fn bigram(&self, kind: u8, first: &str, second: &str) -> Option<i32> {
+        if first.is_empty() || second.is_empty() {
+            return None;
+        }
+        let n = first.len() + second.len() + 3;
+        let mut stack = [0u8; 128];
+        let owned;
+        let key: &[u8] = if n <= stack.len() {
+            stack[0] = kind;
+            stack[1] = 0;
+            stack[2..2 + first.len()].copy_from_slice(first.as_bytes());
+            stack[2 + first.len()] = 0;
+            stack[3 + first.len()..n].copy_from_slice(second.as_bytes());
+            &stack[..n]
+        } else {
+            let mut buf = Vec::with_capacity(n);
+            buf.push(kind);
+            buf.push(0);
+            buf.extend_from_slice(first.as_bytes());
+            buf.push(0);
+            buf.extend_from_slice(second.as_bytes());
+            owned = buf;
+            &owned
+        };
+        if let Some(index) = &self.bigram_index {
+            return index.get(key).copied();
+        }
+        let map = self.bigram.as_ref()?;
+        let v = map.get(key)?;
+        Some((v as i64 - BIGRAM_BIAS) as i32)
+    }
+
+    /// Every `(reading, entry)`, in reading order.
+    pub fn all_entries(&self) -> Vec<(String, Entry)> {
+        use fst::Streamer;
+        let mut out = Vec::new();
+        let mut stream = self.fst.stream();
+        while let Some((key, value)) = stream.next() {
+            let reading = String::from_utf8_lossy(key).into_owned();
+            for e in self.entries_at(value.value()) {
+                out.push((reading.clone(), e));
+            }
+        }
+        out
+    }
 }
 
 /// Builds a dictionary file.
@@ -245,6 +345,8 @@ pub struct Builder {
     matrix: Vec<i16>,
     flags: Vec<u8>,
     entries: Vec<(String, Entry)>,
+    /// (key "A|S\0w1\0w2", extra cost)
+    bigrams: Vec<(Vec<u8>, i16)>,
 }
 
 impl Builder {
@@ -257,7 +359,28 @@ impl Builder {
             matrix,
             flags: vec![0; n],
             entries: Vec::new(),
+            bigrams: Vec::new(),
         }
+    }
+
+    /// Extra cost of `second` after `first` (`kind` is [`BIGRAM_ADJ`] or
+    /// [`BIGRAM_SKIP`]). Negative when the pair is likely.
+    pub fn add_bigram(&mut self, kind: u8, first: &str, second: &str, cost: i16) {
+        if first.is_empty()
+            || second.is_empty()
+            || first.contains('\0')
+            || second.contains('\0')
+            || (kind != BIGRAM_ADJ && kind != BIGRAM_SKIP)
+        {
+            return;
+        }
+        let mut key = Vec::with_capacity(first.len() + second.len() + 3);
+        key.push(kind);
+        key.push(0);
+        key.extend_from_slice(first.as_bytes());
+        key.push(0);
+        key.extend_from_slice(second.as_bytes());
+        self.bigrams.push((key, cost));
     }
 
     /// Sets POS flags for `id` (see [`FLAG_ATTACH`]).
@@ -290,11 +413,29 @@ impl Builder {
         self.entries.is_empty()
     }
 
-    pub fn build(self) -> Result<Vec<u8>, DictError> {
+    pub fn build(mut self) -> Result<Vec<u8>, DictError> {
         let (fst_bytes, blob) = encode_lexicon(self.entries)?;
+        self.bigrams.sort();
+        self.bigrams.dedup_by(|a, b| a.0 == b.0);
+        let bigram_bytes = if self.bigrams.is_empty() {
+            Vec::new()
+        } else {
+            let mut m = fst::MapBuilder::memory();
+            for (k, c) in &self.bigrams {
+                m.insert(k, (*c as i64 + BIGRAM_BIAS) as u64)
+                    .map_err(|e| DictError(e.to_string()))?;
+            }
+            m.into_inner().map_err(|e| DictError(e.to_string()))?
+        };
 
-        let mut out =
-            Vec::with_capacity(HEADER_LEN + self.matrix.len() * 2 + fst_bytes.len() + blob.len());
+        let mut out = Vec::with_capacity(
+            HEADER_LEN
+                + self.matrix.len() * 2
+                + fst_bytes.len()
+                + blob.len()
+                + self.flags.len()
+                + bigram_bytes.len(),
+        );
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&(self.n as u32).to_le_bytes());
@@ -308,6 +449,8 @@ impl Builder {
         let entries_len = blob.len() as u64;
         let flags_off = entries_off + entries_len;
         let flags_len = self.flags.len() as u64;
+        let bigram_off = flags_off + flags_len;
+        let bigram_len = bigram_bytes.len() as u64;
         for v in [
             matrix_off,
             matrix_len,
@@ -317,6 +460,8 @@ impl Builder {
             entries_len,
             flags_off,
             flags_len,
+            bigram_off,
+            bigram_len,
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -327,6 +472,7 @@ impl Builder {
         out.extend_from_slice(&fst_bytes);
         out.extend_from_slice(&blob);
         out.extend_from_slice(&self.flags);
+        out.extend_from_slice(&bigram_bytes);
         Ok(out)
     }
 }
@@ -428,6 +574,21 @@ mod tests {
         assert_eq!(e[1].cost, 70);
         assert_eq!(d.lookup("かんじ")[0].surface, "漢字");
         assert!(d.lookup("か").is_empty());
+        assert!(!d.has_bigrams());
+    }
+
+    #[test]
+    fn bigram_roundtrip() {
+        let mut b = Builder::new(2, vec![0, 1, 2, 3], 1);
+        b.add("は", 1, 1, 100, "歯");
+        b.add_bigram(BIGRAM_SKIP, "歯", "磨く", -800);
+        b.add_bigram(BIGRAM_ADJ, "歯", "を", -100);
+        let d = Dictionary::from_bytes(b.build().unwrap()).unwrap();
+        assert!(d.has_bigrams());
+        assert_eq!(d.bigram(BIGRAM_SKIP, "歯", "磨く"), Some(-800));
+        assert_eq!(d.bigram(BIGRAM_ADJ, "歯", "を"), Some(-100));
+        assert_eq!(d.bigram(BIGRAM_SKIP, "葉", "磨く"), None);
+        assert_eq!(d.bigram(BIGRAM_ADJ, "歯", "磨く"), None);
     }
 
     #[test]
