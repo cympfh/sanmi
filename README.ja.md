@@ -8,7 +8,7 @@ English: [README.md](README.md)
 
 ## 現状
 
-IME がないときと同じように打てて、変換は明示的にします。日本語のかな漢字変換は Mozc の OSS 辞書を使います。打ったキーはかなテーブルで読み、かなになっていないキーや子音だけの入力は、その行のどれかとして変換します（gogyo の `hh` から「書く」「聞く」など）。中国語は声調なしピンインから変換し、簡略ピンインも使えます（`nh` で「你好」、`zgr` で「中国人」）。辞書は jieba の単語表で、並び順は Common Voice（CC0）と Tatoeba（CC BY 2.0 FR）の文から数えた単語バイグラムで決めます。英語は Ctrl+E で、打った綴りを先頭に残したままつづり補正の候補を出します。
+IME がないときと同じように打てて、変換は明示的にします。日本語のかな漢字変換は Mozc の OSS 辞書を使い、並び順は Common Voice（CC0）と Tatoeba（CC BY 2.0 FR）の文から数えた単語バイグラムでも決めます。打ったキーはかなテーブルで読み、かなになっていないキーや子音だけの入力は、その行のどれかとして変換します（gogyo の `hh` から「書く」「聞く」など）。中国語は声調なしピンインから変換し、簡略ピンインも使えます（`nh` で「你好」、`zgr` で「中国人」）。辞書は jieba の単語表で、並び順は Common Voice（CC0）と Tatoeba（CC BY 2.0 FR）の文から数えた単語バイグラムで決めます。英語は Ctrl+E で、打った綴りを先頭に残したままつづり補正の候補を出します。
 
 **x64（64ビット）専用**です。
 
@@ -123,7 +123,7 @@ cargo test --workspace                       # エンジンのテストと、TSF
 cargo build -p sanmi-tsf --release           # Windows (MSVC) で target/release/sanmi.dll を作る
 cargo build -p sanmi-tsf --release --target x86_64-pc-windows-gnu   # Linux から mingw-w64 でクロスビルドする
 cargo build -p sanmi-settings --release      # Windows で設定画面 target/release/sanmi-settings.exe を作る
-tools/build_dict.sh                          # Mozc の OSS 辞書を取ってきて target/dict/sanmi.dict（約 49 MB）を作る
+tools/build_dict.sh                          # Mozc の OSS 辞書を取ってきて target/dict/sanmi.dict（約 55 MB）を作る
 tools/build_ja_extra_dict.sh                 # SudachiDict を取ってきて target/dict/sanmi-ja-extra.dict（約 10 MB）を作る
 cargo run --release -p sanmi-engine --example ja_eval -- target/dict/sanmi.dict tests/ja_eval.tsv -x target/dict/sanmi-ja-extra.dict
 cargo run --release -p sanmi-engine --bin sanmi-eval -- ja -d target/dict/sanmi.dict -c tests/ja_corpus.tsv --compare-learn

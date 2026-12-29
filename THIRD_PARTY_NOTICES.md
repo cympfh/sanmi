@@ -73,10 +73,15 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 `sanmi.dict` is built by `tools/build_dict.sh` from the Mozc OSS dictionary
 (https://github.com/google/mozc, `src/data/dictionary_oss/`, commit
-26a0f5ee9fafebf8524598194390d5510a51000c). It is not committed to this
-repository; the release package ships it together with `MOZC_LICENSE.txt` and
+26a0f5ee9fafebf8524598194390d5510a51000c) and the word bigram counts in
+`tools/ja_bigram.tsv`. It is not committed to this repository; the release
+package ships it together with `MOZC_LICENSE.txt` and
 `MOZC_DICTIONARY_README.txt` (the latter contains the IPAdic and Okinawa
 dictionary licenses).
+
+| Data | Source | License |
+|---|---|---|
+| Word bigram counts for ranking (`tools/ja_bigram.tsv`, committed; statistics only, no sentences) | counted by `tools/build_ja_bigram.sh` from [Mozilla Common Voice](https://github.com/common-voice/common-voice) Japanese sentences @ dd431302324c3b8e11ffcfa99bcb1714a188eaab and [Tatoeba](https://tatoeba.org) Japanese sentences (export of 2026-12-29) by the Tatoeba contributors; see `tools/ja_bigram_sources.txt` | Common Voice sentences: CC0 1.0; Tatoeba sentences: [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/) |
 
 ### Mozc license (BSD-3-Clause)
 
@@ -427,16 +432,16 @@ authorization of the copyright holder.
 
 
 ================================================================
-Mozilla Common Voice sentences (used for tools/zh_bigram.tsv)
+Mozilla Common Voice sentences (used for tools/zh_bigram.tsv and tools/ja_bigram.tsv)
 ================================================================
-The zh-CN sentences in server/data of https://github.com/common-voice/common-voice
+The zh-CN and Japanese sentences in server/data of https://github.com/common-voice/common-voice
 are released under the CC0 1.0 Universal public domain dedication,
 https://creativecommons.org/publicdomain/zero/1.0/
 
 ================================================================
-Tatoeba sentences (used for tools/zh_bigram.tsv)
+Tatoeba sentences (used for tools/zh_bigram.tsv and tools/ja_bigram.tsv)
 ================================================================
-Mandarin Chinese sentences from Tatoeba (https://tatoeba.org), by the Tatoeba
+Mandarin Chinese and Japanese sentences from Tatoeba (https://tatoeba.org), by the Tatoeba
 contributors, licensed under the Creative Commons Attribution 2.0 France
 license (CC BY 2.0 FR), https://creativecommons.org/licenses/by/2.0/fr/
 sanmi uses only word pair counts derived from them; no sentence is included.

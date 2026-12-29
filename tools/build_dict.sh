@@ -61,6 +61,13 @@ for f in "${files[@]}"; do
 done
 fetch "$CACHE/LICENSE" "$BASE/LICENSE"
 
+# Word bigram counts (committed; regenerate with tools/build_ja_bigram.sh).
+if [ -f tools/ja_bigram.tsv ]; then
+  cp tools/ja_bigram.tsv "$CACHE/ja_bigram.tsv"
+else
+  rm -f "$CACHE/ja_bigram.tsv"
+fi
+
 cargo run --release -q -p sanmi-dictgen -- -i "$CACHE" -o "$OUT"
 cp "$CACHE/LICENSE" "$(dirname "$OUT")/MOZC_LICENSE.txt"
 cp "$CACHE/README.txt" "$(dirname "$OUT")/MOZC_DICTIONARY_README.txt"

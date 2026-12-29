@@ -30,6 +30,11 @@
 //! With `--zh-count`, writes those bigram counts from plain-text corpora
 //! (`corpus/*.txt` beside `dict.txt` and OpenCC `TSCharacters.txt`). See
 //! `zh_count.rs`.
+//!
+//! With `--ja-count`, writes Japanese word bigram counts from plain-text
+//! corpora (`corpus/*.txt` beside `sanmi.dict`, optional `exclude.tsv`).
+//! See `ja_count.rs`. The Japanese dictionary build reads `ja_bigram.tsv`
+//! from the source directory when that file is present.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -38,13 +43,14 @@ use std::process::ExitCode;
 use sanmi_engine::dict::Builder;
 
 mod en;
+mod ja_count;
 mod ja_extra;
 mod words;
 mod zh;
 mod zh_count;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: sanmi-dictgen [--zh | --en | --zh-count] -i <source dir> -o <output dict>");
+    eprintln!("usage: sanmi-dictgen [--zh | --en | --zh-count | --ja-count] -i <source dir> -o <output dict>");
     eprintln!("       sanmi-dictgen --ja-extra -i <sudachi dir> --mozc <mozc dir> [--main sanmi.dict] [--meta k=v]... -o <output dict>");
     eprintln!("       sanmi-dictgen --words -i <words.tsv|dir> --main sanmi.dict [--meta k=v]... -o <dir>/sanmi-dict.dict  (also writes sanmi-dict-zh.dict, sanmi-dict-en.dict)");
     ExitCode::from(2)
@@ -55,6 +61,7 @@ fn main() -> ExitCode {
     let mut output: Option<PathBuf> = None;
     let mut zh = false;
     let mut zh_count = false;
+    let mut ja_count = false;
     let mut en = false;
     let mut ja_extra = false;
     let mut ja_words = false;
@@ -68,6 +75,7 @@ fn main() -> ExitCode {
             "-o" | "--output" => output = args.next().map(PathBuf::from),
             "--zh" => zh = true,
             "--zh-count" => zh_count = true,
+            "--ja-count" => ja_count = true,
             "--en" => en = true,
             "--ja-extra" => ja_extra = true,
             "--words" | "--ja-words" => ja_words = true,
@@ -96,6 +104,8 @@ fn main() -> ExitCode {
         }
     } else if zh_count {
         zh_count::run(&input, &output)
+    } else if ja_count {
+        ja_count::run(&input, &output)
     } else if en {
         en::run(&input, &output)
     } else if zh {
@@ -210,6 +220,10 @@ fn run(dir: &std::path::Path, output: &std::path::Path) -> Result<(), Box<dyn st
             let cost = cost.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
             b.add(cols[0], lid, rid, cost, cols[4]);
         }
+    }
+    let bigram_path = dir.join("ja_bigram.tsv");
+    if bigram_path.is_file() {
+        ja_count::add_to_builder(&mut b, &std::fs::read_to_string(&bigram_path)?);
     }
     let entries = b.len();
     let bytes = b.build()?;

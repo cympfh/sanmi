@@ -15,6 +15,7 @@
 
 ### 追加
 
+- 日本語変換に単語バイグラムを足した。Common Voice（CC0）と Tatoeba（CC BY 2.0 FR）の文を `sanmi.dict` で区切り、隣り合う語と、助詞・助動詞を飛ばした内容語の組を数える。見ていない組はこれまでのコストのままにする。学習なしでも `はをみがく` は `歯を磨く`、`かみにいのる` は `神に祈る`、`あめがふる` は `雨が降る` になる。`tests/ja_corpus.tsv` の学習なし第1候補は 293/406 から 321/406 になった。辞書は約 49 MB から約 55 MB になる。回数の表は `tools/ja_bigram.tsv` に置き、作り直しは `tools/build_ja_bigram.sh`。
 - スマート変換の言語判定を測る `sanmi-eval smart` を足した。`tests/smart_eval.tsv`（`table<TAB>keys<TAB>mode<TAB>expected`）を読み、全体と ja / zh / en の正解率、期待×判定の混同行列、外れた行（`MISS`）を出す。`-j` で JSON。これまでの `examples/smart_eval.rs` はそのまま使える。
 - 日本語変換の評価コマンド `sanmi-eval ja` を足した。辞書とコーパス（`reading<TAB>expected`）から、第1候補・上位K候補の一致、文字単位の正確率、MRR、1文あたりの時間を出す。`--compare-learn` で学習なしと、メモリ上の逐次学習（採点してから正解を覚える。既定は2周）を並べ、`-l` の履歴ファイルは読み取り専用で載せる。改善・悪化した文と、外れた文の例も出す。`-j` で JSON。コーパスは `tests/ja_corpus.tsv`（約400文）。任意の日本語文から TSV を作る `tools/build_ja_eval_corpus.py`（SudachiPy）もある。これまでの `examples/ja_eval.rs` はそのまま使える。
 

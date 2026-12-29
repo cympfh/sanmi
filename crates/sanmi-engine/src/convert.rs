@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use crate::dict::{Dictionary, Entry, Slice, FLAG_ATTACH, FLAG_DEPENDENT};
+use crate::dict::{Dictionary, Entry, Slice, BIGRAM_ADJ, BIGRAM_SKIP, FLAG_ATTACH, FLAG_DEPENDENT};
 use crate::jaextra::ExtraDictionary;
 use crate::kana::{is_kana_str, to_katakana, KanaPiece, KanaTable, KanaView};
 use crate::learn::WordIndex;
@@ -725,6 +725,8 @@ pub struct Lattice {
     glue: Vec<i32>,
     /// Learned verdicts per boundary (see [`Boundaries`]).
     boundaries: Boundaries,
+    /// Per node: hiragana attaching word skipped by content-pair scoring.
+    skip: Vec<bool>,
 }
 
 /// A word boundary where the user wants none costs this much...
@@ -832,6 +834,17 @@ impl Lattice {
             by_start[node.start].push(i);
             by_end[node.end].push(i);
         }
+        let skip = nodes
+            .iter()
+            .map(|node| {
+                !node.unknown
+                    && dict.flags(node.lid) & FLAG_ATTACH != 0
+                    && node
+                        .surface
+                        .chars()
+                        .all(|c| matches!(c, 'ぁ'..='ゖ' | 'ー' | 'ゝ' | 'ゞ'))
+            })
+            .collect();
         Lattice {
             n,
             nodes,
@@ -839,6 +852,7 @@ impl Lattice {
             by_end,
             glue: vec![0; n + 1],
             boundaries: Boundaries::default(),
+            skip,
         }
     }
 
@@ -963,12 +977,73 @@ impl Lattice {
         self.n == 0
     }
 
+    /// Particles and auxiliaries: skipped when scoring content-word pairs
+    /// such as 歯→磨く. Only hiragana attaching words count, so a kanji
+    /// suffix homograph (神) stays a content word.
+    fn skip_id(&self, id: usize) -> bool {
+        self.skip.get(id).copied().unwrap_or(false)
+    }
+
+    /// Last content word after taking `node_id`, given the last content
+    /// before it.
+    fn content_after(
+        &self,
+        _dict: &Dictionary,
+        node_id: usize,
+        last_before: Option<usize>,
+    ) -> Option<usize> {
+        if self.skip_id(node_id) {
+            last_before
+        } else {
+            Some(node_id)
+        }
+    }
+
+    /// Extra Viterbi cost from the word-bigram model. Unseen pairs add 0.
+    fn bigram_cost(
+        &self,
+        dict: &Dictionary,
+        prev: Option<usize>,
+        last_content: Option<usize>,
+        node_id: usize,
+    ) -> i32 {
+        if !dict.has_bigrams() {
+            return 0;
+        }
+        let Some(p) = prev else {
+            return 0;
+        };
+        let node = &self.nodes[node_id];
+        let pred = &self.nodes[p];
+        let mut extra = dict
+            .bigram(BIGRAM_ADJ, &pred.surface, &node.surface)
+            .unwrap_or(0);
+        if !self.skip_id(node_id) && self.skip_id(p) {
+            if let Some(c) = last_content {
+                extra += dict
+                    .bigram(BIGRAM_SKIP, &self.nodes[c].surface, &node.surface)
+                    .unwrap_or(0);
+            }
+        }
+        extra
+    }
+
+    /// Last content word of `prefix` (node ids), if any.
+    fn prefix_last_content(&self, dict: &Dictionary, prefix: &[usize]) -> Option<usize> {
+        let mut last = None;
+        for &i in prefix {
+            last = self.content_after(dict, i, last);
+        }
+        last
+    }
+
     /// Cost of `prefix` (node ids) from BOS at `start`, including learning
     /// bonuses on each edge. `None` if the prefix is not a connected path.
     fn prefix_cost(&self, dict: &Dictionary, start: usize, prefix: &[usize]) -> Option<i32> {
         let mut cost = 0;
         let mut prev: Option<&Node> = None;
         let mut prev2: Option<&Node> = None;
+        let mut last_content: Option<usize> = None;
         for (k, &i) in prefix.iter().enumerate() {
             let node = &self.nodes[i];
             if k == 0 {
@@ -977,16 +1052,19 @@ impl Lattice {
                 }
                 let bonus = self.learn_bonus(dict, node, None, None);
                 cost = dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost
-                    - bonus;
+                    - bonus
+                    + self.bigram_cost(dict, None, None, i);
             } else {
                 let p = prev?;
                 if p.end != node.start {
                     return None;
                 }
                 let bonus = self.learn_bonus(dict, node, Some(p), prev2);
-                cost =
-                    cost + dict.conn(p.rid, node.lid) + node.cost + self.glue[node.start] - bonus;
+                cost = cost + dict.conn(p.rid, node.lid) + node.cost + self.glue[node.start]
+                    - bonus
+                    + self.bigram_cost(dict, Some(prefix[k - 1]), last_content, i);
             }
+            last_content = self.content_after(dict, i, last_content);
             prev2 = prev;
             prev = Some(node);
         }
@@ -1014,6 +1092,9 @@ impl Lattice {
         }
         if last_node.end == end {
             return Some((cost0 + dict.conn(last_node.rid, 0), prefix.to_vec()));
+        }
+        if dict.has_bigrams() {
+            return self.best_path_with_prefix_bigram(dict, start, end, prefix, cost0, last);
         }
         let mut best = vec![INF; self.nodes.len()];
         let mut prev: Vec<Option<usize>> = vec![None; self.nodes.len()];
@@ -1083,6 +1164,379 @@ impl Lattice {
         Some((cost, full))
     }
 
+    /// Viterbi that also tracks the last content word, so skip-particle
+    /// bigrams (歯→磨く) can score a content word after を / に / が.
+    fn best_path_with_prefix_bigram(
+        &self,
+        dict: &Dictionary,
+        start: usize,
+        end: usize,
+        prefix: &[usize],
+        cost0: i32,
+        last: usize,
+    ) -> Option<(i32, Vec<usize>)> {
+        const NONE: usize = usize::MAX;
+        /// Last-content hypotheses kept on a particle/auxiliary node.
+        const SKIP_BEAM: usize = 8;
+        let last_key = |c: Option<usize>| c.unwrap_or(NONE);
+        let last_node = &self.nodes[last];
+        let seed_content = self.prefix_last_content(dict, prefix);
+        // Content nodes have one state (last content = themselves). Skip
+        // nodes keep a small beam of last-content hypotheses.
+        let mut content: Vec<Option<(i32, usize, usize)>> = vec![None; self.nodes.len()];
+        let mut skip: Vec<Vec<(usize, i32, usize, usize)>> = vec![Vec::new(); self.nodes.len()];
+        let seed_lc = last_key(seed_content);
+        if self.skip_id(last) {
+            skip[last].push((seed_lc, cost0, NONE, NONE));
+        } else {
+            content[last] = Some((cost0, NONE, NONE));
+        }
+        let from = last_node.end;
+        let pred_states = |p: usize,
+                           content: &[Option<(i32, usize, usize)>],
+                           skip: &[Vec<(usize, i32, usize, usize)>]|
+         -> Vec<(usize, i32, usize)> {
+            if let Some((c, prev_n, _)) = content[p] {
+                let lc = if self.skip_id(p) { NONE } else { p };
+                vec![(lc, c, prev_n)]
+            } else {
+                skip[p]
+                    .iter()
+                    .map(|&(lc, c, prev_n, _)| (lc, c, prev_n))
+                    .collect()
+            }
+        };
+        for s in from..end {
+            for &i in &self.by_start[s] {
+                let node = &self.nodes[i];
+                if node.end > end {
+                    continue;
+                }
+                for &p in &self.by_end[node.start] {
+                    if content[p].is_none() && skip[p].is_empty() {
+                        continue;
+                    }
+                    if node.start == from && p != last {
+                        continue;
+                    }
+                    let pred = &self.nodes[p];
+                    if pred.start < start && p != last {
+                        continue;
+                    }
+                    for (lc_key, pred_cost, pred_prev) in pred_states(p, &content, &skip) {
+                        let last_content = (lc_key != NONE).then_some(lc_key);
+                        let pred2 = if p == last {
+                            prefix
+                                .len()
+                                .checked_sub(2)
+                                .and_then(|k| prefix.get(k))
+                                .map(|&k| &self.nodes[k])
+                        } else if pred_prev != NONE {
+                            Some(&self.nodes[pred_prev])
+                        } else {
+                            None
+                        };
+                        let bonus = self.learn_bonus(dict, node, Some(pred), pred2);
+                        let c = pred_cost
+                            + dict.conn(pred.rid, node.lid)
+                            + node.cost
+                            + self.glue[node.start]
+                            - bonus
+                            + self.bigram_cost(dict, Some(p), last_content, i);
+                        if self.skip_id(i) {
+                            let beam = &mut skip[i];
+                            if let Some(slot) = beam.iter_mut().find(|s| s.0 == lc_key) {
+                                if c < slot.1 {
+                                    *slot = (lc_key, c, p, lc_key);
+                                }
+                            } else {
+                                beam.push((lc_key, c, p, lc_key));
+                                if beam.len() > SKIP_BEAM {
+                                    beam.sort_by_key(|s| s.1);
+                                    beam.truncate(SKIP_BEAM);
+                                }
+                            }
+                        } else {
+                            let slot = &mut content[i];
+                            if slot.is_none_or(|(old, _, _)| c < old) {
+                                *slot = Some((c, p, lc_key));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut best_end: Option<(i32, usize, usize)> = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.end != end {
+                continue;
+            }
+            if let Some((cost, _, lc)) = content[i] {
+                let c = cost + dict.conn(node.rid, 0);
+                if best_end.is_none_or(|(old, _, _)| c < old) {
+                    best_end = Some((c, i, lc));
+                }
+            }
+            for &(lc, cost, _, _) in &skip[i] {
+                let c = cost + dict.conn(node.rid, 0);
+                if best_end.is_none_or(|(old, _, _)| c < old) {
+                    best_end = Some((c, i, lc));
+                }
+            }
+        }
+        let (cost, mut cur, mut lc) = best_end?;
+        let mut path = vec![cur];
+        while cur != last {
+            let (prev_n, prev_lc) = if let Some((_, p, plc)) = content[cur] {
+                (p, plc)
+            } else {
+                let slot = skip[cur].iter().find(|s| s.0 == lc)?;
+                (slot.2, slot.3)
+            };
+            cur = prev_n;
+            lc = prev_lc;
+            path.push(cur);
+        }
+        let _ = lc;
+        path.reverse();
+        let mut full = prefix[..prefix.len() - 1].to_vec();
+        full.extend(path);
+        Some((cost, full))
+    }
+
+    /// One Viterbi pass that keeps the best path for every first word.
+    /// Avoids re-running the last-content search thousands of times.
+    fn paths_bigram(
+        &self,
+        dict: &Dictionary,
+        start: usize,
+        end: usize,
+        limit: usize,
+    ) -> Vec<(i32, Vec<usize>)> {
+        const NONE: usize = usize::MAX;
+        const SKIP_BEAM: usize = 8;
+        type ContentState = HashMap<usize, (i32, usize, usize)>;
+        type SkipState = HashMap<(usize, usize), (i32, usize, usize)>;
+        type SkipBucket = Vec<((usize, usize), (i32, usize, usize))>;
+        // Intern surfaces so bigram lookups can be cached by id.
+        let mut intern: HashMap<&str, u32> = HashMap::new();
+        let mut sid: Vec<u32> = vec![0; self.nodes.len()];
+        for (i, n) in self.nodes.iter().enumerate() {
+            let next = intern.len() as u32;
+            sid[i] = *intern.entry(n.surface.as_str()).or_insert(next);
+        }
+        let mut adj_cache: HashMap<(u32, u32), i32> = HashMap::new();
+        let mut skip_cache: HashMap<(u32, u32), i32> = HashMap::new();
+        let extra = |p: usize,
+                     last_content: Option<usize>,
+                     i: usize,
+                     adj_cache: &mut HashMap<(u32, u32), i32>,
+                     skip_cache: &mut HashMap<(u32, u32), i32>|
+         -> i32 {
+            let a = *adj_cache.entry((sid[p], sid[i])).or_insert_with(|| {
+                dict.bigram(BIGRAM_ADJ, &self.nodes[p].surface, &self.nodes[i].surface)
+                    .unwrap_or(0)
+            });
+            let mut e = a;
+            if !self.skip_id(i) && self.skip_id(p) {
+                if let Some(c) = last_content {
+                    e += *skip_cache.entry((sid[c], sid[i])).or_insert_with(|| {
+                        dict.bigram(BIGRAM_SKIP, &self.nodes[c].surface, &self.nodes[i].surface)
+                            .unwrap_or(0)
+                    });
+                }
+            }
+            e
+        };
+
+        // content[node]: first_word -> (cost, prev, prev_lc)
+        let mut content: Vec<ContentState> = vec![HashMap::new(); self.nodes.len()];
+        // skip[node]: (first_word, last_content) -> (cost, prev, prev_lc)
+        let mut skip: Vec<SkipState> = vec![HashMap::new(); self.nodes.len()];
+
+        for &i in &self.by_start[start] {
+            let node = &self.nodes[i];
+            if node.end > end {
+                continue;
+            }
+            let bonus = if node.learn_full == 0 && node.learn_weak == 0 {
+                0
+            } else {
+                self.learn_bonus(dict, node, None, None)
+            };
+            let c =
+                dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost - bonus;
+            if self.skip_id(i) {
+                skip[i].insert((i, NONE), (c, NONE, NONE));
+            } else {
+                content[i].insert(i, (c, NONE, NONE));
+            }
+        }
+
+        for s in start..end {
+            for &i in &self.by_start[s] {
+                if s == start {
+                    continue;
+                }
+                let node = &self.nodes[i];
+                if node.end > end {
+                    continue;
+                }
+                for &p in &self.by_end[s] {
+                    let pred = &self.nodes[p];
+                    if pred.start < start {
+                        continue;
+                    }
+                    let base = dict.conn(pred.rid, node.lid) + node.cost + self.glue[node.start];
+                    let apply =
+                        |first: usize,
+                         lc_key: usize,
+                         pred_cost: i32,
+                         pred_prev: usize,
+                         content: &mut [ContentState],
+                         skip: &mut [SkipState],
+                         adj_cache: &mut HashMap<(u32, u32), i32>,
+                         skip_cache: &mut HashMap<(u32, u32), i32>| {
+                            let last_content = (lc_key != NONE).then_some(lc_key);
+                            let bonus = if node.learn_full == 0 && node.learn_weak == 0 {
+                                0
+                            } else {
+                                let pred2 = (pred_prev != NONE).then(|| &self.nodes[pred_prev]);
+                                self.learn_bonus(dict, node, Some(pred), pred2)
+                            };
+                            let c = pred_cost + base - bonus
+                                + extra(p, last_content, i, adj_cache, skip_cache);
+                            if self.skip_id(i) {
+                                let slot =
+                                    skip[i].entry((first, lc_key)).or_insert((INF, NONE, NONE));
+                                if c < slot.0 {
+                                    *slot = (c, p, lc_key);
+                                }
+                            } else {
+                                let slot = content[i].entry(first).or_insert((INF, NONE, NONE));
+                                if c < slot.0 {
+                                    *slot = (c, p, lc_key);
+                                }
+                            }
+                        };
+                    let content_in: Vec<(usize, i32, usize)> = content[p]
+                        .iter()
+                        .map(|(&first, &(cost, prev_n, _))| (first, cost, prev_n))
+                        .collect();
+                    let skip_in: Vec<(usize, usize, i32, usize)> = skip[p]
+                        .iter()
+                        .map(|(&(first, lc), &(cost, prev_n, _))| (first, lc, cost, prev_n))
+                        .collect();
+                    let lc_p = if self.skip_id(p) { NONE } else { p };
+                    for (first, pred_cost, pred_prev) in content_in {
+                        apply(
+                            first,
+                            lc_p,
+                            pred_cost,
+                            pred_prev,
+                            &mut content,
+                            &mut skip,
+                            &mut adj_cache,
+                            &mut skip_cache,
+                        );
+                    }
+                    for (first, lc_key, pred_cost, pred_prev) in skip_in {
+                        apply(
+                            first,
+                            lc_key,
+                            pred_cost,
+                            pred_prev,
+                            &mut content,
+                            &mut skip,
+                            &mut adj_cache,
+                            &mut skip_cache,
+                        );
+                    }
+                }
+                if self.skip_id(i) && skip[i].len() > SKIP_BEAM {
+                    let mut by_first: HashMap<usize, SkipBucket> = HashMap::new();
+                    for (&k, &v) in &skip[i] {
+                        by_first.entry(k.0).or_default().push((k, v));
+                    }
+                    skip[i].clear();
+                    for (_, mut v) in by_first {
+                        v.sort_by_key(|x| x.1 .0);
+                        for (k, val) in v.into_iter().take(SKIP_BEAM) {
+                            skip[i].insert(k, val);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut best_for_first: HashMap<usize, (i32, usize, usize)> = HashMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.end != end {
+                continue;
+            }
+            for (&first, &(cost, _, lc)) in &content[i] {
+                let c = cost + dict.conn(node.rid, 0);
+                match best_for_first.get(&first) {
+                    Some(&(old, _, _)) if old <= c => {}
+                    _ => {
+                        best_for_first.insert(first, (c, i, lc));
+                    }
+                }
+            }
+            for (&(first, lc), &(cost, _, _)) in &skip[i] {
+                let c = cost + dict.conn(node.rid, 0);
+                match best_for_first.get(&first) {
+                    Some(&(old, _, _)) if old <= c => {}
+                    _ => {
+                        best_for_first.insert(first, (c, i, lc));
+                    }
+                }
+            }
+        }
+
+        let reconstruct = |first: usize, mut cur: usize, mut lc: usize| -> Option<Vec<usize>> {
+            let mut path = vec![cur];
+            while !(self.nodes[cur].start == start && cur == first) {
+                let (prev_n, prev_lc) = if let Some(&(_, p, plc)) = content[cur].get(&first) {
+                    (p, plc)
+                } else {
+                    let &(_, p, plc) = skip[cur].get(&(first, lc))?;
+                    (p, plc)
+                };
+                if prev_n == NONE {
+                    return None;
+                }
+                cur = prev_n;
+                lc = prev_lc;
+                path.push(cur);
+            }
+            path.reverse();
+            Some(path)
+        };
+
+        let mut scored: Vec<(i32, Vec<usize>)> = Vec::new();
+        for (first, (cost, cur, lc)) in best_for_first {
+            if let Some(path) = reconstruct(first, cur, lc) {
+                scored.push((cost, path));
+            }
+        }
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut out: Vec<(i32, Vec<usize>)> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
+        for (cost, path) in scored {
+            let text = self.text(&path);
+            if texts.contains(&text) {
+                continue;
+            }
+            texts.push(text);
+            out.push((cost, path));
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
     /// Extra cost of beginning the whole input with a word that only
     /// follows another (a dependent verb such as み of みる, 〜みたい,
     /// auxiliaries, suffixes). The connection matrix lets a few of them
@@ -1109,6 +1563,9 @@ impl Lattice {
         if start >= end || end > self.n {
             return Vec::new();
         }
+        if dict.has_bigrams() {
+            return self.paths_bigram(dict, start, end, limit);
+        }
         // For every first word: its best path, and the best path through each
         // of the next-best second words (FIRST_WORD_VARIANTS in all). The
         // second word's alternatives are different segmentations of the same
@@ -1125,20 +1582,18 @@ impl Lattice {
                 }
                 continue;
             }
-            let mut seconds: Vec<(i32, usize)> = Vec::new();
+            let mut seconds: Vec<(i32, Vec<usize>)> = Vec::new();
             for &j in &self.by_start[node.end] {
                 if self.nodes[j].end > end {
                     continue;
                 }
-                if let Some((c, _)) = self.best_path_with_prefix(dict, start, end, &[i, j]) {
-                    seconds.push((c, j));
+                if let Some((c, path)) = self.best_path_with_prefix(dict, start, end, &[i, j]) {
+                    seconds.push((c, path));
                 }
             }
-            seconds.sort();
-            for (_, j) in seconds.into_iter().take(FIRST_WORD_VARIANTS) {
-                if let Some((cost, path)) = self.best_path_with_prefix(dict, start, end, &[i, j]) {
-                    scored.push((cost, path));
-                }
+            seconds.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (cost, path) in seconds.into_iter().take(FIRST_WORD_VARIANTS) {
+                scored.push((cost, path));
             }
         }
         scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -2264,5 +2719,83 @@ pub(crate) mod tests {
         assert_eq!(conv("やってみる"), "やってみる");
         assert_eq!(conv("ほんをみる"), "本を見る");
         assert_eq!(conv("どらまをみる"), "ドラマを見る");
+    }
+
+    /// Homophone fixture: 葉 is cheaper than 歯, フル is cheaper than 降る,
+    /// 上 is cheaper than 神. POS ids: 0 BOS/EOS, 1 noun, 2 particle, 3 verb.
+    fn homophone_fixture(with_bigrams: bool) -> Dictionary {
+        let n = 5;
+        let mut m = vec![1000i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 0);
+        set(0, 3, 100);
+        set(1, 2, 0);
+        set(2, 1, 50);
+        set(2, 3, 0);
+        set(1, 0, 0);
+        set(3, 0, 0);
+        set(1, 3, 500);
+        let mut b = Builder::new(n, m, 4);
+        b.set_flags(2, FLAG_ATTACH);
+        b.add("は", 1, 1, 800, "葉");
+        b.add("は", 1, 1, 1400, "歯");
+        b.add("を", 2, 2, 100, "を");
+        b.add("みがく", 3, 3, 800, "磨く");
+        b.add("あめ", 1, 1, 900, "雨");
+        b.add("あめ", 1, 1, 1200, "飴");
+        b.add("が", 2, 2, 100, "が");
+        b.add("ふる", 3, 3, 700, "フル");
+        b.add("ふる", 3, 3, 1300, "降る");
+        b.add("かみ", 1, 1, 800, "上");
+        b.add("かみ", 1, 1, 1300, "神");
+        b.add("に", 2, 2, 100, "に");
+        b.add("いのる", 3, 3, 800, "祈る");
+        if with_bigrams {
+            b.add_bigram(crate::dict::BIGRAM_SKIP, "歯", "磨く", -900);
+            b.add_bigram(crate::dict::BIGRAM_SKIP, "雨", "降る", -900);
+            b.add_bigram(crate::dict::BIGRAM_SKIP, "神", "祈る", -900);
+            b.add_bigram(crate::dict::BIGRAM_ADJ, "歯", "を", -50);
+            b.add_bigram(crate::dict::BIGRAM_ADJ, "を", "磨く", -50);
+        }
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn convert_one(d: &Dictionary, reading: &str) -> String {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert(d, &g, 1)[0].text.clone()
+    }
+
+    #[test]
+    fn skip_bigram_picks_context_homophones() {
+        let plain = homophone_fixture(false);
+        assert_eq!(convert_one(&plain, "はをみがく"), "葉を磨く");
+        assert_eq!(convert_one(&plain, "あめがふる"), "雨がフル");
+        assert_eq!(convert_one(&plain, "かみにいのる"), "上に祈る");
+        let ranked = homophone_fixture(true);
+        assert_eq!(convert_one(&ranked, "はをみがく"), "歯を磨く");
+        assert_eq!(convert_one(&ranked, "あめがふる"), "雨が降る");
+        assert_eq!(convert_one(&ranked, "かみにいのる"), "神に祈る");
+    }
+
+    #[test]
+    fn unseen_bigram_keeps_word_cost_ranking() {
+        // Only an unrelated pair: unseen homophones stay as the cheaper
+        // dictionary words.
+        let n = 5;
+        let mut m = vec![1000i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 0);
+        set(1, 2, 0);
+        set(2, 3, 0);
+        set(3, 0, 0);
+        let mut b = Builder::new(n, m, 4);
+        b.set_flags(2, FLAG_ATTACH);
+        b.add("は", 1, 1, 800, "葉");
+        b.add("は", 1, 1, 1400, "歯");
+        b.add("を", 2, 2, 100, "を");
+        b.add("みがく", 3, 3, 800, "磨く");
+        b.add_bigram(crate::dict::BIGRAM_SKIP, "雨", "降る", -900);
+        let d = Dictionary::from_bytes(b.build().unwrap()).unwrap();
+        assert_eq!(convert_one(&d, "はをみがく"), "葉を磨く");
     }
 }
