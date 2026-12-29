@@ -4,6 +4,10 @@
 //! * [`History`] is the pure data: `(language, reading, surface) -> count and
 //!   last-used time`, bounded to [`MAX_ENTRIES`] by dropping the least
 //!   recently used, with a small text format.
+//! * [`Contexts`] records the left-hand surface of each Japanese commit
+//!   (`映画を` before `観る`). It lives in a file next to the history
+//!   (`history.context`) so the history format itself never changes. Old
+//!   history rows without a context are treated as unmatched.
 //! * [`WordIndex`] is a read-only snapshot of one language's entries, sorted
 //!   best first. The conversion lattices use it as extra dictionary entries
 //!   (user-learned compounds) and the candidate lists use it to put learned
@@ -17,7 +21,8 @@
 //!   someone else saved first. Other processes pick the result up when the
 //!   file's stamp changes ([`Learner::tick`]). Replacing the file retries
 //!   on sharing violations (Windows: another handle, the indexer,
-//!   antivirus).
+//!   antivirus). The context file is merged the same way, under the same
+//!   lock.
 //!
 //! The process environment variable `SANMI_HISTORY` overrides the file, and
 //! only in that process: unset is the default path; `none`, `-`, or empty
@@ -48,6 +53,12 @@ const MAX_SURFACE_CHARS: usize = 64;
 const MAX_COUNT: u32 = 1000;
 /// First line of the history file.
 const HEADER: &str = "sanmi-history\t1";
+/// First line of the left-context file.
+const CONTEXT_HEADER: &str = "sanmi-history-context\t1";
+/// Most left-context rows kept (several per learned word).
+const MAX_CONTEXT_ENTRIES: usize = MAX_ENTRIES * 4;
+/// Longest left-context surface stored, in characters.
+const MAX_CONTEXT_CHARS: usize = 64;
 /// Save at most this often (the first unsaved event starts the clock).
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
 /// After a failed save to an unwritable location, wait this long before
@@ -303,12 +314,180 @@ impl History {
     }
 }
 
+type ContextKey = (Language, String, String, String);
+
+/// Left-hand surfaces recorded with Japanese commits.
+///
+/// Keyed by `(language, reading, surface, left)`. `left` is empty at the
+/// start of a sentence. The history file is unchanged; this is a separate
+/// table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contexts {
+    map: HashMap<ContextKey, Stat>,
+}
+
+impl Contexts {
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Left-hand surfaces recorded for `(reading, surface)`, any order.
+    pub fn lefts(&self, lang: Language, reading: &str, surface: &str) -> Vec<String> {
+        self.map
+            .iter()
+            .filter(|((l, r, s, _), _)| *l == lang && r == reading && s == surface)
+            .map(|((_, _, _, left), _)| left.clone())
+            .collect()
+    }
+
+    /// Records one use of `left` before `(reading, surface)`. `left` may be
+    /// empty (sentence start). Returns false if the row cannot be stored.
+    pub fn add(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        left: &str,
+        count: u32,
+        now: u64,
+    ) -> bool {
+        if lang != Language::Japanese {
+            return false;
+        }
+        if !clean(reading, MAX_READING_CHARS) || !clean(surface, MAX_SURFACE_CHARS) {
+            return false;
+        }
+        if surface == SEG_MARK {
+            return false;
+        }
+        if !left.is_empty() && !clean(left, MAX_CONTEXT_CHARS) {
+            return false;
+        }
+        let e = self
+            .map
+            .entry((
+                lang,
+                reading.to_string(),
+                surface.to_string(),
+                left.to_string(),
+            ))
+            .or_insert(Stat { count: 0, last: 0 });
+        e.count = e.count.saturating_add(count).min(MAX_COUNT);
+        e.last = e.last.max(now);
+        true
+    }
+
+    /// Drops every context of `(reading, surface)`.
+    pub fn remove_word(&mut self, lang: Language, reading: &str, surface: &str) {
+        self.map
+            .retain(|(l, r, s, _), _| !(*l == lang && r == reading && s == surface));
+    }
+
+    /// Adds every row of `other` (counts add up, the later time wins).
+    pub fn merge(&mut self, other: &Contexts) {
+        for (k, st) in &other.map {
+            let e = self
+                .map
+                .entry(k.clone())
+                .or_insert(Stat { count: 0, last: 0 });
+            e.count = e.count.saturating_add(st.count).min(MAX_COUNT);
+            e.last = e.last.max(st.last);
+        }
+    }
+
+    /// Drops rows whose word is gone from `history`.
+    pub fn retain_history(&mut self, history: &History) {
+        self.map
+            .retain(|(l, r, s, _), _| history.get(*l, r, s).is_some());
+    }
+
+    /// Drops the least recently used rows beyond `max`.
+    pub fn trim(&mut self, max: usize) {
+        if self.map.len() <= max {
+            return;
+        }
+        let mut keys: Vec<(u64, u32, &str, &str, &str, &ContextKey)> = self
+            .map
+            .iter()
+            .map(|(k, v)| (v.last, v.count, k.1.as_str(), k.2.as_str(), k.3.as_str(), k))
+            .collect();
+        keys.sort_unstable_by(|a, b| (a.0, a.1, a.2, a.3, a.4).cmp(&(b.0, b.1, b.2, b.3, b.4)));
+        let drop: Vec<ContextKey> = keys[..keys.len() - max]
+            .iter()
+            .map(|k| k.5.clone())
+            .collect();
+        for k in drop {
+            self.map.remove(&k);
+        }
+    }
+
+    /// The text format: a header, then `j TAB reading TAB surface TAB left
+    /// TAB count TAB last` per line. An empty `left` is the sentence start.
+    pub fn to_text(&self) -> String {
+        let mut rows: Vec<(&ContextKey, &Stat)> = self.map.iter().collect();
+        rows.sort_by(|a, b| {
+            let ka = (a.1.last, &a.0 .1, &a.0 .2, &a.0 .3);
+            let kb = (b.1.last, &b.0 .1, &b.0 .2, &b.0 .3);
+            ka.cmp(&kb)
+        });
+        let mut out = String::with_capacity(rows.len() * 48 + 32);
+        out.push_str(CONTEXT_HEADER);
+        out.push('\n');
+        for ((l, r, s, left), st) in rows {
+            if *l == Language::Japanese {
+                out.push_str(&format!("j\t{r}\t{s}\t{left}\t{}\t{}\n", st.count, st.last));
+            }
+        }
+        out
+    }
+
+    /// Parses [`to_text`](Self::to_text). `None` if the header is wrong;
+    /// malformed lines are skipped.
+    pub fn from_text(text: &str) -> Option<Contexts> {
+        let mut lines = text.lines();
+        if lines.next()? != CONTEXT_HEADER {
+            return None;
+        }
+        let mut c = Contexts::default();
+        for line in lines {
+            let mut f = line.split('\t');
+            let (Some(l), Some(r), Some(s), Some(left), Some(n), Some(t), None) = (
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+                f.next(),
+            ) else {
+                continue;
+            };
+            let (Some(lang), Ok(count), Ok(last)) =
+                (from_tag(l), n.parse::<u32>(), t.parse::<u64>())
+            else {
+                continue;
+            };
+            c.add(lang, r, s, left, count.max(1), last);
+        }
+        Some(c)
+    }
+}
+
 /// One learned surface of a reading, with its ranking score.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Word {
     pub surface: String,
     pub count: u32,
     pub score: f64,
+    /// Left-hand surfaces this word was committed after. Empty means no
+    /// recorded context (an old history row, or a registration).
+    pub contexts: Vec<String>,
+    /// User-dictionary words keep the full learning bonus in every context.
+    pub registered: bool,
 }
 
 /// A language's learned entries by reading, best first. Read-only; cheap to
@@ -320,6 +499,10 @@ pub struct WordIndex {
 
 impl WordIndex {
     fn build(h: &History, lang: Language, now: u64) -> WordIndex {
+        Self::build_with(h, None, lang, now)
+    }
+
+    fn build_with(h: &History, ctx: Option<&Contexts>, lang: Language, now: u64) -> WordIndex {
         let mut map: BTreeMap<String, Vec<Word>> = BTreeMap::new();
         for ((l, r, s), st) in &h.map {
             if *l != lang || s == SEG_MARK {
@@ -329,10 +512,13 @@ impl WordIndex {
             // Frequency (log) plus a recency term that outweighs one use
             // for the first weeks, so the most recent choice wins ties.
             let score = (1.0 + st.count as f64).ln() + 2.0 * (-age / HALF_LIFE_SECS).exp2();
+            let contexts = ctx.map(|c| c.lefts(lang, r, s)).unwrap_or_default();
             map.entry(r.clone()).or_default().push(Word {
                 surface: s.clone(),
                 count: st.count,
                 score,
+                contexts,
+                registered: false,
             });
         }
         for v in map.values_mut() {
@@ -384,6 +570,8 @@ impl WordIndex {
                 surface: surface.to_string(),
                 count: REGISTERED_COUNT,
                 score: f64::MAX,
+                contexts: Vec::new(),
+                registered: true,
             },
         );
     }
@@ -471,6 +659,13 @@ pub(crate) fn file_stamp(path: &Path) -> FileStamp {
 /// The history file name inside the settings directory.
 pub fn history_path(config_dir: &Path) -> PathBuf {
     config_dir.join("history")
+}
+
+/// Left-context file next to a history file (`history` → `history.context`).
+pub fn context_path(history: &Path) -> PathBuf {
+    let mut p = history.as_os_str().to_os_string();
+    p.push(".context");
+    PathBuf::from(p)
 }
 
 /// Where this process should keep the learning history.
@@ -608,6 +803,94 @@ fn read_file(path: &Path) -> Read {
     }
 }
 
+enum ReadContexts {
+    Missing,
+    Ok(Contexts),
+    Corrupt,
+}
+
+fn read_context_file(path: &Path) -> ReadContexts {
+    match retry_io(|| fs::read(path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ReadContexts::Missing,
+        Err(_) => ReadContexts::Missing,
+        Ok(bytes) => match String::from_utf8(bytes)
+            .ok()
+            .and_then(|t| Contexts::from_text(&t))
+        {
+            Some(c) => ReadContexts::Ok(c),
+            None => ReadContexts::Corrupt,
+        },
+    }
+}
+
+fn load_contexts_for_update(path: &Path) -> Contexts {
+    match read_context_file(path) {
+        ReadContexts::Ok(c) => c,
+        ReadContexts::Missing => Contexts::default(),
+        ReadContexts::Corrupt => {
+            backup_corrupt(path);
+            Contexts::default()
+        }
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    static TMP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = {
+        let mut t = path.as_os_str().to_os_string();
+        t.push(format!(".tmp{}-{}", std::process::id(), n));
+        PathBuf::from(t)
+    };
+    let written = retry_io(|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return written;
+    }
+    if retry_io(|| fs::rename(&tmp, path)).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(std::io::Error::other("rename"));
+    }
+    Ok(())
+}
+
+/// Merges `pending` into the context file and drops rows whose word is
+/// gone from `history`. Uses the history lock file so a history save and a
+/// context save do not interleave.
+fn update_context_file(
+    history_path: &Path,
+    history: &History,
+    pending: &Contexts,
+    forgotten: &[Key],
+) -> Result<Contexts, UpdateError> {
+    let path = context_path(history_path);
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let lock_path = history_path.with_extension("lock");
+    let Some(_lock) = FileLock::acquire(&lock_path) else {
+        return Err(UpdateError::Busy);
+    };
+    let mut c = load_contexts_for_update(&path);
+    for (l, r, s) in forgotten {
+        c.remove_word(*l, r, s);
+    }
+    c.merge(pending);
+    c.retain_history(history);
+    c.trim(MAX_CONTEXT_ENTRIES);
+    if c.is_empty() {
+        let _ = fs::remove_file(&path);
+        return Ok(c);
+    }
+    write_atomic(&path, &c.to_text()).map_err(|_| UpdateError::Io)?;
+    Ok(c)
+}
+
 /// Keeps a corrupt file as `history.bad-<time>` (the newest three).
 pub(crate) fn backup_corrupt(path: &Path) {
     let Some(dir) = path.parent() else { return };
@@ -737,8 +1020,12 @@ fn update_file_once(path: &Path, f: &mut impl FnMut(&mut History)) -> UpdateOnce
 }
 
 /// Empties the history file (the settings screen's "clear" button).
+/// Also removes the left-context file next to it.
 pub fn clear_file(path: &Path) -> bool {
-    update_file(path, |h| *h = History::default()).is_ok()
+    let ok = update_file(path, |h| *h = History::default()).is_ok();
+    let ctx = context_path(path);
+    let _ = fs::remove_file(&ctx);
+    ok
 }
 
 /// A learning history bound to a file. One per process; share it as
@@ -754,6 +1041,11 @@ pub struct Learner {
     /// on every save until one succeeds.
     forgotten: Vec<Key>,
     stamp: FileStamp,
+    /// Left contexts merged with `pending_ctx`.
+    merged_ctx: Contexts,
+    /// Context rows not saved yet.
+    pending_ctx: Contexts,
+    ctx_stamp: FileStamp,
     snapshot: Option<Arc<Snapshot>>,
     dirty_since: Option<Instant>,
     retry_after: Option<Instant>,
@@ -773,6 +1065,9 @@ impl Learner {
             pending: History::default(),
             forgotten: Vec::new(),
             stamp: None,
+            merged_ctx: Contexts::default(),
+            pending_ctx: Contexts::default(),
+            ctx_stamp: None,
             snapshot: None,
             dirty_since: None,
             retry_after: None,
@@ -783,8 +1078,15 @@ impl Learner {
 
     /// An in-memory learner holding `history`. Never reads or writes a file.
     pub fn from_history(history: History) -> Learner {
+        Self::from_history_and_contexts(history, Contexts::default())
+    }
+
+    /// An in-memory learner holding `history` and left contexts. Never
+    /// reads or writes a file.
+    pub fn from_history_and_contexts(history: History, contexts: Contexts) -> Learner {
         let mut l = Learner::in_memory();
         l.merged = history;
+        l.merged_ctx = contexts;
         l
     }
 
@@ -820,8 +1122,12 @@ impl Learner {
         &self.merged
     }
 
+    pub fn contexts(&self) -> &Contexts {
+        &self.merged_ctx
+    }
+
     pub fn has_unsaved(&self) -> bool {
-        !self.pending.is_empty() || !self.forgotten.is_empty()
+        !self.pending.is_empty() || !self.forgotten.is_empty() || !self.pending_ctx.is_empty()
     }
 
     /// Records one use of `surface` for `reading`.
@@ -835,6 +1141,24 @@ impl Learner {
             return false;
         }
         self.recorded(lang, reading, surface, 1, now);
+        true
+    }
+
+    /// [`learn`](Self::learn) and the left-hand surface of the committed
+    /// phrase (`""` at the start of a sentence). Japanese only records the
+    /// context; other languages ignore `left`.
+    pub fn learn_with_left(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        left: &str,
+    ) -> bool {
+        let now = (self.clock)();
+        if !self.learn_at(lang, reading, surface, now) {
+            return false;
+        }
+        self.record_left(lang, reading, surface, left, 1, now);
         true
     }
 
@@ -864,6 +1188,23 @@ impl Learner {
         true
     }
 
+    /// [`learn_chosen`](Self::learn_chosen) with the left-hand surface.
+    pub fn learn_chosen_with_left(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        left: &str,
+    ) -> bool {
+        let now = (self.clock)();
+        let Some(added) = self.merged.add_chosen(lang, reading, surface, now) else {
+            return false;
+        };
+        self.recorded(lang, reading, surface, added, now);
+        self.record_left(lang, reading, surface, left, added, now);
+        true
+    }
+
     /// Forgets what was learned for `surface` as the conversion of `reading`
     /// (the entry only: dictionary words are never touched), in memory and,
     /// right away, in the history file. Returns whether there was such an
@@ -874,6 +1215,8 @@ impl Learner {
         }
         let was = self.merged.remove(lang, reading, surface);
         let was = self.pending.remove(lang, reading, surface) || was;
+        self.merged_ctx.remove_word(lang, reading, surface);
+        self.pending_ctx.remove_word(lang, reading, surface);
         if self.path.is_some() {
             self.forgotten
                 .push((lang, reading.to_string(), surface.to_string()));
@@ -895,6 +1238,30 @@ impl Learner {
         // The unsaved part never needs to outgrow the file.
         self.pending.trim(MAX_ENTRIES);
         self.merged.trim(MAX_ENTRIES);
+        self.merged_ctx.retain_history(&self.merged);
+        self.snapshot = None;
+        self.dirty_since.get_or_insert_with(Instant::now);
+    }
+
+    fn record_left(
+        &mut self,
+        lang: Language,
+        reading: &str,
+        surface: &str,
+        left: &str,
+        count: u32,
+        now: u64,
+    ) {
+        if !self
+            .merged_ctx
+            .add(lang, reading, surface, left, count, now)
+        {
+            return;
+        }
+        self.pending_ctx
+            .add(lang, reading, surface, left, count, now);
+        self.pending_ctx.trim(MAX_CONTEXT_ENTRIES);
+        self.merged_ctx.trim(MAX_CONTEXT_ENTRIES);
         self.snapshot = None;
         self.dirty_since.get_or_insert_with(Instant::now);
     }
@@ -906,7 +1273,12 @@ impl Learner {
         }
         let now = (self.clock)();
         let s = Arc::new(Snapshot {
-            japanese: WordIndex::build(&self.merged, Language::Japanese, now),
+            japanese: WordIndex::build_with(
+                &self.merged,
+                Some(&self.merged_ctx),
+                Language::Japanese,
+                now,
+            ),
             chinese: WordIndex::build(&self.merged, Language::Chinese, now),
             segmentation: crate::seg::Segmentation::build(&self.merged, Language::Japanese),
             completion: WordIndex::build(&self.merged, Language::English, now),
@@ -922,6 +1294,8 @@ impl Learner {
             return;
         };
         self.stamp = file_stamp(&path);
+        let ctx_path = context_path(&path);
+        self.ctx_stamp = file_stamp(&ctx_path);
         let mut h = match read_file(&path) {
             Read::Ok(h) => h,
             Read::Missing | Read::Corrupt => History::default(),
@@ -931,7 +1305,18 @@ impl Learner {
         }
         h.merge(&self.pending);
         h.trim(MAX_ENTRIES);
+        let mut ctx = match read_context_file(&ctx_path) {
+            ReadContexts::Ok(c) => c,
+            ReadContexts::Missing | ReadContexts::Corrupt => Contexts::default(),
+        };
+        for (l, r, s) in &self.forgotten {
+            ctx.remove_word(*l, r, s);
+        }
+        ctx.merge(&self.pending_ctx);
+        ctx.retain_history(&h);
+        ctx.trim(MAX_CONTEXT_ENTRIES);
         self.merged = h;
+        self.merged_ctx = ctx;
         self.snapshot = None;
     }
 
@@ -945,6 +1330,7 @@ impl Learner {
             return true;
         }
         let pending = self.pending.clone();
+        let pending_ctx = self.pending_ctx.clone();
         let forgotten = self.forgotten.clone();
         let saved = update_file(&path, |h| {
             for (l, r, s) in &forgotten {
@@ -953,16 +1339,35 @@ impl Learner {
             h.merge(&pending)
         });
         match saved {
-            Ok(h) => {
-                self.stamp = file_stamp(&path);
-                self.merged = h;
-                self.pending = History::default();
-                self.forgotten.clear();
-                self.snapshot = None;
-                self.dirty_since = None;
-                self.retry_after = None;
-                true
-            }
+            Ok(h) => match update_context_file(&path, &h, &pending_ctx, &forgotten) {
+                Ok(ctx) => {
+                    self.stamp = file_stamp(&path);
+                    self.ctx_stamp = file_stamp(&context_path(&path));
+                    self.merged = h;
+                    self.merged_ctx = ctx;
+                    self.pending = History::default();
+                    self.pending_ctx = Contexts::default();
+                    self.forgotten.clear();
+                    self.snapshot = None;
+                    self.dirty_since = None;
+                    self.retry_after = None;
+                    true
+                }
+                Err(UpdateError::Busy) => {
+                    self.stamp = file_stamp(&path);
+                    self.merged = h;
+                    self.pending = History::default();
+                    self.retry_after = Some(Instant::now() + LOCK_RETRY);
+                    false
+                }
+                Err(UpdateError::Io) => {
+                    self.stamp = file_stamp(&path);
+                    self.merged = h;
+                    self.pending = History::default();
+                    self.retry_after = Some(Instant::now() + SAVE_RETRY);
+                    false
+                }
+            },
             Err(UpdateError::Busy) => {
                 // The holder is mid-save; try again soon. Do not use the
                 // minute-long backoff meant for a read-only profile, or a
@@ -992,7 +1397,13 @@ impl Learner {
         if self.path.is_some() && now.duration_since(self.last_check) >= RELOAD_CHECK {
             self.last_check = now;
             let stamp = self.path.as_deref().and_then(file_stamp);
-            if stamp != self.stamp {
+            let ctx_stamp = self
+                .path
+                .as_deref()
+                .map(context_path)
+                .as_deref()
+                .and_then(file_stamp);
+            if stamp != self.stamp || ctx_stamp != self.ctx_stamp {
                 self.reload();
                 return true;
             }
@@ -1009,8 +1420,10 @@ impl Learner {
     /// Forgets everything, in memory and in the file.
     pub fn clear(&mut self) -> bool {
         self.pending = History::default();
+        self.pending_ctx = Contexts::default();
         self.forgotten.clear();
         self.merged = History::default();
+        self.merged_ctx = Contexts::default();
         self.snapshot = None;
         self.dirty_since = None;
         match self.path.clone() {
@@ -1359,6 +1772,48 @@ mod tests {
         assert!(is_transient_io(&share));
         assert!(is_transient_io(&access));
         assert!(!is_transient_io(&missing));
+    }
+
+    #[test]
+    fn left_context_round_trip_and_history_format_unchanged() {
+        let dir = temp_dir("context");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        a.learn_with_left(J, "みる", "観る", "映画を");
+        assert!(a.save());
+        let history = fs::read_to_string(&path).unwrap();
+        assert!(history.starts_with(HEADER), "{history}");
+        assert!(!history.contains("映画を"), "{history}");
+        let ctx = fs::read_to_string(context_path(&path)).unwrap();
+        assert!(ctx.starts_with(CONTEXT_HEADER), "{ctx}");
+        assert!(ctx.contains("映画を"), "{ctx}");
+        let b = Learner::open(&path);
+        assert_eq!(
+            b.contexts().lefts(J, "みる", "観る"),
+            vec!["映画を".to_string()]
+        );
+        assert_eq!(b.history().get(J, "みる", "観る").unwrap().count, 1);
+    }
+
+    #[test]
+    fn context_merges_across_processes_and_forget_drops_it() {
+        let dir = temp_dir("context-merge");
+        let path = history_path(&dir);
+        let mut a = Learner::open(&path);
+        let mut b = Learner::open(&path);
+        a.learn_with_left(J, "みる", "観る", "映画を");
+        b.learn_with_left(J, "みる", "観る", "ドラマを");
+        assert!(a.save());
+        assert!(b.save());
+        let c = Learner::open(&path);
+        let mut lefts = c.contexts().lefts(J, "みる", "観る");
+        lefts.sort();
+        assert_eq!(lefts, vec!["ドラマを".to_string(), "映画を".to_string()]);
+        let mut d = Learner::open(&path);
+        assert!(d.forget(J, "みる", "観る"));
+        let e = Learner::open(&path);
+        assert!(e.history().get(J, "みる", "観る").is_none());
+        assert!(e.contexts().lefts(J, "みる", "観る").is_empty());
     }
 
     #[test]

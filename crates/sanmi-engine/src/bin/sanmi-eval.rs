@@ -69,7 +69,7 @@ Japanese options:
   -x, --extra <sanmi-ja-extra.dict>
                                   supplementary Japanese dictionary
   -u, --userdict <path>           user dictionary, read-only
-  -l, --learn <learn.bin>         history file, read-only (preloaded mode)
+  -l, --learn <learn.bin>         history file, read-only (preloaded mode; also reads <learn>.context)
       --compare-learn             no-learn vs online passes; with -l also preloaded
   -p, --passes <N>                online learning passes (default: {DEFAULT_PASSES})
   -k, --top-k <N>                 top-K and MRR cut-off (default: {DEFAULT_TOP_K})
