@@ -1304,6 +1304,212 @@ impl Lattice {
         Some((cost, full))
     }
 
+    /// Best path over `start..end` without the bigram model.
+    fn best_path(&self, dict: &Dictionary, start: usize, end: usize) -> Option<(i32, Vec<usize>)> {
+        let mut best = vec![INF; self.nodes.len()];
+        let mut prev: Vec<Option<usize>> = vec![None; self.nodes.len()];
+        for &i in &self.by_start[start] {
+            let node = &self.nodes[i];
+            if node.end > end {
+                continue;
+            }
+            let bonus = if node.learn_full == 0 && node.learn_weak == 0 {
+                0
+            } else {
+                self.learn_bonus(dict, node, None, None)
+            };
+            best[i] =
+                dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost - bonus;
+        }
+        for s in (start + 1)..end {
+            for &i in &self.by_start[s] {
+                let node = &self.nodes[i];
+                if node.end > end {
+                    continue;
+                }
+                for &p in &self.by_end[s] {
+                    if best[p] >= INF {
+                        continue;
+                    }
+                    let pred = &self.nodes[p];
+                    if pred.start < start {
+                        continue;
+                    }
+                    let bonus = if node.learn_full == 0 && node.learn_weak == 0 {
+                        0
+                    } else {
+                        let pred2 = prev[p].map(|k| &self.nodes[k]);
+                        self.learn_bonus(dict, node, Some(pred), pred2)
+                    };
+                    let c =
+                        best[p] + dict.conn(pred.rid, node.lid) + node.cost + self.glue[node.start]
+                            - bonus;
+                    if c < best[i] {
+                        best[i] = c;
+                        prev[i] = Some(p);
+                    }
+                }
+            }
+        }
+        let mut best_end: Option<(i32, usize)> = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.end != end || best[i] >= INF {
+                continue;
+            }
+            let c = best[i] + dict.conn(node.rid, 0);
+            if best_end.is_none_or(|(old, _)| c < old) {
+                best_end = Some((c, i));
+            }
+        }
+        let (cost, mut cur) = best_end?;
+        let mut path = vec![cur];
+        while self.nodes[cur].start != start {
+            cur = prev[cur]?;
+            path.push(cur);
+        }
+        path.reverse();
+        Some((cost, path))
+    }
+
+    /// Best path over `start..end` with the bigram model, without keeping a
+    /// separate hypothesis for every first word.
+    fn best_path_bigram(
+        &self,
+        dict: &Dictionary,
+        start: usize,
+        end: usize,
+    ) -> Option<(i32, Vec<usize>)> {
+        const NONE: usize = usize::MAX;
+        const SKIP_BEAM: usize = 8;
+        let mut content: Vec<Option<(i32, usize, usize)>> = vec![None; self.nodes.len()];
+        let mut skip: Vec<Vec<(usize, i32, usize, usize)>> = vec![Vec::new(); self.nodes.len()];
+        for &i in &self.by_start[start] {
+            let node = &self.nodes[i];
+            if node.end > end {
+                continue;
+            }
+            let bonus = if node.learn_full == 0 && node.learn_weak == 0 {
+                0
+            } else {
+                self.learn_bonus(dict, node, None, None)
+            };
+            let c =
+                dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost - bonus;
+            if self.skip_id(i) {
+                skip[i].push((NONE, c, NONE, NONE));
+            } else {
+                content[i] = Some((c, NONE, NONE));
+            }
+        }
+        for s in (start + 1)..end {
+            for &i in &self.by_start[s] {
+                let node = &self.nodes[i];
+                if node.end > end {
+                    continue;
+                }
+                let node_skip = self.skip_id(i);
+                for &p in &self.by_end[s] {
+                    if content[p].is_none() && skip[p].is_empty() {
+                        continue;
+                    }
+                    let pred = &self.nodes[p];
+                    if pred.start < start {
+                        continue;
+                    }
+                    let adj = dict
+                        .bigram(BIGRAM_ADJ, &pred.surface, &node.surface)
+                        .unwrap_or(0);
+                    let base =
+                        dict.conn(pred.rid, node.lid) + node.cost + self.glue[node.start] + adj;
+                    let pred_skip = self.skip_id(p);
+                    let content_pred = content[p];
+                    let mut incoming = [(0usize, 0i32, 0usize); SKIP_BEAM];
+                    let n_in = skip[p].len().min(SKIP_BEAM);
+                    for k in 0..n_in {
+                        let (lc, cost, prev_n, _) = skip[p][k];
+                        incoming[k] = (lc, cost, prev_n);
+                    }
+                    let mut apply = |lc_key: usize, pred_cost: i32, pred_prev: usize| {
+                        let bonus = if node.learn_full == 0 && node.learn_weak == 0 {
+                            0
+                        } else {
+                            let pred2 = (pred_prev != NONE).then(|| &self.nodes[pred_prev]);
+                            self.learn_bonus(dict, node, Some(pred), pred2)
+                        };
+                        let mut extra = 0;
+                        if !node_skip && pred_skip && lc_key != NONE {
+                            extra = dict
+                                .bigram(BIGRAM_SKIP, &self.nodes[lc_key].surface, &node.surface)
+                                .unwrap_or(0);
+                        }
+                        let c = pred_cost + base - bonus + extra;
+                        if node_skip {
+                            let beam = &mut skip[i];
+                            if let Some(slot) = beam.iter_mut().find(|s| s.0 == lc_key) {
+                                if c < slot.1 {
+                                    *slot = (lc_key, c, p, lc_key);
+                                }
+                            } else {
+                                beam.push((lc_key, c, p, lc_key));
+                                if beam.len() > SKIP_BEAM {
+                                    beam.sort_by_key(|s| s.1);
+                                    beam.truncate(SKIP_BEAM);
+                                }
+                            }
+                        } else if content[i].is_none_or(|(old, _, _)| c < old) {
+                            content[i] = Some((c, p, lc_key));
+                        }
+                    };
+                    if let Some((cost, prev_n, _)) = content_pred {
+                        let lc = if pred_skip { NONE } else { p };
+                        apply(lc, cost, prev_n);
+                    } else {
+                        for &(lc, cost, prev_n) in &incoming[..n_in] {
+                            apply(lc, cost, prev_n);
+                        }
+                    }
+                }
+            }
+        }
+        let mut best_end: Option<(i32, usize, usize)> = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.end != end {
+                continue;
+            }
+            if let Some((cost, _, lc)) = content[i] {
+                let c = cost + dict.conn(node.rid, 0);
+                if best_end.is_none_or(|(old, _, _)| c < old) {
+                    best_end = Some((c, i, lc));
+                }
+            }
+            for &(lc, cost, _, _) in &skip[i] {
+                let c = cost + dict.conn(node.rid, 0);
+                if best_end.is_none_or(|(old, _, _)| c < old) {
+                    best_end = Some((c, i, lc));
+                }
+            }
+        }
+        let (cost, mut cur, mut lc) = best_end?;
+        let mut path = vec![cur];
+        while self.nodes[cur].start != start {
+            let (prev_n, prev_lc) = if let Some((_, p, plc)) = content[cur] {
+                (p, plc)
+            } else {
+                let slot = skip[cur].iter().find(|s| s.0 == lc)?;
+                (slot.2, slot.3)
+            };
+            if prev_n == NONE {
+                return None;
+            }
+            cur = prev_n;
+            lc = prev_lc;
+            path.push(cur);
+        }
+        let _ = lc;
+        path.reverse();
+        Some((cost, path))
+    }
+
     /// One Viterbi pass that keeps the best path for every first word.
     /// Avoids re-running the last-content search thousands of times.
     fn paths_bigram(
@@ -1562,6 +1768,17 @@ impl Lattice {
     ) -> Vec<(i32, Vec<usize>)> {
         if start >= end || end > self.n {
             return Vec::new();
+        }
+        // Top-1 only needs the best path. The supplementary-dictionary build
+        // converts every candidate reading this way; enumerating every first
+        // and second word made that step take hours.
+        if limit <= 1 {
+            let best = if dict.has_bigrams() {
+                self.best_path_bigram(dict, start, end)
+            } else {
+                self.best_path(dict, start, end)
+            };
+            return best.into_iter().collect();
         }
         if dict.has_bigrams() {
             return self.paths_bigram(dict, start, end, limit);
@@ -2775,6 +2992,11 @@ pub(crate) mod tests {
         assert_eq!(convert_one(&ranked, "はをみがく"), "歯を磨く");
         assert_eq!(convert_one(&ranked, "あめがふる"), "雨が降る");
         assert_eq!(convert_one(&ranked, "かみにいのる"), "神に祈る");
+        let g = InputGraph::new(&kana_view("はをみがく"), None);
+        assert_eq!(
+            convert(&ranked, &g, 1)[0].text,
+            convert(&ranked, &g, 10)[0].text
+        );
     }
 
     #[test]

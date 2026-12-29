@@ -105,6 +105,8 @@ pub struct Dictionary {
     flags: Range<usize>,
     /// Word-bigram fst (version 3). `None` when the section is missing or empty.
     bigram: Option<fst::Map<Slice>>,
+    /// Same pairs as `bigram`, for lookups during conversion. Built once at load.
+    bigram_index: Option<std::collections::HashMap<Vec<u8>, i32>>,
 }
 
 impl fmt::Debug for Dictionary {
@@ -203,6 +205,15 @@ impl Dictionary {
                 .map_err(|e| DictError(e.to_string()))?,
             )
         };
+        let bigram_index = bigram.as_ref().map(|m| {
+            use fst::Streamer;
+            let mut index = std::collections::HashMap::with_capacity(m.len());
+            let mut stream = m.stream();
+            while let Some((key, value)) = stream.next() {
+                index.insert(key.to_vec(), (value as i64 - BIGRAM_BIAS) as i32);
+            }
+            index
+        });
         Ok(Dictionary {
             data,
             n,
@@ -212,6 +223,7 @@ impl Dictionary {
             entries,
             flags,
             bigram,
+            bigram_index,
         })
     }
 
@@ -283,9 +295,9 @@ impl Dictionary {
         if first.is_empty() || second.is_empty() {
             return None;
         }
-        let map = self.bigram.as_ref()?;
         let n = first.len() + second.len() + 3;
         let mut stack = [0u8; 128];
+        let owned;
         let key: &[u8] = if n <= stack.len() {
             stack[0] = kind;
             stack[1] = 0;
@@ -294,26 +306,20 @@ impl Dictionary {
             stack[3 + first.len()..n].copy_from_slice(second.as_bytes());
             &stack[..n]
         } else {
-            return self.bigram_long(map, kind, first, second);
+            let mut buf = Vec::with_capacity(n);
+            buf.push(kind);
+            buf.push(0);
+            buf.extend_from_slice(first.as_bytes());
+            buf.push(0);
+            buf.extend_from_slice(second.as_bytes());
+            owned = buf;
+            &owned
         };
+        if let Some(index) = &self.bigram_index {
+            return index.get(key).copied();
+        }
+        let map = self.bigram.as_ref()?;
         let v = map.get(key)?;
-        Some((v as i64 - BIGRAM_BIAS) as i32)
-    }
-
-    fn bigram_long(
-        &self,
-        map: &fst::Map<Slice>,
-        kind: u8,
-        first: &str,
-        second: &str,
-    ) -> Option<i32> {
-        let mut key = Vec::with_capacity(first.len() + second.len() + 3);
-        key.push(kind);
-        key.push(0);
-        key.extend_from_slice(first.as_bytes());
-        key.push(0);
-        key.extend_from_slice(second.as_bytes());
-        let v = map.get(&key)?;
         Some((v as i64 - BIGRAM_BIAS) as i32)
     }
 
