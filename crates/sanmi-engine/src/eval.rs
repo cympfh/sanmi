@@ -4,8 +4,9 @@
 //! Conversion uses the same lattice as the IME ([`convert_full`] with the
 //! learner's [`WordIndex`] and the supplementary dictionary). Learning
 //! records phrase commits the way [`crate::engine::Engine`] does: each
-//! 文節's `(reading, surface)`, with [`Learner::learn_chosen`] when the
-//! expected surface was not the first candidate. Smart conversion uses
+//! 文節's `(reading, surface)` and the previous phrase as left context, with
+//! [`Learner::learn_chosen_with_left`] when the expected surface was not the
+//! first candidate. Smart conversion uses
 //! [`Engine::smart_language`] on the same dictionaries as Space.
 
 use std::fmt;
@@ -24,7 +25,7 @@ use crate::jaextra::ExtraDictionary;
 use crate::kana::{KanaPiece, KanaView};
 use crate::keys::KeyEvent;
 use crate::layout::Language;
-use crate::learn::{History, Learner, Snapshot};
+use crate::learn::{context_path, Contexts, History, Learner, Snapshot};
 use crate::smart::scores;
 use crate::userdict::{Entries, UserDict};
 use crate::zh::ZhDictionary;
@@ -234,11 +235,20 @@ pub fn load_corpus(path: &Path) -> Result<Vec<CorpusItem>, EvalError> {
 }
 
 /// Loads a history file into an in-memory [`Learner`]. The file is only read.
+/// If `path.context` exists it is loaded too; a missing context file is fine.
 pub fn load_learn_readonly(path: &Path) -> Result<Learner, EvalError> {
     let text = fs::read_to_string(path).map_err(|e| EvalError::Io(path.to_path_buf(), e))?;
     let history = History::from_text(&text)
         .ok_or_else(|| EvalError::History(path.to_path_buf(), "not a sanmi history file".into()))?;
-    Ok(Learner::from_history(history))
+    let ctx_path = context_path(path);
+    let contexts = match fs::read_to_string(&ctx_path) {
+        Ok(t) => Contexts::from_text(&t).ok_or_else(|| {
+            EvalError::History(ctx_path, "not a sanmi history context file".into())
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Contexts::default(),
+        Err(e) => return Err(EvalError::Io(ctx_path, e)),
+    };
+    Ok(Learner::from_history_and_contexts(history, contexts))
 }
 
 /// Loads a user dictionary file into an in-memory [`UserDict`]. The file is
@@ -401,6 +411,18 @@ fn phrase_commits(
     vec![(reading.to_string(), expected.to_string(), true)]
 }
 
+fn with_left_context(commits: Vec<(String, String, bool)>) -> Vec<(String, String, bool, String)> {
+    let mut left = String::new();
+    commits
+        .into_iter()
+        .map(|(reading, surface, chosen)| {
+            let item = (reading, surface.clone(), chosen, left.clone());
+            left = surface;
+            item
+        })
+        .collect()
+}
+
 fn align_expected(
     spans: &[(String, String, Vec<String>)],
     expected: &str,
@@ -463,15 +485,15 @@ pub fn learn_ground_truth(
     reading: &str,
     expected: &str,
 ) {
-    let commits = phrase_commits(res, reading, expected, Some(learner));
-    for (phrase_reading, surface, chosen) in commits {
+    let commits = with_left_context(phrase_commits(res, reading, expected, Some(learner)));
+    for (phrase_reading, surface, chosen, left) in commits {
         if surface == phrase_reading && !chosen {
             continue;
         }
         if chosen {
-            learner.learn_chosen(Language::Japanese, &phrase_reading, &surface);
+            learner.learn_chosen_with_left(Language::Japanese, &phrase_reading, &surface, &left);
         } else {
-            learner.learn(Language::Japanese, &phrase_reading, &surface);
+            learner.learn_with_left(Language::Japanese, &phrase_reading, &surface, &left);
         }
     }
 }
@@ -1464,6 +1486,44 @@ mod tests {
         assert_eq!(before, after);
         assert_eq!(meta_before.len(), meta_after.len());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn preloaded_history_reads_context_file_when_present() {
+        let dict = fixture();
+        let r = res(&dict);
+        let cfg = EvalConfig {
+            top_k: 5,
+            misses: 10,
+        };
+        let path = temp_path("history-ctx");
+        let mut seed = Learner::in_memory();
+        seed.learn_chosen_with_left(Language::Japanese, "かんじ", "幹事", "");
+        fs::write(&path, seed.history().to_text()).unwrap();
+        fs::write(crate::learn::context_path(&path), seed.contexts().to_text()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let ctx_before = fs::read(crate::learn::context_path(&path)).unwrap();
+        let mut learner = load_learn_readonly(&path).unwrap();
+        assert_eq!(
+            learner
+                .contexts()
+                .lefts(Language::Japanese, "かんじ", "幹事"),
+            vec![String::new()]
+        );
+        let corpus = vec![item("かんじ", "幹事")];
+        let run = eval_preloaded(&r, &corpus, &cfg, &mut learner, true);
+        assert!(
+            run.sentences[0].top1_ok,
+            "{:?}",
+            run.sentences[0].candidates
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            fs::read(crate::learn::context_path(&path)).unwrap(),
+            ctx_before
+        );
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(crate::learn::context_path(&path));
     }
 
     #[test]

@@ -685,9 +685,15 @@ impl Engine {
         let (Some(learner), Some(c)) = (self.learner.as_ref(), self.conv.as_ref()) else {
             return;
         };
-        // (reading, surface, deliberately picked over the first candidate)
-        let mut items: Vec<(String, String, bool)> = Vec::new();
+        // (reading, surface, deliberately picked over the first candidate,
+        // left-hand phrase surface, empty at the start)
+        let mut items: Vec<(String, String, bool, String)> = Vec::new();
         for (i, seg) in c.segments.iter().enumerate() {
+            let left = if i == 0 {
+                String::new()
+            } else {
+                c.segments[i - 1].current().to_string()
+            };
             // A phrase switched to another language is not learned (its
             // reading is the conversion's language's).
             if seg.lang.is_some() {
@@ -701,6 +707,7 @@ impl Engine {
                         punct::symbol_reading(typed),
                         seg.current().to_string(),
                         true,
+                        left,
                     ));
                 }
                 continue;
@@ -718,7 +725,7 @@ impl Engine {
             if surface == reading && (seg.index == 0 || c.language == Language::Chinese) {
                 continue;
             }
-            items.push((reading, surface.to_string(), seg.index != 0));
+            items.push((reading, surface.to_string(), seg.index != 0, left));
         }
         let patterns = c.segmentation_patterns();
         if items.is_empty() && patterns.is_empty() {
@@ -726,8 +733,14 @@ impl Engine {
         }
         let lang = c.language;
         let mut l = learner.lock().unwrap_or_else(|e| e.into_inner());
-        for (reading, surface, chosen) in items {
-            if chosen {
+        for (reading, surface, chosen, left) in items {
+            if lang == Language::Japanese {
+                if chosen {
+                    l.learn_chosen_with_left(lang, &reading, &surface, &left);
+                } else {
+                    l.learn_with_left(lang, &reading, &surface, &left);
+                }
+            } else if chosen {
                 l.learn_chosen(lang, &reading, &surface);
             } else {
                 l.learn(lang, &reading, &surface);

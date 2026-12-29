@@ -133,6 +133,51 @@ struct Node {
     surface: String,
     /// Pass-through node (no dictionary word).
     unknown: bool,
+    /// Full learning bonus when the left context matches (0 otherwise).
+    learn_full: i32,
+    /// Weakened bonus when the left context does not match.
+    learn_weak: i32,
+    /// Left-hand surfaces recorded for this learned word.
+    learn_contexts: Vec<String>,
+    /// User-dictionary words ignore context and keep the full bonus.
+    learn_always: bool,
+    /// Rival cost plus rank tie-break, before the learning discount.
+    learn_rival: i32,
+    /// Cheapest dictionary cost of this surface, or `i32::MAX` if none.
+    learn_dict_low: i32,
+    /// Unboosted cost of the cheapest entry of this surface.
+    learn_unboosted_low: i32,
+    learn_count: u32,
+}
+
+impl Node {
+    fn plain(
+        start: usize,
+        end: usize,
+        lid: u16,
+        rid: u16,
+        cost: i32,
+        surface: String,
+        unknown: bool,
+    ) -> Self {
+        Node {
+            start,
+            end,
+            lid,
+            rid,
+            cost,
+            surface,
+            unknown,
+            learn_full: 0,
+            learn_weak: 0,
+            learn_contexts: Vec::new(),
+            learn_always: false,
+            learn_rival: 0,
+            learn_dict_low: i32::MAX,
+            learn_unboosted_low: 0,
+            learn_count: 0,
+        }
+    }
 }
 
 /// A conversion candidate for the whole input.
@@ -199,15 +244,15 @@ fn lookup_from(
     let mut by_end: std::collections::BTreeMap<usize, Vec<Node>> = Default::default();
     for (end, value) in groups {
         for e in entries_at(value) {
-            by_end.entry(end).or_default().push(Node {
+            by_end.entry(end).or_default().push(Node::plain(
                 start,
                 end,
-                lid: e.lid,
-                rid: e.rid,
-                cost: e.cost as i32,
-                surface: e.surface,
-                unknown: false,
-            });
+                e.lid,
+                e.rid,
+                e.cost as i32,
+                e.surface,
+                false,
+            ));
         }
     }
     for (_, mut v) in by_end {
@@ -232,6 +277,36 @@ const LEARNED_BONUS_PER_UNIT: i32 = 600;
 const LEARNED_BONUS_PER_USE: i32 = 300;
 /// Learned surfaces tried per reading.
 const LEARNED_PER_SPAN: usize = 3;
+/// Unmatched-context bonus is this fraction of the full bonus.
+const LEARNED_UNMATCHED_DIV: i32 = 3;
+/// Short learned words (this many units or fewer) without a matching
+/// context are weakened again so they do not beat dictionary connections.
+const LEARNED_SHORT_UNITS: i32 = 2;
+/// After this many uses, an unmatched word keeps at least half the full
+/// bonus so long-time histories without a context file stay useful.
+const LEARNED_STRONG_COUNT: u32 = 2;
+
+/// Full learning bonus: length plus repeated use.
+fn learned_full_bonus(units: i32, count: u32) -> i32 {
+    LEARNED_BONUS_PER_UNIT * units.min(8) + LEARNED_BONUS_PER_USE * (count.min(8) as i32 - 1)
+}
+
+/// Bonus when the left context does not match (or was never recorded).
+fn learned_weak_bonus(full: i32, units: i32, count: u32) -> i32 {
+    let mut weak = full / LEARNED_UNMATCHED_DIV;
+    if units <= LEARNED_SHORT_UNITS {
+        weak /= 2;
+    }
+    if count >= LEARNED_STRONG_COUNT {
+        let floor = (full / 2).max(LEARNED_BONUS_PER_UNIT * units.min(8) / 2);
+        weak = weak.max(floor);
+    }
+    if units > LEARNED_SHORT_UNITS {
+        // Long phrases keep a strong length bonus even without context.
+        weak = weak.max(full / 2);
+    }
+    weak.clamp(0, full)
+}
 
 /// True when `n` writes its input units as hiragana or katakana.
 fn kana_self(g: &InputGraph, n: &Node) -> bool {
@@ -493,19 +568,37 @@ fn learned_from(
                         .collect::<Vec<_>>();
                     for (rank, w) in learned.into_iter().enumerate() {
                         let units = (slot.to - start) as i32;
-                        let bonus = LEARNED_BONUS_PER_UNIT * units.min(8)
-                            + LEARNED_BONUS_PER_USE * (w.count.min(8) as i32 - 1);
+                        let bonus = learned_full_bonus(units, w.count);
+                        let weak = if w.registered {
+                            bonus
+                        } else {
+                            learned_weak_bonus(bonus, units, w.count)
+                        };
                         let tie = rank as i32 * 50;
-                        let mut push = |lid: u16, rid: u16, cost: i32| {
-                            out.push(Node {
+                        let mut push = |lid: u16,
+                                        rid: u16,
+                                        cost: i32,
+                                        rival: i32,
+                                        dict_low: i32,
+                                        unboosted: i32| {
+                            let mut n = Node::plain(
                                 start,
-                                end: slot.to,
+                                slot.to,
                                 lid,
                                 rid,
                                 cost,
-                                surface: w.surface.clone(),
-                                unknown: false,
-                            });
+                                w.surface.clone(),
+                                false,
+                            );
+                            n.learn_full = bonus;
+                            n.learn_weak = weak;
+                            n.learn_contexts = w.contexts.clone();
+                            n.learn_always = w.registered;
+                            n.learn_rival = rival;
+                            n.learn_dict_low = dict_low;
+                            n.learn_unboosted_low = unboosted;
+                            n.learn_count = w.count;
+                            out.push(n);
                         };
                         // The dictionary's own entries of this surface keep
                         // their word classes and their costs relative to each
@@ -540,12 +633,18 @@ fn learned_from(
                                     &|n| n.surface != surface && word_kind(dict, n.lid) == kind,
                                 );
                                 let Some((c, _, _)) = rival else { continue };
-                                let new_low = learned_node_cost(c, bonus, tie).min(low);
+                                // Price against the rival without the bonus:
+                                // the bonus is applied on the Viterbi edge.
+                                let rival = c.saturating_add(tie);
+                                let new_low = learned_node_cost(c, 0, tie).min(low);
                                 for e in own {
                                     push(
                                         e.lid,
                                         e.rid,
                                         new_low.saturating_add(e.cost as i32).saturating_sub(low),
+                                        rival,
+                                        low,
+                                        new_low,
                                     );
                                 }
                             }
@@ -576,20 +675,29 @@ fn learned_from(
                                     ),
                                 ) {
                                     (Some((first, last)), Some((c, _, _))) => {
-                                        push(first, last, learned_node_cost(c, bonus, tie));
+                                        let rival = c.saturating_add(tie);
+                                        let cost = learned_node_cost(c, 0, tie);
+                                        push(first, last, cost, rival, i32::MAX, cost);
                                     }
                                     (Some((first, last)), None) => {
                                         let new_cost =
                                             LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
-                                        push(first, last, learned_node_cost(new_cost, bonus, tie));
+                                        let rival = new_cost.saturating_add(tie);
+                                        let cost = learned_node_cost(new_cost, 0, tie);
+                                        push(first, last, cost, rival, i32::MAX, cost);
                                     }
                                     (None, _) => {
                                         let new_cost =
                                             LEARNED_BASE_COST + LEARNED_BASE_PER_UNIT * units;
+                                        let rival = new_cost.saturating_add(tie);
+                                        let cost = learned_node_cost(new_cost, 0, tie);
                                         push(
                                             dict.unknown_id(),
                                             dict.unknown_id(),
-                                            learned_node_cost(new_cost, bonus, tie),
+                                            cost,
+                                            rival,
+                                            i32::MAX,
+                                            cost,
                                         );
                                     }
                                 }
@@ -612,6 +720,7 @@ pub struct Lattice {
     n: usize,
     nodes: Vec<Node>,
     by_start: Vec<Vec<usize>>,
+    by_end: Vec<Vec<usize>>,
     /// Cost of a word boundary before unit `p` (learned joins).
     glue: Vec<i32>,
     /// Learned verdicts per boundary (see [`Boundaries`]).
@@ -694,19 +803,19 @@ impl Lattice {
                 lookup_from(x.fst(), &|off| x.entries_at(off), g, start, &mut nodes);
             }
             let u = &g.units[start];
-            nodes.push(Node {
+            nodes.push(Node::plain(
                 start,
-                end: start + 1,
-                lid: dict.unknown_id(),
-                rid: dict.unknown_id(),
-                cost: if u.letter {
+                start + 1,
+                dict.unknown_id(),
+                dict.unknown_id(),
+                if u.letter {
                     UNKNOWN_LETTER_COST
                 } else {
                     UNKNOWN_KANA_COST
                 },
-                surface: u.text.clone(),
-                unknown: true,
-            });
+                u.text.clone(),
+                true,
+            ));
         }
         // The user's learned words are priced against the ordinary words
         // above, so they come second.
@@ -718,16 +827,107 @@ impl Lattice {
             nodes.extend(learned);
         }
         let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         for (i, node) in nodes.iter().enumerate() {
             by_start[node.start].push(i);
+            by_end[node.end].push(i);
         }
         Lattice {
             n,
             nodes,
             by_start,
+            by_end,
             glue: vec![0; n + 1],
             boundaries: Boundaries::default(),
         }
+    }
+
+    /// True when `prev` (and `prev2` if `prev` attaches) matches a recorded
+    /// left context of `node`. Sentence start matches a recorded empty left.
+    /// Nodes with no recorded context never match.
+    fn context_matches(
+        &self,
+        dict: &Dictionary,
+        node: &Node,
+        prev: Option<&Node>,
+        prev2: Option<&Node>,
+    ) -> bool {
+        if node.learn_always {
+            return true;
+        }
+        match prev {
+            // Span start: an old entry with no recorded context still gets
+            // the full bonus, so converting the reading alone keeps the
+            // learned surface. A recorded context matches only if it
+            // includes the sentence start.
+            None => {
+                node.learn_contexts.is_empty() || node.learn_contexts.iter().any(|c| c.is_empty())
+            }
+            Some(p) => {
+                if node.learn_contexts.iter().any(|c| c == &p.surface) {
+                    return true;
+                }
+                // Immediate left is a particle (or other attaching word):
+                // also match the previous phrase (`映画を`) or the word
+                // before the particle (`映画`).
+                if dict.flags(p.lid) & FLAG_ATTACH != 0 {
+                    if let Some(p2) = prev2 {
+                        let phrase = format!("{}{}", p2.surface, p.surface);
+                        if node
+                            .learn_contexts
+                            .iter()
+                            .any(|c| c == &phrase || c == &p2.surface)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn learn_bonus(
+        &self,
+        dict: &Dictionary,
+        node: &Node,
+        prev: Option<&Node>,
+        prev2: Option<&Node>,
+    ) -> i32 {
+        if node.learn_full == 0 && node.learn_weak == 0 {
+            return 0;
+        }
+        let matched = self.context_matches(dict, node, prev, prev2);
+        if matched {
+            // Same discount as the old node-cost rule: never cheaper than
+            // rival-bonus, and never cheaper than the dictionary when the
+            // dictionary was already cheaper than that.
+            let boosted = if node.learn_dict_low == i32::MAX {
+                node.learn_rival.saturating_sub(node.learn_full)
+            } else {
+                node.learn_rival
+                    .saturating_sub(node.learn_full)
+                    .min(node.learn_dict_low)
+            };
+            return node.learn_unboosted_low.saturating_sub(boosted).max(0);
+        }
+        // No matching context: do not reprice the word down to its rival.
+        // A dictionary word keeps its dictionary cost, so a homophone
+        // learned in another context cannot override the grammar. Count
+        // still ranks the candidate list. A phrase the dictionary lacks
+        // gets the weak bonus, stronger after repeated use.
+        let delta = node.cost.saturating_sub(node.learn_unboosted_low);
+        if node.learn_dict_low != i32::MAX {
+            let target = node.learn_dict_low.saturating_add(delta);
+            return node.cost.saturating_sub(target);
+        }
+        let weak = if node.learn_count >= LEARNED_STRONG_COUNT {
+            node.learn_weak.max(node.learn_full / 2)
+        } else {
+            node.learn_weak
+        };
+        let target = node.learn_rival.saturating_add(delta).saturating_sub(weak);
+        node.cost.saturating_sub(target)
     }
 
     /// The lattice with the user's learned phrase boundaries applied: no
@@ -763,42 +963,124 @@ impl Lattice {
         self.n == 0
     }
 
-    /// Backward Viterbi over units `start..end` (BOS before `start`, EOS
-    /// after `end`): best cost from each node to EOS and the next node.
-    fn backward(
+    /// Cost of `prefix` (node ids) from BOS at `start`, including learning
+    /// bonuses on each edge. `None` if the prefix is not a connected path.
+    fn prefix_cost(&self, dict: &Dictionary, start: usize, prefix: &[usize]) -> Option<i32> {
+        let mut cost = 0;
+        let mut prev: Option<&Node> = None;
+        let mut prev2: Option<&Node> = None;
+        for (k, &i) in prefix.iter().enumerate() {
+            let node = &self.nodes[i];
+            if k == 0 {
+                if node.start != start {
+                    return None;
+                }
+                let bonus = self.learn_bonus(dict, node, None, None);
+                cost = dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost
+                    - bonus;
+            } else {
+                let p = prev?;
+                if p.end != node.start {
+                    return None;
+                }
+                let bonus = self.learn_bonus(dict, node, Some(p), prev2);
+                cost =
+                    cost + dict.conn(p.rid, node.lid) + node.cost + self.glue[node.start] - bonus;
+            }
+            prev2 = prev;
+            prev = Some(node);
+        }
+        Some(cost)
+    }
+
+    /// Best path over `start..end` that begins with `prefix`. Learning
+    /// bonuses depend on the previous node (and the one before a particle),
+    /// so the search is a forward Viterbi seeded with that prefix.
+    fn best_path_with_prefix(
         &self,
         dict: &Dictionary,
         start: usize,
         end: usize,
-    ) -> (Vec<i32>, Vec<Option<usize>>) {
+        prefix: &[usize],
+    ) -> Option<(i32, Vec<usize>)> {
+        if prefix.is_empty() {
+            return None;
+        }
+        let cost0 = self.prefix_cost(dict, start, prefix)?;
+        let last = *prefix.last()?;
+        let last_node = &self.nodes[last];
+        if last_node.end > end {
+            return None;
+        }
+        if last_node.end == end {
+            return Some((cost0 + dict.conn(last_node.rid, 0), prefix.to_vec()));
+        }
         let mut best = vec![INF; self.nodes.len()];
-        let mut next: Vec<Option<usize>> = vec![None; self.nodes.len()];
-        for s in (start..end).rev() {
+        let mut prev: Vec<Option<usize>> = vec![None; self.nodes.len()];
+        best[last] = cost0;
+        // Seed: the prefix's last node is the only predecessor at its end
+        // that this search may use. Later nodes take the usual best edge.
+        let from = last_node.end;
+        for s in from..end {
             for &i in &self.by_start[s] {
                 let node = &self.nodes[i];
                 if node.end > end {
                     continue;
                 }
-                if node.end == end {
-                    best[i] = dict.conn(node.rid, 0);
-                    continue;
-                }
-                for &j in &self.by_start[node.end] {
-                    if best[j] >= INF {
+                for &p in &self.by_end[node.start] {
+                    if best[p] >= INF {
                         continue;
                     }
-                    let c = dict.conn(node.rid, self.nodes[j].lid)
-                        + self.nodes[j].cost
-                        + best[j]
-                        + self.glue[node.end];
+                    // Before the prefix is consumed, only the prefix node
+                    // at this position may continue.
+                    if node.start == from && p != last {
+                        continue;
+                    }
+                    let pred = &self.nodes[p];
+                    if pred.start < start && p != last {
+                        continue;
+                    }
+                    let pred2 = if p == last {
+                        prefix
+                            .len()
+                            .checked_sub(2)
+                            .and_then(|k| prefix.get(k))
+                            .map(|&k| &self.nodes[k])
+                    } else {
+                        prev[p].map(|k| &self.nodes[k])
+                    };
+                    let bonus = self.learn_bonus(dict, node, Some(pred), pred2);
+                    let c =
+                        best[p] + dict.conn(pred.rid, node.lid) + node.cost + self.glue[node.start]
+                            - bonus;
                     if c < best[i] {
                         best[i] = c;
-                        next[i] = Some(j);
+                        prev[i] = Some(p);
                     }
                 }
             }
         }
-        (best, next)
+        let mut best_end: Option<(i32, usize)> = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.end != end || best[i] >= INF {
+                continue;
+            }
+            let c = best[i] + dict.conn(node.rid, 0);
+            if best_end.is_none_or(|(old, _)| c < old) {
+                best_end = Some((c, i));
+            }
+        }
+        let (cost, mut cur) = best_end?;
+        let mut path = vec![cur];
+        while cur != last {
+            cur = prev[cur]?;
+            path.push(cur);
+        }
+        path.reverse();
+        // `path` starts at `last`; prepend the rest of the prefix.
+        let mut full = prefix[..prefix.len() - 1].to_vec();
+        full.extend(path);
+        Some((cost, full))
     }
 
     /// Extra cost of beginning the whole input with a word that only
@@ -827,50 +1109,42 @@ impl Lattice {
         if start >= end || end > self.n {
             return Vec::new();
         }
-        let (best, next) = self.backward(dict, start, end);
         // For every first word: its best path, and the best path through each
         // of the next-best second words (FIRST_WORD_VARIANTS in all). The
         // second word's alternatives are different segmentations of the same
         // reading (見+たい next to 見+体), which the first word alone hides.
-        let mut scored: Vec<(i32, usize, Option<usize>)> = Vec::new();
+        let mut scored: Vec<(i32, Vec<usize>)> = Vec::new();
         for &i in &self.by_start[start] {
             let node = &self.nodes[i];
-            if best[i] >= INF || node.end > end {
+            if node.end > end {
                 continue;
             }
-            let head = dict.conn(0, node.lid) + self.head_penalty(dict, start, node) + node.cost;
             if node.end == end {
-                scored.push((head + best[i], i, None));
+                if let Some((cost, path)) = self.best_path_with_prefix(dict, start, end, &[i]) {
+                    scored.push((cost, path));
+                }
                 continue;
             }
-            let mut seconds: Vec<(i32, usize)> = self.by_start[node.end]
-                .iter()
-                .filter(|&&j| best[j] < INF)
-                .map(|&j| {
-                    (
-                        dict.conn(node.rid, self.nodes[j].lid)
-                            + self.nodes[j].cost
-                            + best[j]
-                            + self.glue[node.end],
-                        j,
-                    )
-                })
-                .collect();
+            let mut seconds: Vec<(i32, usize)> = Vec::new();
+            for &j in &self.by_start[node.end] {
+                if self.nodes[j].end > end {
+                    continue;
+                }
+                if let Some((c, _)) = self.best_path_with_prefix(dict, start, end, &[i, j]) {
+                    seconds.push((c, j));
+                }
+            }
             seconds.sort();
-            for (c, j) in seconds.into_iter().take(FIRST_WORD_VARIANTS) {
-                scored.push((head + c, i, Some(j)));
+            for (_, j) in seconds.into_iter().take(FIRST_WORD_VARIANTS) {
+                if let Some((cost, path)) = self.best_path_with_prefix(dict, start, end, &[i, j]) {
+                    scored.push((cost, path));
+                }
             }
         }
-        scored.sort();
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let mut out: Vec<(i32, Vec<usize>)> = Vec::new();
         let mut texts: Vec<String> = Vec::new();
-        for (cost, i, second) in scored {
-            let mut path = vec![i];
-            let mut cur = second;
-            while let Some(k) = cur {
-                path.push(k);
-                cur = next[k];
-            }
+        for (cost, path) in scored {
             let text = self.text(&path);
             if texts.contains(&text) {
                 continue;
@@ -1894,5 +2168,101 @@ pub(crate) mod tests {
         let c = texts_of(&d, "みたい");
         assert!(c.contains(&"見たい".to_string()), "{c:?}");
         assert!(c.contains(&"見対".to_string()), "{c:?}");
+    }
+
+    /// POS ids: 0 BOS/EOS, 1 noun, 2 を, 3 verb 見る/観る, 4 やってみる as a
+    /// whole, 5 unknown. 見る is cheaper than 観る after を.
+    fn miru_fixture() -> Dictionary {
+        let n = 6;
+        let mut m = vec![800i16; n * n];
+        let mut set = |r: usize, l: usize, c: i16| m[r * n + l] = c;
+        set(0, 1, 0);
+        set(0, 4, 0);
+        set(1, 2, 0);
+        set(2, 3, 0);
+        set(1, 0, 0);
+        set(3, 0, 0);
+        set(4, 0, 0);
+        set(2, 0, 200);
+        let mut b = Builder::new(n, m, 5);
+        b.set_flags(2, FLAG_ATTACH);
+        b.add("えいが", 1, 1, 400, "映画");
+        b.add("ほん", 1, 1, 400, "本");
+        b.add("どらま", 1, 1, 400, "ドラマ");
+        b.add("を", 2, 2, 50, "を");
+        b.add("みる", 3, 3, 400, "見る");
+        b.add("みる", 3, 3, 1800, "観る");
+        b.add("やってみる", 4, 4, 300, "やってみる");
+        b.add("やって", 4, 4, 800, "やって");
+        Dictionary::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    fn convert_miru(d: &Dictionary, snap: &crate::learn::Snapshot, reading: &str) -> String {
+        let g = InputGraph::new(&kana_view(reading), None);
+        convert_with(d, &g, 5, Some(&snap.japanese))[0].text.clone()
+    }
+
+    #[test]
+    fn learning_miru_as_kan_does_not_override_other_contexts() {
+        let d = miru_fixture();
+        assert_eq!(texts_of(&d, "えいがをみる")[0], "映画を見る");
+        assert_eq!(texts_of(&d, "ほんをみる")[0], "本を見る");
+        assert_eq!(texts_of(&d, "やってみる")[0], "やってみる");
+        assert_eq!(texts_of(&d, "どらまをみる")[0], "ドラマを見る");
+
+        let mut l = crate::learn::Learner::in_memory();
+        l.learn_with_left(crate::layout::Language::Japanese, "えいがを", "映画を", "");
+        l.learn_with_left(crate::layout::Language::Japanese, "みる", "観る", "映画を");
+        let s = (*l.snapshot()).clone();
+        assert_eq!(convert_miru(&d, &s, "えいがをみる"), "映画を観る");
+        assert_eq!(convert_miru(&d, &s, "やってみる"), "やってみる");
+        assert_eq!(convert_miru(&d, &s, "ほんをみる"), "本を見る");
+        assert_eq!(convert_miru(&d, &s, "どらまをみる"), "ドラマを見る");
+    }
+
+    #[test]
+    fn repeated_miru_after_a_different_wo_may_become_kan() {
+        let d = miru_fixture();
+        let mut l = crate::learn::Learner::in_memory();
+        for _ in 0..4 {
+            l.learn_with_left(
+                crate::layout::Language::Japanese,
+                "みる",
+                "観る",
+                "ドラマを",
+            );
+        }
+        let s = (*l.snapshot()).clone();
+        assert_eq!(convert_miru(&d, &s, "どらまをみる"), "ドラマを観る");
+    }
+
+    #[test]
+    fn old_history_without_context_does_not_force_kan_after_hon() {
+        let d = miru_fixture();
+        let s = learned(&[("みる", "観る", 1)]);
+        assert_eq!(convert_miru(&d, &s, "ほんをみる"), "本を見る");
+        assert_eq!(convert_miru(&d, &s, "やってみる"), "やってみる");
+    }
+
+    #[test]
+    fn real_dict_learning_miru_respects_left_context() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dict/sanmi.dict");
+        if !path.is_file() {
+            return;
+        }
+        let d = Dictionary::open(&path).expect("open sanmi.dict");
+        let mut l = crate::learn::Learner::in_memory();
+        l.learn_with_left(crate::layout::Language::Japanese, "えいがを", "映画を", "");
+        l.learn_with_left(crate::layout::Language::Japanese, "みる", "観る", "映画を");
+        let s = (*l.snapshot()).clone();
+        let conv = |reading: &str| {
+            let g = InputGraph::new(&kana_view(reading), None);
+            convert_with(&d, &g, 3, Some(&s.japanese))[0].text.clone()
+        };
+        assert_eq!(conv("えいがをみる"), "映画を観る");
+        assert_eq!(conv("やってみる"), "やってみる");
+        assert_eq!(conv("ほんをみる"), "本を見る");
+        assert_eq!(conv("どらまをみる"), "ドラマを見る");
     }
 }
